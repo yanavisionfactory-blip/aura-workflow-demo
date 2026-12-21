@@ -124,7 +124,12 @@ async def test_direct_specialists_preserve_images_and_smaller_limits(monkeypatch
 async def test_direct_probe_checks_real_contract_and_redacts_failure(monkeypatch, quota, source_failure):
     import json
 
-    from app import material_relevance, model_readiness
+    from app import agent_runtime, material_relevance, model_readiness
+
+    monkeypatch.setattr(get_settings(), "agent_managed_execution_enabled", True)
+    monkeypatch.setattr(get_settings(), "workflow_model", "gpt-6-astra")
+    directive = AsyncMock(return_value=(NS(action="execute"), "agent"))
+    monkeypatch.setattr(agent_runtime, "prepare_execution_directive", directive)
 
     async def parse(**kwargs):
         assert kwargs["store"] is False and "tools" not in kwargs
@@ -137,6 +142,7 @@ async def test_direct_probe_checks_real_contract_and_redacts_failure(monkeypatch
                 {"candidate_id": doc["id"], "relevant": doc["id"] == "notes" and not source_failure,
                  "reason": "Synthetic check", "passage_indices": [0] if doc["id"] == "notes" and not source_failure else []}
                 for doc in evidence]))
+        assert kwargs["model"] == "gpt-6-astra"
         assert kwargs["max_output_tokens"] == 2048
         return NS(output_parsed=kwargs["text_format"].model_validate(json.loads(kwargs["input"])))
 
@@ -159,3 +165,36 @@ async def test_direct_probe_checks_real_contract_and_redacts_failure(monkeypatch
         assert result["quota_exhausted"] is True
     else:
         assert result["source_review"] is (not source_failure)
+
+    if not quota:
+        directive.assert_awaited_once()
+        directive.return_value = (NS(action="execute"), "deterministic_fallback")
+        result = await model_readiness.probe_direct_model()
+        assert not result["ready"] and result["probe_stage"] == "execution_contract"
+
+
+async def test_astra_execution_uses_bound_client_and_keeps_specialist_model(monkeypatch):
+    from app import agent_runtime
+    from app.config import Settings
+
+    settings = Settings(openai_api_key="test", openai_model="specialist", _env_file=None)
+    monkeypatch.setattr(agent_runtime, "get_settings", lambda: settings)
+    assert settings.agent_managed_execution_enabled
+    assert settings.workflow_model == "gpt-6-astra"
+    assert settings.openai_model == "specialist"
+    expected = {"key": "forecast", "tool_slug": "aura", "operation": "weather.forecast"}
+
+    async def run(agent, *_args, **_kwargs):
+        assert agent.model.model == settings.workflow_model
+        assert agent.model_settings.store is False
+        return NS(final_output={"action": "execute", "step_key": "forecast",
+                  "tool_slug": "aura", "operation": "weather.forecast",
+                  "arguments": {"location": "Berlin"}, "reason": "Approved read"})
+
+    from contextlib import nullcontext
+
+    monkeypatch.setattr(agent_runtime, "AsyncOpenAI", lambda **kw: nullcontext(NS()))
+    monkeypatch.setattr(agent_runtime.Runner, "run", run)
+    directive, source = await agent_runtime.prepare_execution_directive(
+        "Read Berlin weather", expected, {"location": "Berlin"}, "Weather reader")
+    assert source == "agent" and directive.action == "execute"

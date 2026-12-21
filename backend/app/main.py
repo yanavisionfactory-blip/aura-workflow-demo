@@ -287,6 +287,9 @@ async def startup() -> None:
         app.state.direct_model_probe = await probe_direct_model()
         if not app.state.direct_model_probe.get("ready"):
             logger.warning("Direct model readiness failed: %s", app.state.direct_model_probe)
+        else:
+            logger.info("Workflow model ready model=%s execution_agent=%s",
+                        settings.workflow_model, settings.agent_managed_execution_enabled)
     if settings.canary_mode:
         # A release canary must never migrate or dispatch customer work.
         return

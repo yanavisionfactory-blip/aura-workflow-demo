@@ -41,6 +41,8 @@ class Settings(BaseSettings):
 
     openai_api_key: str = ""
     openai_model: str = "gpt-5.4-mini"
+    # Direct workflow reasoning is independent of specialist model settings.
+    workflow_model: str = Field(default="gpt-6-astra", min_length=1)
     # Deployment switch for the shared managed runtime across all workflow types.
     managed_agents_enabled: bool = False
     managed_agents_model: str = "gpt-6-astra"
@@ -72,7 +74,7 @@ class Settings(BaseSettings):
     direct_model_probe_enabled: bool = False
     delivery_budget_seconds: int = Field(default=180, ge=30, le=600)
     model_call_timeout_seconds: int = Field(default=30, ge=5, le=90)
-    agent_managed_execution_enabled: bool = False
+    agent_managed_execution_enabled: bool = True
     autonomous_delivery_enabled: bool = True
     max_autonomous_recovery_rounds: int = Field(default=8, ge=1, le=20)
     max_planning_recovery_rounds: int = Field(default=8, ge=1, le=20)
