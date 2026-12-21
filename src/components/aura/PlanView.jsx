@@ -430,6 +430,14 @@ Preserve unchanged steps exactly. Only modify what the instruction requires.`,
     }
   };
 
+  if (plan.compileState === "blocked" && plan.retryable === false) {
+    return <div role="alert" className="w-full max-w-5xl mx-auto py-6">
+      <h2 className="text-lg font-semibold">Planning stopped</h2>
+      <p className="mt-2 text-sm">{plan.compileError || plan.error}</p>
+      {backendRunId && <p className="mt-2 text-xs text-muted-foreground">Run ID {backendRunId}</p>}
+    </div>;
+  }
+
   if (busy && (plan.compileState === "blocked" || planningFailure)) {
     return <div className="w-full max-w-5xl mx-auto py-6 text-sm text-muted-foreground">
       AURA is rebuilding the plan. The previous attempt did not start any external actions.

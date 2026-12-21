@@ -38,7 +38,8 @@ async def seed(database):
     return plan
 
 
-async def test_prestart_reads_exact_destination_and_binds_correct_tenant(database, monkeypatch):
+@pytest.mark.parametrize("cached", [False, True])
+async def test_prestart_reads_exact_destination_and_binds_correct_tenant(database, monkeypatch, cached):
     plan = await seed(database)
     calls = []
     async def credentials(session, tool, manifest):
@@ -60,6 +61,13 @@ async def test_prestart_reads_exact_destination_and_binds_correct_tenant(databas
         from app.run_supervisor import transition_run
         transition_run(run, RunStatus.running, reason="test_execution", actor="test", dispatch=None)
         step = await session.get(RunStep, "step")
+        if cached:
+            from app.policy import canonical_plan_hash
+
+            run.execution_context = {**run.execution_context, "__aura_preflight__": {
+                "version": execution_preflight.PREFLIGHT_VERSION, "status": "passed",
+                "plan_hash": canonical_plan_hash(run.plan), "completed_at": datetime.now(UTC).isoformat(),
+            }}
         outcome = await execution_preflight.preflight_approved_run(session, run, [step])
         assert outcome.status == "blocked" and outcome.blocker["code"] == "account_changed"
 

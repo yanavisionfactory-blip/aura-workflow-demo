@@ -277,3 +277,14 @@ test("folder path corrections preserve Unicode, emoji, punctuation and case", ()
   assert.equal(shouldStartFreshPlanningRun({ hasActiveRequest: true,
     activeIntent: "Güerne", nextIntent: "Gu\u0308erne" }), false);
 });
+
+test("operator stops override stale connection requests and disable retry", () => {
+  for (const code of ["operator_credentials_required", "operator_model_budget_required",
+    "operator_billing_required", "automatic_repair_stopped"]) {
+    const run = { status: "waiting_for_action", blocker: { code, retryable: false, message: "Contact support" },
+      connection_requirements: [{ capability: "gmail" }] };
+    assert.equal(planningDisposition(run), "unavailable");
+    assert.equal(unavailablePlanningState(run).retryable, false);
+    assert.equal(unavailablePlanningState(run).error, "Contact support");
+  }
+});

@@ -22,8 +22,11 @@ bounded repair mode, commits a delayed plan intent, and retries independently of
 browser. Malformed plans use the existing schema/argument repair routes; capability
 drift is rediscovered from current manifests. Exhausting the cost/recovery budget opens
 an internal isolated-repair incident instead of exposing a technical Retry button.
-The public run projection publishes `recovering` while this happens and strips raw
-provider errors and internal supervisor history.
+Direct planning retries transient provider failures with backoff and honors provider
+cooldowns. Invalid proposals require review after local repair. Credentials, billing
+and model budgets require administrator action. A stopped run or pending handoff
+is blocked until a retry is scheduled or repair starts. The public projection strips
+raw provider errors and internal supervisor history.
 
 The standalone Recovery Engineer, isolated code-repair boundary, canary promotion,
 rollback contract, activation variables, and executable golden matrix are documented in

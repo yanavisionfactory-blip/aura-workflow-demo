@@ -89,6 +89,7 @@ from .providers import (
 from .replanning import maybe_replan_run
 from .result_presentation import resolve_result_presentation
 from .run_supervisor import (
+    direct_planning_needs_review,
     pause_direct_planning_failure,
     planning_failure_category,
     recover_planning_failure,
@@ -1867,7 +1868,7 @@ async def plan_run(run_id: str, workspace_id: str) -> None:
                         and run.status in {RunStatus.queued, RunStatus.planning}
                     ):
                         if (get_settings().planner_mode == "llm"
-                                and planning_failure_category(exc) != "operator_quota"):
+                                and direct_planning_needs_review(planning_failure_category(exc))):
                             pause_direct_planning_failure(run)
                         else:
                             await recover_planning_failure(
@@ -1890,6 +1891,15 @@ async def _plan_run(run_id: str, workspace_id: str) -> None:
             or run.workspace_id != workspace_id
             or run.status not in {RunStatus.queued, RunStatus.planning}
         ):
+            return
+        from .provider_rate_limits import preserve_retry_dispatch, retry_deadline
+        from .run_supervisor import supervisor_state
+
+        state = supervisor_state(run)
+        deadline = retry_deadline(state.get("next_attempt_at"))
+        if state.get("status") == "recovering" and deadline and deadline > datetime.now(UTC):
+            await preserve_retry_dispatch(session, run, deadline, kind="plan")
+            await session.commit()
             return
         from .spreadsheet_imports import source_request, uses_export_route
 
@@ -2439,7 +2449,7 @@ async def _plan_run(run_id: str, workspace_id: str) -> None:
                 await session.commit()
                 return
             if (get_settings().planner_mode == "llm"
-                    and failure_category != "operator_quota"):
+                    and direct_planning_needs_review(failure_category)):
                 # A direct model response that failed deterministic validation
                 # must not enter the agent-style supervisor retry loop. Leave
                 # the visible proposal intact and offer an explicit retry.
