@@ -8,7 +8,9 @@ from app import presentation_draft as slides
 from app.main import _read_retry_blocker, _run_blocker
 from app.models import RunStatus, StepStatus
 from app.run_supervisor import (
-    SUPERVISED_DIRECT_FAILURES, planning_failure_category, public_run_projection,
+    SUPERVISED_DIRECT_FAILURES,
+    planning_failure_category,
+    public_run_projection,
 )
 
 
@@ -67,7 +69,7 @@ def test_no_retry_for_receipt_auth_or_write():
 async def test_invalid_slide_repaired_then_proofread(monkeypatch):
     draft = slides.PresentationDraft(
         title="Música", subtitle="Proposta", limitations=["Pilot only"],
-        phases=[dict(period="Hoje", title="Café", items=["Quer ouvir uma amostra?"], source_ids=["s"])],
+        phases=[{"period": "Hoje", "title": "Café", "items": ["Quer ouvir uma amostra?"], "source_ids": ["s"]}],
     )
     with pytest.raises(ValidationError) as invalid:
         slides.PresentationDraft.model_validate({**draft.model_dump(), "title": "private" * 20})

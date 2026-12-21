@@ -169,6 +169,24 @@ export function recoveryForRun(run = {}) {
     if (blockerIndex < 0) {
       blockerIndex = steps.findIndex((step) => !["completed", "skipped"].includes(step.status));
     }
+    if (blocker.code === "read_step_retry_required") {
+      const step = steps[blockerIndex];
+      const draft = step?.operation === "report.compose";
+      const canRetry = Boolean(blocker.step_id && step?.id === blocker.step_id
+        && step.status === "failed" && step.consequential === false
+        && blocker.action === "retry_step" && blocker.retryable === true);
+      return {
+        index: blockerIndex >= 0 ? blockerIndex : null, stepId: blocker.step_id,
+        toolSlug: blocker.tool_slug, blockerCode: blocker.code, blockerAction: blocker.action,
+        what: draft ? "AURA paused while drafting." : "AURA paused while reading Google Drive.",
+        why: blocker.message,
+        fix: draft ? "Retry the draft using the saved sources. No files will be published by this step."
+          : "Confirm the connected Google account can open the source, then retry the read.",
+        buttonLabel: draft ? "Retry draft" : "Retry Drive read",
+        subtitle: "Completed steps are saved. Later actions keep their approval requirements.",
+        canRetry, canSkip: false,
+      };
+    }
     if (blocker.code === "source_presentation_plan_required") {
       return {
         index: blockerIndex >= 0 ? blockerIndex : null,
