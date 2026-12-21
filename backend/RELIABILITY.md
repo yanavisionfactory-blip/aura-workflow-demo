@@ -336,3 +336,25 @@ active delivery ceilings are 30/60/45 seconds; planning p95 must remain below 45
 This proves only the evaluated public-read/model profile, not all connector write SLAs.
 Deploying that new service was blocked by automatic approval review pending explicit
 user approval for the new deployment and model costs. No benchmark service was created.
+
+## Workflow controller
+
+The direct workflow model receives the original objective, current step states,
+accepted review summaries and recent recovery decisions. Each phase has a
+separate output schema. The worker reconstructs this context from the run on
+resume. A model conversation is never the system of record.
+
+The controller can prioritize independent reads while the signed plan keeps
+its original order. Checkpoints, conditions, attempts, dependencies and writes
+bound the choices. A missing or invalid scheduling choice keeps approved order.
+A missing write decision stops dispatch when model control is enabled.
+Inspect `run.controller_decision` for the available keys, selection and source.
+
+A read can use a reviewed fallback, a narrower query or a bounded repair.
+An equivalent new provider needs delegated read authority or fresh approval.
+Only a definitively rejected write can be revised, always as a draft. The
+Canva to Google Slides option preserves populated slide content and requires
+a compatible downstream contract, an unpinned destination and fresh approval.
+A pending or uncertain write must be reconciled before any replacement.
+Final verification still requires evidence. The canary tests the routing
+decision on synthetic inputs without invoking a connected tool.

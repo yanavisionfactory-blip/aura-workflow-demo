@@ -70,6 +70,8 @@ def trace_run(function):
         settings = get_settings()
         started = perf_counter()
         budget_token = model_budget.set(CallBudget(monotonic() + settings.delivery_budget_seconds, settings.max_model_calls_per_delivery))
+        from .workflow_controller import checkpoint
+        checkpoint_token = checkpoint.set(None)
         token = calls.set(records)
         managed_token = current_run.set(None)
         limit_token = limit_scope.set(ModelScope(run_id, workspace_id))
@@ -84,6 +86,7 @@ def trace_run(function):
         finally:
             limit_scope.reset(limit_token)
             current_run.reset(managed_token)
+            checkpoint.reset(checkpoint_token)
             calls.reset(token)
             model_budget.reset(budget_token)
             try:

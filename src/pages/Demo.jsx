@@ -1417,6 +1417,19 @@ Write ONE clear, conversational sentence restating what they want — but offer 
         const run = await getPythonRunResilient(runId, generation);
         if (!run) return;
         setExecSteps(mapRuntimeSteps(run));
+        if (run.status === "awaiting_approval" && run.plan_approved === false && run.plan?.steps?.length) {
+          // A repair is a new plan version. Discard stale action previews and
+          // wait for explicit Start on the revised plan before resuming.
+          pythonPlanRef.current = run.plan;
+          approvedStepsRef.current = [];
+          preparedActionPreviewRef.current = false;
+          setApprovedSteps([]);
+          setVerifyingResult(false);
+          setPlan({ ...uiPlanFromRun(run), provisional: false, compileState: "ready",
+            startError: "AURA revised a failed step. Review the updated tools and actions before continuing. Completed steps are saved." });
+          setPhase("plan");
+          return;
+        }
         if (await continueReviewedPlan(run, resumePythonReviewedPlan, resumeAttempts)) continue;
         if (run.status === "awaiting_approval" && run.tool_output_review?.step_id) {
           setToolReview(run.tool_output_review);

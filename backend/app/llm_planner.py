@@ -23,6 +23,7 @@ from .model_inputs import ModelInputTooLarge, bounded_input
 from .reliability import bounded_model_call
 from .schemas import MAX_WORKFLOW_STEPS, WorkflowPlan
 from .workflow_context import referenced_paths
+from .workflow_controller import MISSION
 
 
 class PlanGraphValidationError(ValueError):
@@ -509,7 +510,7 @@ async def create_llm_plan(
         **({"reference_repair": reference_repair} if reference_repair else {}),
     })
     payload = bounded_input(planning_data)
-    instructions = (
+    instructions = MISSION + (
         "Create a short, ordered, executable workflow for the user's request. "
         "The operations list is the complete authority: use only its exact tool slugs and "
         "operation names. Each step is one actual provider call. Reasoning, summaries and "

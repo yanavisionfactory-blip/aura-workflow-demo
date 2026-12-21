@@ -315,6 +315,7 @@ async def _failure_evidence(session, run, step) -> dict:
         "error": sanitized,
         "event_type": event.event_type if event else None,
         "fingerprint": fingerprint,
+        "requested_replan": event_payload.get("requested_replan") is True,
         "attempts": [
             {
                 "number": item.attempt_number,
@@ -500,6 +501,12 @@ async def _safe_options(
                 )
             ]
     if category in RECOVERABLE_READ_FAILURES:
+        from .workflow_controller import enabled
+
+        if (settings.planner_mode == "llm" and enabled()
+                and category in {"timeout", "provider_unavailable"}
+                and failure.get("requested_replan")):
+            return []  # Pass the selected read to the bounded planner under the same run lock.
         return [
             AutonomousRecoveryOption(
                 key="retry_read_step",
@@ -729,6 +736,9 @@ async def autonomously_recover_run(run_id: str, workspace_id: str) -> str:
         if rate_limited_read:
             selected, source, reason = options[0], "provider_rate_limit", "Wait for provider quota"
         else:
+            from .workflow_controller import remember
+
+            remember(run, steps)
             selected, source, reason = await supervise_recovery(
                 {
                     "status": run.status.value,

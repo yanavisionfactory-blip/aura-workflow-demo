@@ -3089,6 +3089,9 @@ async def _execute_run(run_id: str, workspace_id: str) -> None:
             "vars": run.inputs or {},
             "steps": {},
         }
+        from . import workflow_controller
+
+        workflow_controller.remember(run, steps)
         supervision, supervision_source = await supervise_execution(
             run.prompt,
             run.plan,
@@ -3147,7 +3150,9 @@ async def _execute_run(run_id: str, workspace_id: str) -> None:
         delegations = {delegation.step_key: delegation for delegation in supervision.delegations}
         await session.commit()
         step_by_key = {step.step_key: step for step in steps}
-        for step in steps:
+        async for step in workflow_controller.next_steps(
+            session, run, steps, output_review_enabled(run)
+        ):
             if await pause_for_output_review(session, run, steps):
                 return
             from .parallel_reads import prefetch_ready_reads
@@ -4618,7 +4623,27 @@ async def _execute_run(run_id: str, workspace_id: str) -> None:
             from .intelligence_backup import BACKUP_OPERATION, backup_reason
 
             intelligence_reason = backup_reason(approved_step, resolved_arguments, error)
-            if (error and (not recovery_blocked or intelligence_reason)
+            route = "fallback"
+            if (error and not recovery_blocked and not intelligence_reason
+                    and not run.cancellation_requested and not step.consequential
+                    and operation_scope(step.operation) == "read"):
+                options = {}
+                if (fallback_slug and fallback_operation and fallback_operation != BACKUP_OPERATION
+                        and operation_scope(fallback_operation) == "read"
+                        and fallback_operation in snapshot.permission_snapshot.get(fallback_slug, [])):
+                    options["fallback"] = {"tool": fallback_slug, "operation": fallback_operation}
+                reduced = approved_step.get("reduced_scope_arguments")
+                if reduced is not None and reduced != step.arguments:
+                    options["reduced"] = {"tool": step.tool_slug, "arguments": reduced}
+                if options:
+                    options["replan"] = "Request bounded repair after recovery checks"
+                    workflow_controller.remember(run, steps)
+                    route = await workflow_controller.choose(
+                        session, run, "read_recovery", options,
+                        failure={"step": step.step_key, "category": error.split("]")[0][:60]
+                                 if error.startswith("[") else "read_failed"},
+                    )
+            if (route == "fallback" and error and (not recovery_blocked or intelligence_reason)
                     and fallback_slug and fallback_operation and not run.cancellation_requested
                     and (fallback_operation != BACKUP_OPERATION or intelligence_reason)):
                 fallback = await session.scalar(
@@ -4698,6 +4723,7 @@ async def _execute_run(run_id: str, workspace_id: str) -> None:
             if (
                 error
                 and not recovery_blocked
+                and route != "replan"
                 and reduced_arguments is not None
                 and operation_scope(step.operation) == "read"
                 and reduced_arguments != step.arguments
@@ -4805,7 +4831,8 @@ async def _execute_run(run_id: str, workspace_id: str) -> None:
                     session,
                     workspace_id,
                     "step.recovery_exhausted",
-                    {"step_id": step.id, "internal_error": internal_error},
+                    {"step_id": step.id, "internal_error": internal_error,
+                     "requested_replan": route == "replan"},
                     run.id,
                 )
                 await session.commit()
