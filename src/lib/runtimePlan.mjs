@@ -58,6 +58,7 @@ export function savedRunResumeView(run = {}) {
   if (!run.plan_approved) {
     if (restorablePlanningRun(run)) return "plan";
     if (["queued", "planning", "recovering"].includes(run.status)
+      || (["waiting_for_action", "blocked", "failed"].includes(run.status) && run.blocker)
       || run.blocker?.code === "planning_retry_required"
       || run.public_status === "recovering") return "plan";
     return null;

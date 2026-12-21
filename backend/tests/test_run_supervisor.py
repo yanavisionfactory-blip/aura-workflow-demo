@@ -340,7 +340,7 @@ def test_unrelated_waiting_run_is_not_offered_a_saved_result_recheck():
         result={"failed_step": {"id": "saved-write"}},
         execution_context={"__aura_supervisor__": {"status": "recovering"}},
     )
-    assert public_run_projection(run, None)["public_status"] == "recovering"
+    assert public_run_projection(run, None)["public_status"] == "blocked"
 
 
 async def test_repeated_malformed_plans_stop_before_eight_expensive_rounds(database):
@@ -388,8 +388,8 @@ async def test_repeated_contract_mismatch_stops_after_one_supervised_repair(data
         await session.commit()
 
         assert run.status == RunStatus.blocked
-        assert public_run_projection(run, None)["public_status"] == "recovering"
-        assert public_run_projection(run, None)["public_blocker"] is None
+        assert public_run_projection(run, None)["public_status"] == "blocked"
+        assert public_run_projection(run, None)["public_blocker"]["retryable"] is False
         assert run.execution_context["__aura_supervisor__"]["repair_incident"]["status"] == "handoff_pending"
 
 
@@ -441,10 +441,10 @@ async def test_exhausted_recovery_opens_internal_incident_not_retry_ui(database)
         assert outcome == "internal_incident"
         assert run.status == RunStatus.blocked
         state = run.execution_context["__aura_supervisor__"]
-        assert state["status"] == "recovering"
+        assert state["status"] == "operator_attention"
         assert state["repair_incident"]["required_environment"] == "isolated_repair_sandbox"
         assert state["repair_incident"]["production_write_allowed"] is False
-        assert public_run_projection(run, None)["public_status"] == "recovering"
+        assert public_run_projection(run, None)["public_status"] == "blocked"
 
 
 @pytest.mark.parametrize("code", sorted(HUMAN_ACTION_CODES))
@@ -467,14 +467,15 @@ def test_only_explicit_unavoidable_actions_reach_the_user(code):
         {"kind": "human_action", "code": "governed_derivative_retry_required"},
     ],
 )
-def test_technical_or_budget_blockers_stay_backstage(blocker):
+def test_unscheduled_stops_are_visible_without_provider_details(blocker):
     run = WorkflowRun(status=RunStatus.failed, prompt="fixture", error="private trace")
 
     public = public_run_projection(run, blocker)
 
-    assert public["public_status"] == "recovering"
+    assert public["public_status"] == "blocked"
     assert public["public_error"] is None
-    assert public["public_blocker"] is None
+    assert public["public_blocker"]["retryable"] is False
+    assert "private trace" not in str(public)
 
 
 @pytest.mark.parametrize(
@@ -501,3 +502,57 @@ def test_terminal_repair_incident_is_never_reported_as_active(incident_status):
     assert public["public_error"] is None
     assert public["public_blocker"]["code"] == "automatic_repair_stopped"
     assert public["supervisor"]["status"] == "operator_attention"
+
+
+@pytest.mark.parametrize("status,category", [
+    (429, "rate_limited"), (503, "provider_unavailable"), (408, "timeout"),
+    (403, "operator_credential"), (401, "operator_credential"),
+])
+def test_wrapped_http_status_overrides_generic_validation_text(status, category):
+    import httpx
+
+    outer = RuntimeError("Planner schema validation failed")
+    outer.__cause__ = httpx.HTTPStatusError(
+        "private", request=httpx.Request("GET", "https://example.org"), response=httpx.Response(status)
+    )
+    assert planning_failure_category(outer) == category
+
+
+async def test_duplicate_planning_delivery_preserves_provider_deadline(database, monkeypatch):
+    import httpx
+
+    from app import orchestrator
+
+    monkeypatch.setattr(orchestrator, "SessionLocal", database)
+    async with database() as session:
+        run = WorkflowRun(id="early", workspace_id="workspace", status=RunStatus.planning, prompt="test")
+        session.add(run)
+        await session.commit()
+        exc = httpx.HTTPStatusError("private", request=httpx.Request("GET", "https://example.org"),
+                                    response=httpx.Response(429, headers={"Retry-After": "90"}))
+        await recover_planning_failure(session, run, exc, max_attempts=2,
+                                       base_delay_seconds=1, max_delay_seconds=10)
+        await session.commit()
+    await orchestrator._plan_run("early", "workspace")
+    async with database() as session:
+        intent = (await session.scalars(select(DispatchIntent))).one()
+        assert intent.kind == "plan"
+        assert (intent.available_at - datetime.now(UTC).replace(tzinfo=None)).total_seconds() > 80
+        run = await session.get(WorkflowRun, "early")
+        assert run.execution_context["__aura_supervisor__"]["attempts"]["planning"] == 1
+
+
+@pytest.mark.parametrize("exc,code", [
+    (RuntimeError("AI planning is not configured"), "operator_credentials_required"),
+    (RuntimeError("aura_run_model_budget_exceeded"), "operator_model_budget_required"),
+])
+async def test_operator_stop_never_dispatches(database, exc, code):
+    async with database() as session:
+        run = WorkflowRun(id="stop", workspace_id="workspace", status=RunStatus.planning, prompt="test")
+        session.add(run)
+        await session.commit()
+        await recover_planning_failure(session, run, exc, max_attempts=2,
+                                       base_delay_seconds=1, max_delay_seconds=10)
+        await session.commit()
+        assert run.execution_context["__aura_blocker__"]["code"] == code
+        assert await session.scalar(select(DispatchIntent)) is None

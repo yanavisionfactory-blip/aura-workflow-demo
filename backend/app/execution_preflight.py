@@ -494,8 +494,13 @@ async def _connection_credentials(
 
 
 async def _schedule_retry(session, run, report: dict, message: str, *, minimum_delay=0) -> PreflightOutcome:
-    state = recovery_mapping((run.execution_context or {}).get("__aura_preflight__"))
-    attempt = recovery_counter(state.get("attempt")) + 1
+    attempt = report["attempt"] + 1
+    if attempt > get_settings().max_autonomous_recovery_rounds:
+        return await _stop_for_human(session, run, report, _blocker(
+            "preflight_retries_exhausted",
+            "AURA stopped retrying the connection check. Contact support with this run ID.",
+            action="contact_support",
+        ))
     delay = max(minimum_delay, min(120, 5 * 2 ** min(attempt - 1, 5)))
     available_at = _now() + timedelta(seconds=delay)
     report.update(
@@ -584,27 +589,32 @@ async def preflight_approved_run(session, run, steps: list[Any]) -> PreflightOut
     """Prove readiness once per immutable plan before any workflow step executes."""
     plan_hash = canonical_plan_hash(run.plan)
     previous = recovery_mapping((run.execution_context or {}).get("__aura_preflight__"))
-    if (
-        previous.get("version") == PREFLIGHT_VERSION
-        and previous.get("plan_hash") == plan_hash
-        and previous.get("status") == "passed"
-        and previous.get("completed_at")
-        and (_now() - datetime.fromisoformat(previous["completed_at"])).total_seconds()
-        <= get_settings().connection_probe_ttl_seconds
-    ):
-        return PreflightOutcome("passed")
+    from .provider_rate_limits import preserve_retry_dispatch, retry_deadline
 
+    same_plan = previous.get("version") == PREFLIGHT_VERSION and previous.get("plan_hash") == plan_hash
+    deadline = retry_deadline(previous.get("next_attempt_at"))
+    if same_plan and previous.get("status") == "retrying" and deadline and deadline > _now():
+        await preserve_retry_dispatch(session, run, deadline)
+        await session.commit()
+        return PreflightOutcome("retrying")
+    completed = retry_deadline(previous.get("completed_at"))
+    fresh = (
+        same_plan and previous.get("status") == "passed" and completed is not None
+        and 0 <= (_now() - completed).total_seconds() <= get_settings().connection_probe_ttl_seconds
+    )
+    # A checkpoint only needs its remaining work validated. Never resolve a
+    # completed resource again or require a retired connection for that step.
+    steps = [step for step in steps if step.status.value not in {"completed", "skipped"}]
     report: dict[str, Any] = {
         "version": PREFLIGHT_VERSION,
         "plan_hash": plan_hash,
         "status": "running",
         "started_at": _now().isoformat(),
         "checks": [],
-        "attempt": recovery_counter(previous.get("attempt")),
+        "attempt": recovery_counter(previous.get("attempt"))
+        if same_plan and previous.get("status") == "retrying" else 0,
     }
-    tool_slugs = sorted(
-        {step.tool_slug for step in steps if step.status.value not in {"completed", "skipped"}}
-    )
+    tool_slugs = sorted({step.tool_slug for step in steps})
     tools = (
         await session.scalars(
             select(ToolConnection).where(
@@ -623,6 +633,17 @@ async def preflight_approved_run(session, run, steps: list[Any]) -> PreflightOut
         )
     ).all()
     manifests_by_tool = {manifest.tool_id: manifest for manifest in manifests}
+    from .run_readiness import account_fingerprint
+
+    bindings = (run.execution_context or {}).get("__aura_review_readiness__", {}).get("bindings", {})
+    for tool in tools:
+        reviewed = bindings.get(tool.slug)
+        manifest = manifests_by_tool.get(tool.id)
+        if reviewed and manifest and (
+            reviewed.get("connection_id") != tool.id
+            or reviewed.get("account_fingerprint") != account_fingerprint(tool, manifest.verification)
+        ):
+            fresh = False
     credentials_by_slug: dict[str, dict[str, Any]] = {}
     accounts_by_slug: dict[str, str | None] = {}
     active_probe = None
@@ -657,16 +678,19 @@ async def preflight_approved_run(session, run, steps: list[Any]) -> PreflightOut
                         connection_id=tool.id,
                     ),
                 )
-            credentials, verification, blocker = await _connection_credentials(
-                session, tool, manifest
-            )
-            if blocker:
-                return await _stop_for_human(session, run, report, blocker)
+            # Only cache remote probes. Always validate current grants,
+            # including any changes made by live connector rediscovery.
+            if not fresh:
+                credentials, verification, blocker = await _connection_credentials(
+                    session, tool, manifest
+                )
+                if blocker:
+                    return await _stop_for_human(session, run, report, blocker)
             missing_operations = sorted(
                 {
                     step.operation
                     for step in steps
-                    if step.tool_slug == slug and step.operation not in tool.allowed_operations
+                    if step.tool_slug == slug and step.operation not in (tool.allowed_operations or [])
                 }
             )
             if missing_operations:
@@ -683,6 +707,8 @@ async def preflight_approved_run(session, run, steps: list[Any]) -> PreflightOut
                         connection_id=tool.id,
                     ),
                 )
+            if fresh:
+                continue
             credentials_by_slug[slug] = credentials or {}
             from .connection_permissions import kpi_scope_missing
             if slug == "google" and kpi_scope_missing(
@@ -692,8 +718,7 @@ async def preflight_approved_run(session, run, steps: list[Any]) -> PreflightOut
                     "permission_required", "Reconnect Google with spreadsheet access before creating this workbook.",
                     action="reconnect_account", tool_slug=slug, connection_id=tool.id,
                 ))
-            from .run_readiness import account_fingerprint
-            reviewed = (run.execution_context or {}).get("__aura_review_readiness__", {}).get("bindings", {}).get(slug)
+            reviewed = bindings.get(slug)
             if reviewed and (reviewed.get("connection_id") != tool.id or reviewed.get("account_fingerprint") != account_fingerprint(tool, verification)):
                 return await _stop_for_human(session, run, report, _blocker(
                     "account_changed", "The connected account changed after plan review. Review the account before executing this saved plan.",
@@ -709,6 +734,8 @@ async def preflight_approved_run(session, run, steps: list[Any]) -> PreflightOut
                 }
             )
 
+        if fresh:
+            return PreflightOutcome("passed")
         for step in _literal_resource_probes(steps):
             active_probe = step
             tool = tools_by_slug[step.tool_slug]
@@ -775,6 +802,7 @@ async def preflight_approved_run(session, run, steps: list[Any]) -> PreflightOut
                 run,
                 report,
                 "A provider is temporarily unavailable. AURA will retry automatically.",
+                minimum_delay=failure.retry_after,
             )
         probe = active_probe
         resource_name = str((probe.arguments or {}).get("name") or "").strip() if probe else None

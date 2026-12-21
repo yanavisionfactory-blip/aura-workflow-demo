@@ -244,7 +244,7 @@ async def test_model_quota_failure_precedes_inferred_app_connection(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure_kind", ["selected_app", "preflight", "proofing", "source_presentation", "schema_crash", "model_failure"])
+@pytest.mark.parametrize("failure_kind", ["selected_app", "preflight", "proofing", "source_presentation", "schema_crash", "model_failure", "timeout", "rate_limit"])
 async def test_plan_validation_failure_is_not_masked_by_another_connection_gate(database, monkeypatch, failure_kind):
     from app.plan_preflight import PlanPreflightError
     from app.presentation_sources import SourcePresentationPlanError
@@ -258,6 +258,8 @@ async def test_plan_validation_failure_is_not_masked_by_another_connection_gate(
         "proofing": ProofingSourceError("Reviewer feedback is missing for PageProof. Attach its comments print sheet."),
         "source_presentation": SourcePresentationPlanError("internal repair instruction: missing document read"),
         "schema_crash": TypeError("internal repair instruction: unhashable type list"),
+        "timeout": TimeoutError(),
+        "rate_limit": ManagedAgentError("private", provider_error={"code": "rate_limit_exceeded"}),
         "model_failure": RuntimeError("internal repair instruction: provider unavailable"),
     }[failure_kind]
     monkeypatch.setattr(orchestrator, "SessionLocal", database)
@@ -280,6 +282,12 @@ async def test_plan_validation_failure_is_not_masked_by_another_connection_gate(
     await orchestrator._plan_run("selected-failure", "selected-workspace")
     async with database() as session:
         run = await session.get(WorkflowRun, "selected-failure")
+        if failure_kind in {"model_failure", "timeout", "rate_limit"}:
+            assert run.status == RunStatus.planning
+            assert run.result["status"] == "recovering"
+            assert await session.scalar(select(ConnectionRequirement)) is None
+            assert (await session.scalars(select(DispatchIntent))).one().kind == "plan"
+            return
         assert run.status == RunStatus.waiting_for_action
         assert run.execution_context["__aura_blocker__"]["code"] == "planning_retry_required"
         expected_message = (str(failure) if isinstance(failure, ProofingSourceError)

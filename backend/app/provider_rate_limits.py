@@ -78,7 +78,7 @@ def retry_deadline(value):
     return result.replace(tzinfo=UTC) if result.tzinfo is None else result.astimezone(UTC)
 
 
-async def preserve_retry_dispatch(session, run, available_at):
+async def preserve_retry_dispatch(session, run, available_at, *, kind="execute"):
     """Keep a future delivery even if a duplicate worker arrived too early."""
     from sqlalchemy import select
 
@@ -87,12 +87,12 @@ async def preserve_retry_dispatch(session, run, available_at):
     intents = (await session.scalars(select(DispatchIntent).where(
         DispatchIntent.workspace_id == run.workspace_id,
         DispatchIntent.run_id == run.id,
-        DispatchIntent.kind == "execute",
+        DispatchIntent.kind == kind,
         DispatchIntent.status == "pending",
     ))).all()
     if not intents:
         session.add(DispatchIntent(workspace_id=run.workspace_id, run_id=run.id,
-                                   kind="execute", available_at=available_at))
+                                   kind=kind, available_at=available_at))
     else:
         for intent in intents:
             if retry_deadline(intent.available_at.isoformat()) < available_at:

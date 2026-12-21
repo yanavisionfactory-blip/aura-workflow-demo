@@ -72,6 +72,7 @@ export function unavailablePlanningState(run = {}) {
     provisional: true,
     compileState: "blocked",
     compileError: "",
+    retryable: run.blocker?.retryable !== false,
     error: run.error || run.blocker?.message
       || "AURA couldn't verify a safe executable plan. Nothing has run.",
   };
@@ -83,6 +84,9 @@ export function planningDisposition(run = {}) {
   // The backend owns technical recovery.  Its public projection takes
   // precedence over the internal persistence status (which may be blocked or
   // failed while an incident is quarantined backstage).
+  if (run.blocker?.code?.startsWith("operator_") || run.blocker?.code === "automatic_repair_stopped") {
+    return "unavailable";
+  }
   if (run.public_status === "recovering") return "wait";
   if (run.status === "awaiting_approval" && run.plan?.steps?.length) {
     return "review";

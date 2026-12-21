@@ -414,3 +414,64 @@ def test_staged_external_action_is_reported_as_exact_human_gate():
     assert blocker["code"] == "external_submission_approval_required"
     assert blocker["approval_id"] == "approval"
     assert blocker["action"] == "review_submission"
+
+
+@pytest.mark.parametrize("change,code", [
+    ("disabled", "connection_required"), ("revoked", "permission_required"),
+    ("unverified", "connection_unverified"),
+])
+async def test_recent_pass_cannot_override_revocation(database, monkeypatch, change, code):
+    await _fixture(database)
+    monkeypatch.setattr(execution_preflight, "managed_connector_client", _managed_client)
+    probe = AsyncMock(return_value={"status": "resolved", "spreadsheet": {"id": "sheet-1"}})
+    monkeypatch.setattr(execution_preflight.ProviderExecutor, "execute", probe)
+    async with database() as session:
+        run = await session.get(WorkflowRun, "run")
+        steps = (await session.scalars(select(RunStep))).all()
+        assert (await execution_preflight.preflight_approved_run(session, run, steps)).status == "passed"
+        tool = await session.get(ToolConnection, "google-tool")
+        if change == "disabled":
+            tool.enabled = False
+        elif change == "revoked":
+            tool.allowed_operations = []
+        else:
+            (await session.get(CapabilityManifest, "google-manifest")).status = "unverified"
+        await session.commit()
+        outcome = await execution_preflight.preflight_approved_run(session, run, steps)
+        assert outcome.status == "blocked"
+        assert outcome.blocker["code"] == code
+        probe.assert_awaited_once()
+
+
+async def test_checkpoint_skips_completed_literal_resource(database):
+    await _fixture(database, connected=False)
+    async with database() as session:
+        run = await session.get(WorkflowRun, "run")
+        step = await session.get(RunStep, "step")
+        step.status = StepStatus.completed
+        assert (await execution_preflight.preflight_approved_run(session, run, [step])).status == "passed"
+
+
+async def test_preflight_retry_budget_and_duplicate_delivery(database, monkeypatch):
+    await _fixture(database)
+    monkeypatch.setattr(execution_preflight.get_settings(), "max_autonomous_recovery_rounds", 1)
+    monkeypatch.setattr(execution_preflight, "managed_connector_client", _managed_client)
+    probe = AsyncMock(side_effect=httpx.ReadTimeout("private"))
+    monkeypatch.setattr(execution_preflight.ProviderExecutor, "execute", probe)
+    async with database() as session:
+        run = await session.get(WorkflowRun, "run")
+        steps = (await session.scalars(select(RunStep))).all()
+        for _ in range(2):
+            assert (await execution_preflight.preflight_approved_run(session, run, steps)).status == "retrying"
+        probe.assert_awaited_once()
+        intent = (await session.scalars(select(DispatchIntent))).one()
+        intent.status = "published"
+        report = run.execution_context["__aura_preflight__"]
+        run.execution_context = {**run.execution_context, "__aura_preflight__": {
+            **report, "next_attempt_at": "2020-01-01T00:00:00Z",
+        }}
+        await session.commit()
+        result = await execution_preflight.preflight_approved_run(session, run, steps)
+        assert result.status == "blocked"
+        assert result.blocker["code"] == "preflight_retries_exhausted"
+        assert await session.scalar(select(DispatchIntent).where(DispatchIntent.status == "pending")) is None

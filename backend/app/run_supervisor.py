@@ -14,10 +14,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-from sqlalchemy import select
+import httpx
 
 from .model_failures import is_model_quota_error
-from .models import AuditEvent, DispatchIntent, RunStatus, WorkflowRun
+from .models import AuditEvent, RunStatus, WorkflowRun
 
 SUPERVISOR_KEY = "__aura_supervisor__"
 SUPERVISOR_VERSION = 2
@@ -272,6 +272,7 @@ HUMAN_ACTION_CODES = frozenset(
         "permission_required",
         "captcha_required",
         "account_selection_required",
+        "account_changed",
         "resource_selection_required",
         "resource_ambiguous",
         "resource_not_found",
@@ -280,6 +281,8 @@ HUMAN_ACTION_CODES = frozenset(
         "tool_output_review_required",
         "planning_retry_required",
         "operator_billing_required",
+        "operator_credentials_required",
+        "preflight_retries_exhausted",
         "operator_model_budget_required",
         "pilot_details_required",
         "external_submission_approval_required",
@@ -289,37 +292,66 @@ HUMAN_ACTION_CODES = frozenset(
 )
 
 
-def _exception_chain(exc: BaseException) -> str:
-    values: list[str] = []
-    current: BaseException | None = exc
-    seen: set[int] = set()
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        values.append(str(current))
-        current = current.__cause__ or current.__context__
-    return " ".join(values).casefold()
+TRANSIENT_PLANNING_FAILURES = {"rate_limited", "timeout", "provider_unavailable"}
+
+
+def _exception_chain(exc: BaseException):
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        yield exc
+        exc = exc.__cause__ or exc.__context__
+
+
+def direct_planning_needs_review(category: str) -> bool:
+    return category not in TRANSIENT_PLANNING_FAILURES and not category.startswith("operator_")
 
 
 def planning_failure_category(exc: BaseException) -> str:
-    """Classify without storing a raw provider response in workflow state."""
-    detail = _exception_chain(exc)
+    """Prefer typed provider failures to incidental words in wrapper messages."""
     from .model_limits import LIMIT_CODE
+
+    chain = list(_exception_chain(exc))
+    detail = " ".join(map(str, chain)).casefold()
     if LIMIT_CODE in detail:
         return "operator_model_budget"
-    status = getattr(exc, "status_code", None) or getattr(
-        getattr(exc, "response", None), "status_code", None
-    )
-    if status in {401, 403} or any(
-        marker in detail
-        for marker in ("invalid api key", "authentication", "unauthorized", "forbidden")
-    ):
-        return "operator_credential"
     if is_model_quota_error(exc):
         return "operator_quota"
-    if status == 429 or "rate limit" in detail or "error code: 429" in detail:
+    for error in reversed(chain):
+        code = getattr(error, "provider_code", None) or getattr(error, "code", None)
+        if code == "session_budget_exceeded":
+            return "operator_model_budget"
+        if code == "authentication_error":
+            return "operator_credential"
+        if code == "rate_limit_exceeded":
+            return "rate_limited"
+        if code == "request_timeout":
+            return "timeout"
+        if code in ("server_overloaded", "connection_failed", "server_error", "flex_unavailable"):
+            return "provider_unavailable"
+        status = getattr(error, "status_code", None) or getattr(
+            getattr(error, "response", None), "status_code", None
+        )
+        if status in (401, 403):
+            return "operator_credential"
+        if status == 429:
+            return "rate_limited"
+        if status in (408, 504) or isinstance(error, (TimeoutError, httpx.TimeoutException)):
+            return "timeout"
+        if isinstance(status, int) and 500 <= status < 600:
+            return "provider_unavailable"
+    if any(marker in detail for marker in (
+        "invalid api key", "invalid_api_key", "incorrect api key", "unauthorized",
+        "forbidden", "authentication failed", "ai planning is not configured",
+    )):
+        return "operator_credential"
+    if "rate limit" in detail or "error code: 429" in detail:
         return "rate_limited"
     if any(marker in detail for marker in ("timeout", "timed out", "deadline")):
         return "timeout"
+    if ("provider unavailable" in detail or "provider_temporarily_unavailable" in detail
+            or any(isinstance(error, (ConnectionError, httpx.TransportError)) for error in chain)):
+        return "provider_unavailable"
     if any(
         marker in detail
         for marker in (
@@ -335,8 +367,6 @@ def planning_failure_category(exc: BaseException) -> str:
         return "malformed_plan"
     if any(marker in detail for marker in ("capability", "operation unavailable", "contract")):
         return "capability_drift"
-    if isinstance(status, int) and status >= 500:
-        return "provider_unavailable"
     return "planner_runtime"
 
 
@@ -420,17 +450,23 @@ async def recover_planning_failure(
     }
 
     now = datetime.now(UTC)
-    if category in {"operator_quota", "operator_model_budget"}:
+    if category in {"operator_quota", "operator_model_budget", "operator_credential"}:
         from .model_limits import LIMIT_MESSAGE
         budget_limit = category == "operator_model_budget"
         message = LIMIT_MESSAGE if budget_limit else PLANNING_QUOTA_MESSAGE
-        state.update(status="operator_action_required", next_attempt_at=None)
+        code = "operator_model_budget_required" if budget_limit else "operator_billing_required"
+        action = "review_run_budget" if budget_limit else "restore_api_credits"
+        reason = "planning_model_budget_exhausted" if budget_limit else "planning_api_credits_exhausted"
+        if category == "operator_credential":
+            code, action, reason = "operator_credentials_required", "contact_support", "planning_access_denied"
+            message = "An administrator must restore AURA's planning service access. No steps ran."
+        state.update(status="operator_action_required", next_attempt_at=None, last_action=action)
         context[SUPERVISOR_KEY] = state
         run.execution_context = context
         transition_run(
             run,
             RunStatus.waiting_for_action,
-            reason="planning_model_budget_exhausted" if budget_limit else "planning_api_credits_exhausted",
+            reason=reason,
             actor="run-supervisor",
             phase="planning",
             supervisor_status="human_action_required",
@@ -438,9 +474,9 @@ async def recover_planning_failure(
             result={"status": "planning_unavailable", "completed_work_preserved": True},
             blocker={
                 "kind": "human_action",
-                "code": "operator_model_budget_required" if budget_limit else "operator_billing_required",
+                "code": code,
                 "message": message,
-                "action": "review_run_budget" if budget_limit else "restore_api_credits",
+                "action": action,
                 "retryable": False,
             },
             dispatch=None,
@@ -458,17 +494,15 @@ async def recover_planning_failure(
             max_delay_seconds,
             max(base_delay_seconds, base_delay_seconds * (2 ** max(0, attempt - 1))),
         )
+        from .provider_rate_limits import preserve_retry_dispatch, retry_seconds
+
+        if category in TRANSIENT_PLANNING_FAILURES:
+            for error in _exception_chain(exc):
+                headers = getattr(getattr(error, "response", None), "headers", {}) or {}
+                delay = max(delay, retry_seconds(getattr(error, "retry_after", None)),
+                            retry_seconds(headers.get("retry-after")))
         available_at = now + timedelta(seconds=delay)
-        pending = await session.scalar(
-            select(DispatchIntent.id)
-            .where(
-                DispatchIntent.workspace_id == run.workspace_id,
-                DispatchIntent.run_id == run.id,
-                DispatchIntent.kind == "plan",
-                DispatchIntent.status == "pending",
-            )
-            .limit(1)
-        )
+        await preserve_retry_dispatch(session, run, available_at, kind="plan")
         state.update(
             status="recovering",
             next_attempt_at=available_at.isoformat(),
@@ -486,7 +520,8 @@ async def recover_planning_failure(
             supervisor_status="recovering",
             error=None,
             result=recovering_result,
-            dispatch=None if pending else "plan",
+            dispatch=None,
+            blocker=None,
             available_at=available_at,
             metadata={"category": category, "attempt": attempt, "action": action},
             allow_same=True,
@@ -495,7 +530,7 @@ async def recover_planning_failure(
         outcome = "scheduled"
     else:
         state.update(
-            status="recovering",
+            status="operator_attention",
             next_attempt_at=None,
             repair_incident={
                 "kind": "planning_recovery_exhausted",
@@ -512,11 +547,11 @@ async def recover_planning_failure(
             RunStatus.blocked,
             reason="planning_recovery_exhausted",
             phase="planning",
-            supervisor_status="recovering",
+            supervisor_status="operator_attention",
             error=None,
             result={
                 **recovering_result,
-                "status": "recovering",
+                "status": "blocked",
                 "incident_queued": True,
             },
             dispatch=None,
@@ -676,16 +711,11 @@ def public_run_projection(run: WorkflowRun, blocker: dict | None) -> dict:
         }
     incident = state.get("repair_incident")
     incident_status = incident.get("status") if isinstance(incident, dict) else None
-    if (
-        run.status in {RunStatus.failed, RunStatus.blocked}
-        and not is_unavoidable_human_blocker(blocker)
-        and (
-            incident_status in {"awaiting_sandbox", "configuration_required", "quarantined", "failed", "canary_failed", "rolled_back"}
-        )
-    ):
-        # There is no queued retry or active repair in these states. Do not
-        # present an indefinitely blocked run as though an agent is working.
-        planning_incident = state.get("phase") == "planning"
+    unavoidable = is_unavoidable_human_blocker(blocker)
+    stopped = run.status in {RunStatus.failed, RunStatus.blocked, RunStatus.waiting_for_action}
+    active_repair = stopped and incident_status in {"diagnosing", "repairing", "testing", "canary"}
+    if stopped and not unavoidable and not active_repair:
+        planning = state.get("phase") == "planning" or (not state.get("phase") and not run.plan_approved)
         return {
             "public_status": "blocked",
             "public_error": None,
@@ -693,29 +723,24 @@ def public_run_projection(run: WorkflowRun, blocker: dict | None) -> dict:
                 "kind": "operator_action",
                 "code": "automatic_repair_stopped",
                 "message": (
-                    "AURA needs an internal repair before it can verify this plan. "
-                    "No workflow steps ran."
-                    if planning_incident else
-                    "AURA could not repair this run automatically. Its completed work is saved."
+                    "Planning stopped. No steps ran. Contact support to review this run."
+                    if planning else "This run stopped. Review the saved results before continuing."
                 ),
-                "action": "contact_support",
+                "action": "contact_support" if planning else "inspect_run",
                 "retryable": False,
             },
             "supervisor": {
                 "owner": "run_supervisor",
-                "phase": state.get("phase") or "execution",
+                "phase": state.get("phase") or ("planning" if planning else "execution"),
                 "status": "operator_attention",
                 "completed_work_preserved": True,
                 "browser_independent": True,
             },
         }
-    internal_recovery = state.get("status") in {
-        "recovering",
-        "operator_attention",
-    }
-    unavoidable = is_unavoidable_human_blocker(blocker)
-    technical_terminal = run.status in {RunStatus.failed, RunStatus.blocked} and not unavoidable
-    if (internal_recovery and not unavoidable) or technical_terminal or (blocker and not unavoidable):
+    if not unavoidable and (active_repair or (
+        run.status in {RunStatus.queued, RunStatus.planning, RunStatus.running, RunStatus.recovering}
+        and state.get("status") == "recovering"
+    )):
         return {
             "public_status": "recovering",
             "public_error": None,
@@ -723,11 +748,7 @@ def public_run_projection(run: WorkflowRun, blocker: dict | None) -> dict:
             "supervisor": {
                 "owner": "run_supervisor",
                 "phase": state.get("phase") or ("execution" if run.plan_approved else "planning"),
-                "status": (
-                    "background_attention"
-                    if state.get("status") == "operator_attention"
-                    else "recovering"
-                ),
+                "status": "recovering",
                 "attempt": recovery_counter(
                     (state.get("attempts") or {}).get(state.get("phase"))
                     if isinstance(state.get("attempts"), dict)

@@ -376,6 +376,7 @@ export default function Demo({ initialRecoveryRun = null }) {
           compileState: "waiting_for_connection" }
         : { ...uiPlanFromRun(run), provisional: pending || failedPlanning,
           compileState: pending ? "validating" : failedPlanning ? "blocked" : "ready",
+          retryable: !failedPlanning || run.blocker?.retryable !== false,
           compileError: failedPlanning ? run.error || run.blocker?.message : "" };
       pythonRunIdRef.current = run.id;
       pythonPlanRef.current = run.plan || null;
@@ -428,7 +429,7 @@ export default function Demo({ initialRecoveryRun = null }) {
                 ? { ...uiPlanFromRun(latest), provisional: true, compileState: "blocked",
                     compileError: latest.error || latest.blocker?.message }
                 : { ...unavailablePlanningState(latest), interpretation: intent };
-              setPlan(failed);
+              setPlan({ ...failed, retryable: latest.blocker?.retryable !== false });
               setPlanLoading(false);
               return;
             }
@@ -785,7 +786,7 @@ Write ONE clear, conversational sentence restating what they want — but offer 
                 ? { ...uiPlanFromRun(run), provisional: true, compileState: "blocked",
                     compileError: run.error || run.blocker?.message }
                 : { ...unavailablePlanningState(run), interpretation: confirmedIntent };
-              setPlan(unavailable);
+              setPlan({ ...unavailable, retryable: run.blocker?.retryable !== false });
               setPhase("plan");
               return { ok: false, error: unavailable.compileError || unavailable.error };
             }
@@ -1129,7 +1130,8 @@ Write ONE clear, conversational sentence restating what they want — but offer 
       ? approvedStepsRef.current
       : (run.plan?.steps || []).map(uiPlanStepFromRun);
     const runtimeSteps = alignExecutionSteps(reviewedSteps, run.steps || []).map(({ planned, runtime: step }, index) => {
-      const preflightRetrying = index === 0
+      const preflightRetrying = ["running", "recovering", "queued"].includes(run.public_status || run.status)
+        && index === 0
         && step?.status === "pending"
         && run.automation_state?.status === "retrying";
       const recoveryMessage = step ? recoveryProgressMessage(run, step) : "";
@@ -1147,7 +1149,7 @@ Write ONE clear, conversational sentence restating what they want — but offer 
           : recoveryMessage
           ? recoveryMessage
           : step?.error
-          ? "AURA is checking this step."
+          ? "This step could not finish."
           : step?.status === "completed"
             ? "Completed"
           : step?.output?.provider_result
@@ -1170,8 +1172,10 @@ Write ONE clear, conversational sentence restating what they want — but offer 
       tool: "AURA preflight",
       action: "Verify connections and required resources",
       riskLevel: "read",
-      status: preflight.status === "passed" ? "completed" : "recovering",
-      liveOutput: preflight.message ? `→ ${preflight.message}` : "→ Checking access without changing external data",
+      status: preflight.status === "passed" ? "completed"
+        : preflight.status === "blocked" || needsRecovery(run.public_status || run.status) ? "failed"
+        : preflight.status === "retrying" ? "recovering" : "running",
+      liveOutput: preflight.blocker?.message || (preflight.message ? `→ ${preflight.message}` : "→ Checking access without changing external data"),
     }];
   };
 

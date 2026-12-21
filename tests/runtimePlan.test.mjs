@@ -167,3 +167,8 @@ test("refresh restores a tool-output checkpoint before any later write approval"
   assert.equal(savedRunResumeView(run), "execution", "restore preserves the pending result");
   assert.equal(savedRunResumeView(run, { openPreview: true }), "execution");
 });
+
+test("a stopped plan restores its blocker without opening execution", () => {
+  assert.equal(savedRunResumeView({ id: "paused", plan_approved: false, status: "blocked",
+    blocker: { code: "automatic_repair_stopped", retryable: false } }), "plan");
+});
