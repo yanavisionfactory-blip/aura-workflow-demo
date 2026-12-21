@@ -6226,7 +6226,7 @@ def _step_recovery_state(run, step, attempted_steps: set[str]) -> dict:
 
 def _read_retry_blocker(run, step, handoff_code):
     """Offer the existing step resume only for approved, receipt-free reads."""
-    if (not step or step.status != StepStatus.failed or step.consequential
+    if (not step or step.status != StepStatus.failed or getattr(step, "consequential", None) is not False
             or not run.plan_approved or run.status not in {RunStatus.failed, RunStatus.waiting_for_action}
             or handoff_code not in {None, "no_safe_recovery", "recovery_budget_exhausted"}
             or "provider_result" in (step.output or {})):

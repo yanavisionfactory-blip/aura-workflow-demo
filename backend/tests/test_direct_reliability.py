@@ -59,6 +59,8 @@ def test_no_retry_for_receipt_auth_or_write():
     step.output = {"provider_result": {}}
     assert _read_retry_blocker(run, step, None) is None
     step.output = {}
+    del step.consequential
+    assert _read_retry_blocker(run, step, None) is None
     step.consequential = True
     assert _read_retry_blocker(run, step, None) is None
     step.tool_slug, step.operation = "gmail", "gmail.send"
