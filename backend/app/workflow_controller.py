@@ -9,7 +9,6 @@ from sqlalchemy import select
 
 from .config import get_settings
 from .model_inputs import ModelInputTooLarge, bounded_input
-from .models import AuditEvent, StepAttempt, StepStatus
 from .policy import operation_scope
 from .reliability import model_budget
 
@@ -29,6 +28,8 @@ def enabled():
 
 
 def remember(run, steps):
+    from .models import StepStatus
+
     # Rebuild from durable rows on every delivery. Keep provider bodies, arguments
     # and credentials out of the decision index. Reviewers receive actual receipts
     # separately through their existing evidence reader.
@@ -93,6 +94,8 @@ async def select_key(payload):
 
 async def choose(session, run, phase, options, *, failure=None):
     """Choose one enumerated action. Reserve calls for dispatch and verification."""
+    from .models import AuditEvent
+
     default = next(iter(options))
     if len(options) == 1 or not enabled():
         return default
@@ -113,6 +116,8 @@ async def choose(session, run, phase, options, *, failure=None):
 
 
 def ready_reads(queue, plan, completed, attempted):
+    from .models import StepStatus
+
     ready = {}
     for step in queue:
         spec = plan[step.position]
@@ -130,6 +135,7 @@ def ready_reads(queue, plan, completed, attempted):
 
 async def next_steps(session, run, steps, review):
     queue = list(steps)
+    from .models import StepAttempt, StepStatus
     from .tool_output_review import REVIEW_KEY
 
     review_state = (run.execution_context or {}).get(REVIEW_KEY, {})
