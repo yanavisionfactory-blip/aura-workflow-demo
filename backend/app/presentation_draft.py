@@ -5,7 +5,7 @@ from typing import Annotated
 
 from jsonschema import validate
 from openai import AsyncOpenAI
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .config import get_settings
 from .model_inputs import bounded_input
@@ -154,7 +154,23 @@ async def compose_presentation(request) -> dict:
     if public_sources:
         payload["public_source_ids"] = [s.id for s in public_sources]
     for attempt in range(2):
-        draft, execution = await _generate("Presentation Composer", instructions, payload, PresentationDraft)
+        try:
+            draft, execution = await _generate("Presentation Composer", instructions, payload, PresentationDraft)
+        except ValidationError as exc:
+            # Spend only the existing revision slot. Never copy unvalidated
+            # model text or raw provider errors into the next prompt.
+            if attempt:
+                raise
+            defects = [
+                ".".join(map(str, item["loc"])) + ": " + item["type"]
+                for item in exc.errors(include_input=False, include_context=False)[:8]
+            ]
+            payload = {**payload, "editor_feedback": [
+                "Regenerate the complete draft. Rewrite overlong text as complete phrases "
+                "without clipping. Respect title 50, subtitle 120, period 24, slide title 40 "
+                "and item 90 character limits. Fix these fields: " + ", ".join(defects)
+            ]}
+            continue
         try:
             _check_source_ids(request, draft)
         except ValueError as exc:

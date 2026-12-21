@@ -6224,6 +6224,31 @@ def _step_recovery_state(run, step, attempted_steps: set[str]) -> dict:
     }
 
 
+def _read_retry_blocker(run, step, handoff_code):
+    """Offer the existing step resume only for approved, receipt-free reads."""
+    if (not step or step.status != StepStatus.failed or step.consequential
+            or not run.plan_approved or run.status not in {RunStatus.failed, RunStatus.waiting_for_action}
+            or handoff_code not in {None, "no_safe_recovery", "recovery_budget_exhausted"}
+            or "provider_result" in (step.output or {})):
+        return None
+    target = (step.tool_slug, step.operation)
+    if target == ("aura", "report.compose"):
+        message = "AURA could not finish the draft. Retry drafting with the saved source results."
+    elif target in {
+        ("google-drive", "google-drive.search-files"),
+        ("google-drive", "google-drive.list-files"),
+        ("google-drive", "google-drive.find-folder"),
+    }:
+        message = "AURA could not read Google Drive. Check access to the folder or files and retry this read."
+    else:
+        return None
+    return {
+        "code": "read_step_retry_required", "kind": "human_action",
+        "message": message, "action": "retry_step", "retryable": True,
+        "tool_slug": step.tool_slug, "step_id": step.id,
+    }
+
+
 def _run_blocker(
     run,
     steps,
@@ -6408,6 +6433,14 @@ def _run_blocker(
                     "message": "Recheck the saved WordPress read response without repeating any provider action.",
                     "action": "recheck_saved_result", "tool_slug": retained_read.tool_slug,
                     "step_id": retained_read.id, "retryable": True}
+    if not stored or stored.get("code") in {"no_safe_recovery", "external_effect_uncertain", "recovery_budget_exhausted"}:
+        autonomy = (run.execution_context or {}).get("__aura_autonomy__") or {}
+        if not autonomy.get("next_attempt_at") and not any(item.status == "pending" for item in requirements):
+            failed = next((item for item in steps if item.status == StepStatus.failed), None)
+            if not stored or (failed and stored.get("step_id") == failed.id):
+                retry = _read_retry_blocker(run, failed, autonomy.get("handoff_reason_code"))
+                if retry:
+                    return retry
     if stored:
         return stored
     if run.status == RunStatus.awaiting_approval:
