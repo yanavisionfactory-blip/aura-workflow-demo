@@ -82,7 +82,8 @@ class Settings(BaseSettings):
     # The production process only sends opaque incident metadata to this
     # repository. Source repair and tests execute in an isolated CI runner.
     recovery_github_repository: str = ""
-    recovery_github_token: str = ""
+    recovery_github_token: str = Field(default="", repr=False)
+    recovery_github_auth: Literal["repository_token", "managed"] = "repository_token"
     # Explicit operator opt-in: use this workspace's existing GitHub OAuth
     # connection for the fixed recovery repository. Never use an incident's
     # tenant connection or retrieve/export the provider's token.
