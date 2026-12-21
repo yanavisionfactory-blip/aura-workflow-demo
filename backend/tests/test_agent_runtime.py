@@ -39,7 +39,7 @@ def agent_settings() -> SimpleNamespace:
     return SimpleNamespace(
         agent_managed_execution_enabled=True,
         openai_api_key="configured",
-        openai_model="test-model",
+        openai_model="test-model", workflow_model="gpt-6-astra",
         model_max_output_tokens=12000,
     )
 

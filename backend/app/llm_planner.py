@@ -215,7 +215,8 @@ async def _repair_argument_json(client, compact, inventory, settings):
     response = await bounded_model_call(
         lambda: client.responses.parse(
             max_output_tokens=settings.model_max_output_tokens,
-            model=settings.openai_model,
+            model=settings.workflow_model,
+            **({"reasoning": {"effort": "low"}} if settings.workflow_model == "gpt-6-astra" else {}),
             instructions=(
                 "Repair JSON serialization only for the supplied malformed argument strings. "
                 "Return exactly one repair per supplied step_key as structured arguments entries. "
@@ -685,7 +686,8 @@ async def create_llm_plan(
         else:
             response = await bounded_model_call(
                 lambda: client.responses.parse(
-                    model=settings.openai_model,
+                    model=settings.workflow_model,
+                    **({"reasoning": {"effort": "low"}} if settings.workflow_model == "gpt-6-astra" else {}),
                     max_output_tokens=settings.model_max_output_tokens,
                     instructions=instructions,
                     input=payload,
@@ -712,6 +714,7 @@ async def create_llm_plan(
         raise PlanGraphValidationError(compact, exc) from exc
     operations = [step.operation.lower() for step in plan.steps]
     plan.planning_artifacts.update({
+        "planner_model": settings.managed_agents_model if managed else settings.workflow_model,
         "planner_recovery_mode": "managed_agents_api" if managed else "direct_llm",
         **({"managed_agent_session_id": response.session_id} if managed else {}),
         "argument_json_repaired_steps": repaired_keys,

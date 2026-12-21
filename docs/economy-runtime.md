@@ -4,7 +4,13 @@ Managed reasoning for every planning and composition call can exhaust a prepaid
 API balance. Spend alerts do not necessarily enforce a budget. Repeated top-ups
 alone do not address unbounded recovery or expensive default routing.
 
-The existing direct Responses/Agents SDK path uses gpt-5.4-mini and retains the
+The direct planner, argument repair and execution agents use WORKFLOW_MODEL
+(default gpt-6-astra). Specialist calls such as report drafting continue to use
+OPENAI_MODEL. The agent proposes an execution directive, and the gateway checks
+it against the approved call. The readiness check requires a model decision on
+a synthetic forecast request and never dispatches that request.
+
+For an economy rollback the direct Responses/Agents SDK path retains the
 same planner schema validation, source checks, action approvals, idempotency and
 saved-receipt verification. It does not automatically escalate to a managed model.
 
@@ -12,6 +18,8 @@ Apply these non-secret settings to the isolated canary first:
 
 ```text
 MANAGED_AGENTS_ENABLED=false
+WORKFLOW_MODEL=gpt-5.4-mini
+AGENT_MANAGED_EXECUTION_ENABLED=false
 OPENAI_MODEL=gpt-5.4-mini
 DIRECT_MODEL_PROBE_ENABLED=true
 MAX_MODEL_CALLS_PER_DELIVERY=16

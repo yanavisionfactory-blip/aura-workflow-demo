@@ -27,13 +27,26 @@ async def probe_direct_model() -> dict:
     try:
         async with asyncio.timeout(settings.model_call_timeout_seconds):
             async with AsyncOpenAI(api_key=settings.openai_api_key, max_retries=0) as client:
-                response = await client.responses.parse(model=settings.openai_model,
+                response = await client.responses.parse(model=settings.workflow_model,
                     instructions="Return exactly this synthetic plan. Do not execute anything.",
                     input=json.dumps(expected), text_format=_catalog_plan_format(catalog),
                     reasoning={"effort": "low"}, max_output_tokens=2048, store=False)
                 plan_ready = response.output_parsed is not None and response.output_parsed.model_dump() == expected
                 if not plan_ready:
-                    return {"ready": False, "model": settings.openai_model}
+                    return {"ready": False, "model": settings.workflow_model}
+        if settings.agent_managed_execution_enabled:
+            from .agent_runtime import prepare_execution_directive
+
+            # Request a decision only. No gateway or provider is invoked.
+            stage = "execution_contract"
+            directive, source = await prepare_execution_directive(
+                "Read the weather forecast for Berlin.",
+                {"key": "forecast", "tool_slug": "aura", "operation": "weather.forecast"},
+                {"location": "Berlin"}, "AURA Forecast Reader",
+            )
+            if source != "agent" or directive.action != "execute":
+                return {"ready": False, "model": settings.workflow_model, "probe_stage": stage}
+        async with asyncio.timeout(settings.model_call_timeout_seconds):
             # Exercise the real source-selection path, not just schema copying.
             # Synthetic local strings only: no connected account or provider read.
             notes = "Música ambiente original para pequenos cafés.\r\nUso\u00a0comercial ainda não confirmado; rever a licença."
@@ -45,7 +58,7 @@ async def probe_direct_model() -> dict:
                   "An unrelated search keyword glossary: AI music restaurants. No project facts or proposal."}])
             sources_ready = (reviewed["notes"].relevant and reviewed["notes"].excerpts == [notes]
                              and not reviewed["keywords"].relevant and not reviewed["keywords"].excerpts)
-        result = {"ready": sources_ready, "model": settings.openai_model, "source_review": sources_ready}
+        result = {"ready": sources_ready, "model": settings.workflow_model, "source_review": sources_ready}
         if sources_ready and settings.canary_mode:
             from .presentation_draft import PresentationDraft, compose_presentation, review_copy
             from .presentation_research import assess_research_brief
@@ -86,6 +99,6 @@ async def probe_direct_model() -> dict:
         if settings.canary_mode and stage == "sample_composition" and isinstance(exc, PresentationEditorialError):
             fixture_feedback["synthetic_editor_feedback"] = exc.issues[:3]
         trace = [f"{frame.name}:{frame.lineno}" for frame in extract_tb(exc.__traceback__)]
-        return {"ready": False, "model": settings.openai_model, "probe_stage": stage, "trace": trace[-5:], **fixture_feedback,
+        return {"ready": False, "model": settings.workflow_model, "probe_stage": stage, "trace": trace[-5:], **fixture_feedback,
                 "error_type": type(exc).__name__, "status_code": getattr(exc, "status_code", None),
                 "quota_exhausted": is_model_quota_error(exc)}
