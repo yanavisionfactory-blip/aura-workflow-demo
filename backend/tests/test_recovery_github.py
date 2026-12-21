@@ -19,7 +19,7 @@ async def operator(monkeypatch):
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
     factory = async_sessionmaker(engine, expire_on_commit=False)
-    settings = Settings(recovery_github_repository="operator/app",
+    settings = Settings(recovery_github_auth="managed", recovery_github_repository="operator/app",
         recovery_github_token="expired-token", recovery_github_connection_workspace_id="operator")
     monkeypatch.setattr(recovery_github, "SessionLocal", factory)
     monkeypatch.setattr(recovery_github, "get_settings", lambda: settings)
@@ -120,3 +120,62 @@ async def test_empty_204_dispatch_is_success_only_when_explicitly_allowed(monkey
     assert await client._request("POST", "/probe", allow_empty_response=True) == {}
     with pytest.raises(PipedreamConnectError, match="invalid response"):
         await client._request("POST", "/probe")
+
+
+async def test_backend_probe_and_incident_ignore_disabled_workspace(operator, monkeypatch):
+    _, broker, settings = operator
+    settings.recovery_github_auth = Settings(_env_file=None).recovery_github_auth
+    settings.recovery_github_connection_workspace_id = "disabled"
+    settings.recovery_github_token = "server-fixture"
+    monkeypatch.setattr(release_info, "release_sha", lambda: "b" * 40)
+    monkeypatch.setattr(recovery_github, "uuid4", lambda: "unique")
+    calls = []
+
+    def handle(request):
+        assert request.headers["authorization"] == "Bearer server-fixture"
+        assert request.url.host == "api.github.com"
+        if request.method == "POST":
+            import json
+
+            assert request.url.path == "/repos/operator/app/dispatches"
+            calls.append(json.loads(request.content)["event_type"])
+            return httpx.Response(204)
+        assert request.url.path == "/repos/operator/app/actions/workflows/recovery-github-probe.yml/runs"
+        return httpx.Response(200, json={"workflow_runs": [
+            {"id": 9, "display_title": "AURA recovery auth probe unique",
+             "status": "completed", "conclusion": "success"}]})
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient",
+                        lambda **kw: original(transport=httpx.MockTransport(handle), **kw))
+    result = await recovery_github.probe_dispatch()
+    assert result["ok"] and result["transport"] == "repository_token"
+    incident = RecoveryIncident(id="incident", workspace_id="customer", run_id="run",
+        phase="code", category="internal_defect", fingerprint="a" * 64, attempt_count=0)
+    assert await recovery_engineer.dispatch_isolated_code_repair(incident)
+    assert calls == ["aura_recovery_auth_probe", "aura_recovery_incident"]
+    assert incident.sandbox_result["transport"] == "repository_token"
+    broker.verify_account.assert_not_awaited()
+    broker.proxy_request.assert_not_awaited()
+
+
+@pytest.mark.parametrize("status", [401, 403, 503, 307])
+async def test_backend_probe_error_never_uses_workspace_or_repeats(operator, monkeypatch, capsys, status):
+    _, broker, settings = operator
+    settings.recovery_github_auth = "repository_token"
+    monkeypatch.setattr(release_info, "release_sha", lambda: "a" * 40)
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        return httpx.Response(status, text="private", headers={"location": "https://example.org"})
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient",
+                        lambda **kw: original(transport=httpx.MockTransport(handle), **kw))
+    assert await recovery_github._main() == 1
+    output = capsys.readouterr().out
+    assert str(status) in output and "private" not in output and "expired-token" not in output
+    assert len(requests) == 1
+    broker.verify_account.assert_not_awaited()
+    broker.proxy_request.assert_not_awaited()

@@ -1,9 +1,10 @@
-"""Fixed-repository recovery dispatch through the operator's managed GitHub grant.
+"""Fixed-repository recovery dispatch and deployment authorization check.
 
-No provider token is read or copied. The broker authenticates the request using
-the existing account. The connection workspace is configuration, never input
-from a customer run. The command-line probe dispatches a harmless CI job only.
+The production service authenticates independently of user app connections.
+Managed operator grants require explicit selection. Never switch credentials
+after a failed or uncertain dispatch.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -12,6 +13,7 @@ import re
 from time import monotonic
 from uuid import uuid4
 
+import httpx
 from sqlalchemy import select
 
 from .config import get_settings
@@ -25,6 +27,30 @@ PROBE_EVENT = "aura_recovery_auth_probe"
 
 class RecoveryGitHubConfigurationError(ValueError):
     pass
+
+
+def uses_managed_connection(settings) -> bool:
+    return getattr(settings, "recovery_github_auth", "repository_token") == "managed"
+
+
+def repository_headers(settings) -> dict[str, str]:
+    repo = settings.recovery_github_repository
+    if (not REPOSITORY.fullmatch(repo) or repo.split("/")[-1] in {".", ".."}
+            or not settings.recovery_github_token.strip()):
+        raise RecoveryGitHubConfigurationError("repository_credential_not_configured")
+    return {
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {settings.recovery_github_token.strip()}",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+
+
+async def dispatch_with_token(settings, payload: dict) -> None:
+    headers = repository_headers(settings)
+    url = f"https://api.github.com/repos/{settings.recovery_github_repository}/dispatches"
+    async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
+        response = await client.post(url, headers=headers, json=payload)
+    response.raise_for_status()
 
 
 async def operator_connection():
@@ -63,28 +89,40 @@ async def probe_dispatch(*, timeout_seconds: float = 150) -> dict:
     """Prove write authorization and a completed GitHub job without running Codex."""
     from .release_info import release_sha
 
-    client, user, account = await operator_connection()
-    repository = get_settings().recovery_github_repository
+    settings = get_settings()
+    repository = settings.recovery_github_repository
     probe_id = str(uuid4())
     sha = release_sha()
     if not sha:
         raise RecoveryGitHubConfigurationError("recovery_probe_requires_stamped_release")
-    await client.proxy_request(user, account,
-        {"method": "POST", "path": f"/repos/{repository}/dispatches"},
-        {"body": {"event_type": PROBE_EVENT,
-                  "client_payload": {"probe_id": probe_id, "release_sha": sha}}},
-        allow_empty_response=True)
-    # Never retry a POST whose outcome is uncertain. Read back the unique
-    # dispatch instead, and require the expected workflow to finish successfully.
+    payload = {"event_type": PROBE_EVENT, "client_payload": {"probe_id": probe_id, "release_sha": sha}}
+    path = f"/repos/{repository}/actions/workflows/recovery-github-probe.yml/runs"
+    params = {"event": "repository_dispatch", "per_page": 30}
+    managed = uses_managed_connection(settings)
+    transport = "managed_github_connection" if managed else "repository_token"
+    if managed:
+        client, user, account = await operator_connection()
+        await client.proxy_request(user, account,
+            {"method": "POST", "path": f"/repos/{repository}/dispatches"},
+            {"body": payload}, allow_empty_response=True)
+    else:
+        await dispatch_with_token(settings, payload)
+    # Poll the unique job. Never replay the POST or switch credentials.
     deadline = monotonic() + timeout_seconds
     while monotonic() < deadline:
-        result = await client.proxy_request(user, account,
-            {"method": "GET", "path": f"/repos/{repository}/actions/workflows/recovery-github-probe.yml/runs"},
-            {"query": {"event": "repository_dispatch", "per_page": 30}})
+        if managed:
+            result = await client.proxy_request(user, account,
+                {"method": "GET", "path": path}, {"query": params})
+        else:
+            async with httpx.AsyncClient(timeout=15, follow_redirects=False) as api:
+                response = await api.get("https://api.github.com" + path,
+                                         headers=repository_headers(settings), params=params)
+            response.raise_for_status()
+            result = response.json()
         runs = result.get("workflow_runs", [])
         run = next((run for run in runs if run.get("display_title") == f"AURA recovery auth probe {probe_id}"), None)
         if run and run.get("status") == "completed":
-            return {"ok": run.get("conclusion") == "success", "transport": "managed_github_connection",
+            return {"ok": run.get("conclusion") == "success", "transport": transport,
                     "release_sha": sha, "workflow_run_id": run["id"], "conclusion": run.get("conclusion")}
         await asyncio.sleep(5)
     return {"ok": False, "reason_code": "recovery_probe_completion_timeout", "release_sha": sha}
@@ -95,7 +133,8 @@ async def _main() -> int:
         result = await probe_dispatch()
     except Exception as exc:  # noqa: BLE001 - diagnostic command must not print provider/DB payloads
         result = {"ok": False, "error_type": type(exc).__name__,
-                  "http_status": getattr(exc, "status_code", None)}
+                  "http_status": getattr(exc, "status_code", None)
+                  or getattr(getattr(exc, "response", None), "status_code", None)}
     print(json.dumps(result))
     return 0 if result.get("ok") else 1
 

@@ -667,7 +667,9 @@ def _record_code_attempt(
 async def dispatch_isolated_code_repair(incident: RecoveryIncident) -> bool:
     """Dispatch only content-free incident metadata to an isolated GitHub runner."""
     settings = get_settings()
-    managed_connection = bool(getattr(settings, "recovery_github_connection_workspace_id", ""))
+    from .recovery_github import dispatch_with_token, uses_managed_connection
+
+    managed_connection = uses_managed_connection(settings)
     if not settings.recovery_github_repository or not (settings.recovery_github_token or managed_connection):
         incident.status = "awaiting_sandbox"
         incident.sandbox_result = {
@@ -675,7 +677,6 @@ async def dispatch_isolated_code_repair(incident: RecoveryIncident) -> bool:
             "reason_code": "isolated_sandbox_not_configured",
         }
         return False
-    url = f"https://api.github.com/repos/{settings.recovery_github_repository}/dispatches"
     # The diagnostic is persisted from audit events and provider step metadata.
     # Only machine identifiers may leave the tenant database. Never forward
     # error text, arguments, prompts, document titles, or provider payloads.
@@ -704,11 +705,6 @@ async def dispatch_isolated_code_repair(incident: RecoveryIncident) -> bool:
             "evidence_codes": ",".join(evidence_codes),
         },
     }
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "Authorization": f"Bearer {settings.recovery_github_token}",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
     from .pipedream_connect import PipedreamConnectError
     from .recovery_github import RecoveryGitHubConfigurationError, dispatch_with_connection
 
@@ -716,16 +712,14 @@ async def dispatch_isolated_code_repair(incident: RecoveryIncident) -> bool:
         if managed_connection:
             await dispatch_with_connection(payload)
         else:
-            async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
-                response = await client.post(url, headers=headers, json=payload)
-            response.raise_for_status()
+            await dispatch_with_token(settings, payload)
     except (PipedreamConnectError, RecoveryGitHubConfigurationError) as exc:
         status = getattr(exc, "status_code", None)
         uncertain = bool(getattr(exc, "effect_uncertain", False))
         needs_configuration = isinstance(exc, RecoveryGitHubConfigurationError) or status in {401, 403}
         incident.status = "configuration_required" if needs_configuration or uncertain else "awaiting_sandbox"
         incident.sandbox_result = {
-            "configured": True, "transport": "managed_github_connection",
+            "configured": True, "transport": "managed_github_connection" if managed_connection else "repository_token",
             "reason_code": ("sandbox_dispatch_outcome_uncertain" if uncertain else
                             "sandbox_dispatch_authorization_required" if needs_configuration else
                             "sandbox_dispatch_failed"),

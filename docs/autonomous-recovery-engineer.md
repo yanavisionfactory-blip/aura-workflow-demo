@@ -77,8 +77,9 @@ the following values.
 | `MAX_RECOVERY_ENGINEER_ATTEMPTS` | Bounded workflow-repair attempts; default `3` |
 | `CONNECTION_PROBE_TTL_SECONDS` | Maximum age of a plan-bound successful probe; default `60` |
 | `RECOVERY_GITHUB_REPOSITORY` | `yanavisionfactory-blip/aura-workflow-demo` |
-| `RECOVERY_GITHUB_CONNECTION_WORKSPACE_ID` | Optional explicit operator workspace whose existing, verified GitHub connection dispatches to the fixed repository through Pipedream. Never selected from an incident's tenant or prompt; no provider token is retrieved or exported. Takes precedence over the legacy token. |
-| `RECOVERY_GITHUB_TOKEN` | Legacy alternative when no managed operator workspace is configured: fine-grained token with repository Contents: write for repository dispatch; never expose it to the browser |
+| `RECOVERY_GITHUB_AUTH` | Defaults to `repository_token` for both deployment checks and incident dispatch. Set `managed` only for an operator-managed grant. No automatic fallback. |
+| `RECOVERY_GITHUB_CONNECTION_WORKSPACE_ID` | Optional explicit operator workspace whose existing, verified GitHub connection dispatches to the fixed repository through Pipedream. Never selected from an incident's tenant or prompt; no provider token is retrieved or exported. Used only in managed mode. |
+| `RECOVERY_GITHUB_TOKEN` | Backend-only fine-grained token for the selected repository. Grant Contents write for dispatch and Actions read for probe results. Store only in the backend secret manager. |
 | `RECOVERY_PIPELINE_CALLBACK_SECRET` | Random callback HMAC secret; identical to the GitHub Actions secret |
 
 ### GitHub Actions secrets and environments
@@ -98,7 +99,7 @@ the workflow file on the default branch because GitHub accepts `repository_dispa
 only there; the repair checkout and generated PR deliberately target `main`, the
 single Railway and GitHub Pages release branch.
 
-For the managed connection route, run `python -m app.recovery_github` in the
+For either authentication method, run `python -m app.recovery_github` in the
 production worker's pre-deploy environment after the separate canary passes.
 The command sends only a random probe ID and immutable release SHA, then waits
 for its exact `AURA recovery GitHub authorization probe` job to succeed. It
