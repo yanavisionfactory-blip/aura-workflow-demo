@@ -435,3 +435,18 @@ test(`a repaired ${operation} can continue its saved run after ${blockerCode} wi
 
 }
 }
+
+test('read retries name the failed step and never offer a generic export', () => {
+  for (const [operation, label] of [['report.compose', 'Retry draft'], ['google-drive.list-files', 'Retry Drive read']]) {
+    const step = { id: 'target', operation, status: 'failed', consequential: false };
+    const blocker = { code: 'read_step_retry_required', step_id: step.id, action: 'retry_step', retryable: true };
+    const run = { status: 'waiting_for_action', steps: [{ status: 'completed' }, step], blocker };
+    const result = recoveryForRun(run);
+    assert.equal(result.buttonLabel, label);
+    assert.equal(result.canRetry, true);
+    assert.equal(result.stepId, step.id);
+    assert.equal(result.index, 1);
+    assert.equal(recoveryForRun({ ...run, steps: [] }).canRetry, false);
+    assert.equal(recoveryForRun({ ...run, steps: [{ ...step, consequential: true }] }).canRetry, false);
+  }
+});

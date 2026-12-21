@@ -89,6 +89,7 @@ from .providers import (
 from .replanning import maybe_replan_run
 from .result_presentation import resolve_result_presentation
 from .run_supervisor import (
+    SUPERVISED_DIRECT_FAILURES,
     pause_direct_planning_failure,
     planning_failure_category,
     recover_planning_failure,
@@ -1867,7 +1868,7 @@ async def plan_run(run_id: str, workspace_id: str) -> None:
                         and run.status in {RunStatus.queued, RunStatus.planning}
                     ):
                         if (get_settings().planner_mode == "llm"
-                                and planning_failure_category(exc) != "operator_quota"):
+                                and planning_failure_category(exc) not in SUPERVISED_DIRECT_FAILURES):
                             pause_direct_planning_failure(run)
                         else:
                             await recover_planning_failure(
@@ -2375,7 +2376,7 @@ async def _plan_run(run_id: str, workspace_id: str) -> None:
             # actual grant checks may ask for access after an explicit choice.
             # Only an unavailable selected app can justify this fallback.
             # Model, schema and compiler failures do not establish missing access.
-            missing = ([] if failure_category == "operator_quota"
+            missing = ([] if failure_category in SUPERVISED_DIRECT_FAILURES
                        or not isinstance(exc, SelectedToolError) or exc.missing_from_plan
                        or (run.inputs or {}).get("connection_routes") else
                        explicit_disconnected_capabilities(
@@ -2439,7 +2440,7 @@ async def _plan_run(run_id: str, workspace_id: str) -> None:
                 await session.commit()
                 return
             if (get_settings().planner_mode == "llm"
-                    and failure_category != "operator_quota"):
+                    and failure_category not in SUPERVISED_DIRECT_FAILURES):
                 # A direct model response that failed deterministic validation
                 # must not enter the agent-style supervisor retry loop. Leave
                 # the visible proposal intact and offer an explicit retry.

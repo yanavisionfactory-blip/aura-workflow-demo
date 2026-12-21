@@ -279,6 +279,7 @@ HUMAN_ACTION_CODES = frozenset(
         "plan_approval_required",
         "tool_output_review_required",
         "planning_retry_required",
+        "read_step_retry_required",
         "operator_billing_required",
         "operator_model_budget_required",
         "pilot_details_required",
@@ -300,6 +301,13 @@ def _exception_chain(exc: BaseException) -> str:
     return " ".join(values).casefold()
 
 
+# Direct planning still stops on invalid or out-of-scope proposals. Only
+# transient failures and explicit operator limits need supervisor routing.
+SUPERVISED_DIRECT_FAILURES = frozenset({
+    "timeout", "rate_limited", "provider_unavailable", "operator_quota", "operator_model_budget",
+})
+
+
 def planning_failure_category(exc: BaseException) -> str:
     """Classify without storing a raw provider response in workflow state."""
     detail = _exception_chain(exc)
@@ -318,7 +326,7 @@ def planning_failure_category(exc: BaseException) -> str:
         return "operator_quota"
     if status == 429 or "rate limit" in detail or "error code: 429" in detail:
         return "rate_limited"
-    if any(marker in detail for marker in ("timeout", "timed out", "deadline")):
+    if isinstance(exc, TimeoutError) or any(marker in detail for marker in ("timeout", "timed out", "deadline")):
         return "timeout"
     if any(
         marker in detail
