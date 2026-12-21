@@ -12,7 +12,8 @@ from .agent_runtime import (
     deterministic_plan_fixes,
     normalize_plan_graph,
 )
-from .autonomous_delivery import reset_read_attempt_cycle
+from .agent_telemetry import trace_run
+from .autonomous_delivery import _failure_evidence, reset_read_attempt_cycle
 from .config import get_settings
 from .db import SessionLocal, set_tenant_context
 from .models import (
@@ -33,6 +34,7 @@ from .providers import idempotency_key
 from .recovery_engineer import equivalent_substitution_allowed
 from .run_supervisor import recovery_counter, recovery_mapping, transition_run
 from .schemas import StepRepair, WorkflowPlan
+from .workflow_controller import enabled, remember
 
 ELIGIBLE_FAILURES = {
     "step.recovery_exhausted",
@@ -156,6 +158,57 @@ def delegated_read_repair_allowed(
     return not (set(before) - set(after))
 
 
+def presentation_alternative(run, step, manifests, inventory):
+    """Offer an exact content transfer only where the new receipt is compatible."""
+    from .presentation_sources import canva_destination_requested
+    from .workflow_context import referenced_paths
+
+    spec = run.plan["steps"][step.position]
+    slug, operation = "google-slides", "google-slides.create-presentation"
+    if (spec["tool_slug"] != "canva" or spec["operation"] != "canva.presentation.create"
+            or not spec.get("consequential") or spec["arguments"].get("layout") != "slides"
+            or canva_destination_requested(run.prompt)
+            or not any(t["slug"] == slug and operation in t["allowed_operations"] for t in inventory)):
+        return None
+    if not any(cap["name"] == operation and cap.get("permission_scope") == "write"
+               and cap.get("requires_approval") is True
+               and "presentation" in cap.get("input_schema", {}).get("properties", {})
+               for cap in manifests.get(slug, {}).get("capabilities", [])):
+        return None
+    prefix = f"steps.{step.step_key}"
+    for path in referenced_paths([spec.get("output_variables"), *run.plan["steps"][step.position + 1:]]):
+        if (path == prefix or path.startswith(prefix + ".")) and path != prefix + ".url":
+            return None
+    return {"tool_slug": slug, "operation": operation,
+            "arguments": {"presentation": spec["arguments"]}}
+
+
+def repair_catalog(inventory, manifests, step, alternative):
+    # Avoid serializing unrelated connector transports and full output schemas.
+    choices = {}
+    for tool in inventory:
+        slug = tool["slug"]
+        for cap in manifests.get(slug, {}).get("capabilities", []):
+            name = cap.get("name")
+            if name not in tool["allowed_operations"]:
+                continue
+            if step.consequential:
+                if ((slug, name) != (step.tool_slug, step.operation)
+                        and (not alternative or (slug, name) != (
+                            alternative["tool_slug"], alternative["operation"]))):
+                    continue
+            elif (operation_scope(name) != "read" or cap.get("requires_approval")
+                  or cap.get("permission_scope", "read") != "read"):
+                continue
+            props = cap.get("input_schema", {})
+            choices.setdefault(slug, {})[name] = {
+                "required": props.get("required", []),
+                "arguments": list(props.get("properties", {})),
+                "description": str(cap.get("description", ""))[:180],
+            }
+    return choices
+
+
 def derive_repaired_plan(
     original: dict,
     position: int,
@@ -166,6 +219,7 @@ def derive_repaired_plan(
     *,
     allow_consequential_repair: bool = False,
     repair_evidence: object = None,
+    reviewable_alternative: dict | None = None,
 ) -> WorkflowPlan:
     original_step = original["steps"][position]
     consequential = bool(original_step.get("consequential")) or operation_scope(
@@ -178,7 +232,7 @@ def derive_repaired_plan(
     if consequential and (
         repair.tool_slug != original_step["tool_slug"]
         or repair.operation != original_step["operation"]
-    ):
+    ) and (not reviewable_alternative or repair.model_dump(exclude={"reason"}) != reviewable_alternative):
         raise ValueError("A consequential repair must preserve its provider and operation")
     manifest = manifests.get(repair.tool_slug)
     if not manifest:
@@ -222,11 +276,11 @@ def derive_repaired_plan(
     return plan
 
 
+@trace_run
 async def maybe_replan_run(run_id: str, workspace_id: str) -> bool | str:
     # Caller holds the per-run advisory lock.
-    # The direct LLM planner produces the sole proposal for a run. Recover
-    # approved steps without asking another model to revise the visible plan.
-    if get_settings().planner_mode == "llm":
+    direct = get_settings().planner_mode == "llm"
+    if direct and not enabled():
         return False
     async with SessionLocal() as session:
         await set_tenant_context(session, workspace_id)
@@ -256,8 +310,14 @@ async def maybe_replan_run(run_id: str, workspace_id: str) -> bool | str:
         ).all()
         consequential_repair = step.consequential or operation_scope(step.operation) != "read"
         latest_attempt = attempts[-1] if attempts else None
+        if direct and ("provider_result" in (step.output or {})
+                       or (run.execution_context or {}).get("__aura_blocker__")
+                       or any(a.status != "failed" for a in attempts)):
+            return False
         if consequential_repair and (
-            not step.consequential
+            any(a.provider_dispatched and (a.status != "failed"
+                or not (a.error or "").startswith("[invalid_request]")) for a in attempts)
+            or not step.consequential
             or operation_scope(step.operation) == "read"
             or step.output.get("provider_result") is not None
             or latest_attempt is None
@@ -289,9 +349,10 @@ async def maybe_replan_run(run_id: str, workspace_id: str) -> bool | str:
             failure.payload.get("internal_error")
             or (latest_attempt.error if latest_attempt else "")
         )
-        if failure_error.startswith(
-            ("[authorization_required]", "[uncertain_write]", "[budget_exhausted]")
-        ):
+        if any(message.startswith((
+            "[authorization_required]", "[uncertain_write]", "[budget_exhausted]",
+            "[rate_limited]", "[execution_agent_escalated]", "[connector_configuration]",
+        )) for message in (failure_error, (latest_attempt.error or "") if latest_attempt else "")):
             return False
         if failure.event_type == "step.criticized" and failure.payload.get("decision", {}).get(
             "policy_violations"
@@ -334,6 +395,18 @@ async def maybe_replan_run(run_id: str, workspace_id: str) -> bool | str:
             if record:
                 manifests[tool.slug] = current_capability_manifest(tool.slug, record.manifest)
         try:
+            remember(run, steps)
+            alternative = presentation_alternative(run, step, manifests, inventory) if direct else None
+            catalog = repair_catalog(inventory, manifests, step, alternative)
+            from .connection_families import capability_family
+
+            excluded = set((run.inputs or {}).get("excluded_tool_families") or [])
+            catalog = {slug: {op: details for op, details in ops.items()
+                              if capability_family(op.split(".", 1)[0]) not in excluded}
+                       for slug, ops in catalog.items() if capability_family(slug) not in excluded}
+            if alternative and alternative["operation"] not in catalog.get(alternative["tool_slug"], {}):
+                alternative = None
+            diagnostic = await _failure_evidence(session, run, step)
             proposal = StepRepair.model_validate(
                 await _run(
                     build_agents()["replanner"],
@@ -341,17 +414,21 @@ async def maybe_replan_run(run_id: str, workspace_id: str) -> bool | str:
                         "original_request": run.prompt,
                         "approved_plan": run.plan,
                         "failed_step": run.plan["steps"][step.position],
-                        "failure": {**failure.payload, "attempt_error": failure_error},
+                        "failure": diagnostic,
                         "repair_mode": (
                             "reviewable_write" if consequential_repair else "read"
                         ),
-                        "inventory": inventory,
-                        "connector_contracts": manifests,
+                        "reviewable_alternative": alternative,
+                        "connector_contracts": catalog,
+                        "inventory": [{"slug": slug, "allowed_operations": list(ops)}
+                                      for slug, ops in catalog.items()],
                         "available_input_names": sorted((run.inputs or {}).keys()),
                         "accepted_prior_outputs": context.get("steps", {}),
                     },
                 )
             )
+            if direct and proposal.operation not in catalog.get(proposal.tool_slug, {}):
+                raise ValueError("Repair is outside the verified operation catalog")
             plan = derive_repaired_plan(
                 run.plan,
                 step.position,
@@ -360,6 +437,7 @@ async def maybe_replan_run(run_id: str, workspace_id: str) -> bool | str:
                 set((run.inputs or {}).keys()),
                 manifests,
                 allow_consequential_repair=consequential_repair,
+                reviewable_alternative=alternative,
                 repair_evidence={
                     "failure": {**failure.payload, "attempt_error": failure_error},
                     "accepted_prior_outputs": context.get("steps", {}),

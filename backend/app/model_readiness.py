@@ -63,7 +63,19 @@ async def probe_direct_model() -> dict:
             from .presentation_draft import PresentationDraft, compose_presentation, review_copy
             from .presentation_research import assess_research_brief
             from .reports import ReportRequest
+            from .workflow_controller import select_key
 
+            stage = "controller_routing"
+            key = await select_key({
+                "phase": "next_read", "objective": "Find the missing competitor pricing.",
+                "progress": [{"key": "brief", "receipt": "accepted",
+                              "review": ["All internal brand guidelines are already available."]}],
+                "options": {"brand": {"purpose": "Read the identical brand guidelines again"},
+                            "prices": {"purpose": "Read the competitor pricing page"}},
+            })
+            result["controller_routing"] = key == "prices"
+            if not result["controller_routing"]:
+                return {**result, "ready": False}
             market_question = ("I have a project in a Drive folder making background music for restaurants. "
                 "Create a presentation for those places so I can understand the viability of the project.")
             stage = "market_research_scope"
