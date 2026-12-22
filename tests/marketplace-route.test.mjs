@@ -36,3 +36,40 @@ test("a narrow Google app never substitutes a broader Workspace grant", async ()
   assert.equal(marketplaceConnectionRoute("Google Workspace").route.provider, "google-composio");
   assert.equal(marketplaceConnectionRoute("Gmail"), null);
 });
+
+
+test("all dedicated Google routes prefer Composio over same-app fallbacks", () => {
+  for (const [canonical, name] of [
+    ["gmail", "Gmail"], ["google-drive", "Google Drive"],
+    ["google-calendar", "Google Calendar"], ["google-docs", "Google Docs"],
+    ["google-sheets", "Google Sheets"], ["google-slides", "Google Slides"],
+    ["google-analytics", "Google Analytics"], ["google-ads", "Google Ads"],
+  ]) {
+    const direct = { provider: canonical + "-composio", display_name: name,
+      canonical_provider: canonical, connection_backend: "composio", connectable: true };
+    replaceToolCatalog({ marketplace: [broad,
+      { provider: canonical, display_name: name, connection_backend: "pipedream", connectable: true },
+      { provider: canonical, display_name: name, connection_backend: "nango", connectable: true }, direct] });
+    assert.equal(marketplaceConnectionRoute(name).route.provider, direct.provider);
+    assert.equal(marketplaceConnectionRoute(name).entry.canonicalProvider, canonical);
+    assert.equal(marketplaceConnectionRoute(name).route.connectionBackend, "composio");
+  }
+});
+
+
+test("a saved fallback Gmail account does not hide the new Composio Connect action", async () => {
+  const { metaConnectionRows } = await import("../src/lib/metaConnectionRoutes.mjs");
+  const direct = { provider: "gmail-composio", canonical_provider: "gmail", display_name: "Gmail",
+    connection_backend: "composio", connectable: true };
+  replaceToolCatalog({ marketplace: [gmail, direct] });
+  const rows = metaConnectionRows([catalogEntryFor("Gmail")], [
+    { id: "old", slug: "gmail", enabled: true, status: "verified", verification: {ok: true},
+      connection_backend: "pipedream" },
+  ]);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].provider, "gmail-composio");
+  assert.equal(rows[0].isConnected, false);
+  assert.equal(rows[1].connectionId, "old");
+  assert.equal(rows[1].provider, "gmail");
+  assert.equal(rows[1].isConnected, true);
+});

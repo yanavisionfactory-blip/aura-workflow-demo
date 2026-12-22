@@ -2927,7 +2927,7 @@ async def create_connector_broker_session(
             # A stale card can outlive a configuration change. Fall back only
             # before creating any authorization grant, and only to the same app.
             if not await composio_google.auth_config_ready(settings, provider):
-                fallback = "google" if provider == composio_google.WORKSPACE else "google-ads"
+                fallback = composio_google.canonical_provider(provider)
                 return await create_connector_broker_session(
                     provider=fallback, context=context, session=session
                 )
@@ -4583,7 +4583,7 @@ async def test_connection(
             result = await composio_google.verify(settings, ref)
             if tool.slug == composio_google.WORKSPACE and check_services is True:
                 result["services"] = await composio_google.service_checks(ref)
-            elif (manifest.verification or {}).get("services"):
+            elif not result.get("services") and (manifest.verification or {}).get("services"):
                 result["services"] = manifest.verification["services"]
         except (ValueError, httpx.HTTPError):
             result = {"ok": False, "reason": "authorization_required"}

@@ -28,7 +28,37 @@ export function metaConnectionRows(entries, savedTools, { includeSaved = false }
     ? [...entries, { name: "Meta Ads", canonicalProvider: "meta-ads", icon: "🔗", routes: [] }]
     : entries;
   return source.flatMap((entry) => {
-    if (!isMetaConnection(entry)) return [entry];
+    if (!isMetaConnection(entry)) {
+      // A new preferred Google grant must remain connectable alongside an
+      // existing fallback grant. Never turn an old grant into the new route.
+      if (entry.connectionBackend !== "composio" || !entry.provider.endsWith("-composio")) return [entry];
+      const canonical = entry.canonicalProvider;
+      const matches = savedTools.filter(tool => tool.slug === entry.provider ||
+        tool.slug === canonical || tool.canonical_provider === canonical);
+      const primary = matches.filter(tool => tool.slug === entry.provider);
+      const fallbacks = matches.filter(tool => tool.slug !== entry.provider);
+      const rows = (primary.length ? primary : [null]).map(connection => ({
+        ...entry,
+        rowKey: connection ? `connection:${connection.id}` : `route:${entry.provider}`,
+        connectionId: connection?.id,
+        connection,
+        isConnected: connectionIsReady(connection),
+        desc: connection ? entry.desc : `Sign in with Google · ${entry.desc}`,
+      }));
+      return [...rows, ...fallbacks.map(connection => ({
+        ...entry,
+        provider: connection.slug,
+        connectionBackend: connection.connection_backend || null,
+        displayName: `${entry.name} — existing connection`,
+        rowKey: `connection:${connection.id}`,
+        connectionId: connection.id,
+        connection,
+        isConnected: connectionIsReady(connection),
+        connectable: false,
+        requestable: false,
+        desc: "Existing authorization · Manage separately",
+      }))];
+    }
     const routes = new Map((entry.routes || [entry]).map((route) => [route.provider, route]));
     for (const tool of saved) {
       const provider = savedRoute(tool);

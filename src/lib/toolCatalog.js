@@ -101,9 +101,9 @@ function normalize(item) {
   const provider = String(item.provider || "").trim().toLowerCase();
   if (!provider) return null;
   // Only canonical, server-verified Composio routes are accepted, not stale standalone cards.
-  if (["google-composio", "google-ads-composio"].includes(provider)
+  if (["google-composio", "google-ads-composio", "gmail-composio", "google-drive-composio", "google-calendar-composio", "google-docs-composio", "google-sheets-composio", "google-slides-composio", "google-analytics-composio"].includes(provider)
       && (item.connection_backend !== "composio" || !item.connectable
-        || item.canonical_provider !== (provider === "google-composio" ? "google" : "google-ads"))) return null;
+        || item.canonical_provider !== (provider === "google-composio" ? "google" : provider.replace(/-composio$/, "")))) return null;
   const canonical = canonicalProvider(item.canonical_provider || item.canonicalProvider || provider);
   const rawRoutes = Array.isArray(item.routes) && item.routes.length
     ? item.routes
@@ -194,7 +194,7 @@ function mergeCatalogEntry(left, right) {
   return {
     ...primary,
     name: canonicalName(primary.name),
-    canonicalProvider: left.canonicalProvider || right.canonicalProvider,
+    canonicalProvider: primary.canonicalProvider || left.canonicalProvider || right.canonicalProvider,
     aliases: [...new Set([...(left.aliases || []), ...(right.aliases || [])])],
     routes: [...routes.values()],
     categories: [...new Set([...(left.categories || []), ...(right.categories || [])])],
@@ -333,7 +333,7 @@ export function providerForTool(toolName) {
 export function marketplaceConnectionRoute(toolName) {
   const entry = catalogEntryFor(toolName, { allowAliases: false });
   if (!entry?.connectable || entry.name.toLowerCase() !== String(toolName || "").trim().toLowerCase()) return null;
-  const narrowGoogle = ["gmail", "google-drive", "google-docs", "google-sheets", "google-calendar", "google-analytics"].includes(canonicalProvider(toolName));
+  const narrowGoogle = ["gmail", "google-drive", "google-docs", "google-sheets", "google-calendar", "google-analytics", "google-slides"].includes(canonicalProvider(toolName));
   const routes = (entry.routes || []).filter(route => route.connectable &&
     !(narrowGoogle && ["google", "google-composio"].includes(route.provider)));
   const route = routes.find(candidate => candidate.provider === entry.provider)
