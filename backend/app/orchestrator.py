@@ -1701,6 +1701,16 @@ async def connection_requirement_inventory(
         _connection_family(item) for item in combined if _connection_family(item)
     }
 
+    # Keep proposed Google connections in the setup inventory only. Existing
+    # verified grants, including broader Workspace connections, take priority.
+    from . import composio_google
+    for item in composio_google.catalog(get_settings()):
+        family = _connection_family(item)
+        if family and family not in known_families and family not in connected_families:
+            combined.append({**_catalog_entry_inventory(item, connected_families),
+                             "provider_hint": item["provider"]})
+            known_families.add(family)
+
     # Managed MCP setup routes are available before tools/list can be verified.
     # They belong in the connection catalog, never the executable operation list.
     from .mcp_oauth import managed_mcp_catalog
@@ -4416,7 +4426,7 @@ async def _execute_run(run_id: str, workspace_id: str) -> None:
                                     and active_tool.config.get("oauth_custom")
                                 ))
                                 and active_tool.config.get("managed_by")
-                                not in {"nango", "pipedream"}
+                                not in {"nango", "pipedream", "composio"}
                             ):
                                 credentials, changed = await refresh_oauth_credentials(
                                     get_settings(),
