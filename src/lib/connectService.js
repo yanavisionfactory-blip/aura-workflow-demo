@@ -24,6 +24,8 @@ import {
   CATALOG,
   catalogEntryFor,
   ensurePlanConnectionRoute,
+  ensureMarketplaceConnectionRoute,
+  marketplaceConnectionRoute,
   providerForTool,
   replaceToolCatalog,
 } from "@/lib/toolCatalog";
@@ -79,11 +81,13 @@ async function connectToolAttempt(toolName, opts) {
   const closeWindow = () => { if (authorizationWindow && !authorizationWindow.closed) authorizationWindow.close(); };
   opts.signal.addEventListener("abort", closeWindow, { once: true });
   try {
-    const knownEntry = catalogEntryFor(toolName);
-    const knownRoute = knownEntry?.routes?.find((route) => route.provider === requestedProvider);
+    const marketplace = Boolean(opts.marketplaceSelection && !opts.connectionId);
+    const current = marketplace ? marketplaceConnectionRoute(toolName) : null;
+    const knownEntry = current?.entry || catalogEntryFor(toolName);
+    const knownRoute = current?.route || knownEntry?.routes?.find((route) => route.provider === requestedProvider);
     const knownAccount = opts.connectionId
       ? hydratedTools?.find((tool) => tool.id === opts.connectionId) : null;
-    const knownProvider = knownAccount?.slug || requestedProvider || knownEntry?.provider;
+    const knownProvider = knownAccount?.slug || current?.route.provider || requestedProvider || knownEntry?.provider;
     const knownBackend = knownAccount?.connection_backend || knownRoute?.connectionBackend || knownEntry?.connectionBackend;
     if (knownProvider === "planswift" && opts.inputMode === "upload" && !opts.connectionId) {
       const choice = await takeoffImportDialog(previewTakeoffImport, opts.signal);
@@ -97,15 +101,16 @@ async function connectToolAttempt(toolName, opts) {
       authorizationWindow = reserveAuthorizationWindow(knownProvider);
     }
     const bounded = (operation) => connectionTask(operation, { signal: opts.signal, timeoutMs: CONNECTION_REQUEST_TIMEOUT_MS });
-    const entry = await bounded(() => ensurePlanConnectionRoute(toolName, requestedProvider, searchConnectorBrokerApps));
+    const selected = marketplace ? await bounded(() => ensureMarketplaceConnectionRoute(toolName, searchConnectorBrokerApps)) : null;
+    const entry = marketplace ? selected?.entry : await bounded(() => ensurePlanConnectionRoute(toolName, requestedProvider, searchConnectorBrokerApps));
     if (!entry?.connectable || !entry.provider) {
       throw new Error(`${toolName} is not available as a verified one-click connector yet. ` +
         "Your work remains saved and no API key or MCP setup is required from you.");
     }
-    const requestedRoute = entry.routes?.find(
+    const requestedRoute = selected?.route || entry.routes?.find(
       (route) => route.provider === requestedProvider && route.connectable
     );
-    if (requestedProvider && !requestedRoute) {
+    if (!marketplace && requestedProvider && !requestedRoute) {
       throw new Error(`${toolName} needs its exact plan connection. This connector route is not available for one-click access yet.`);
     }
     const provider = requestedRoute?.provider || entry.provider;
@@ -113,7 +118,7 @@ async function connectToolAttempt(toolName, opts) {
       // A fresh Connect action must keep the preferred provider shown on the
       // card. A broad Google Workspace entry is not a Google Sheets account
       // on that route. Explicit reconnects still retain their chosen account.
-      exactProvider: Boolean(requestedProvider || (!opts.connectionId && entry.preferredConnection)),
+      exactProvider: Boolean(marketplace || requestedProvider || (!opts.connectionId && entry.preferredConnection)),
       signal,
     }));
     if (opts.signal.aborted) throw opts.signal.reason;
