@@ -36,7 +36,8 @@ def test_project_isolation(settings):
     assert cg.binding("first", "ca_test") != cg.binding("first", "ca_other")
     with pytest.raises(cg.GoogleConnectionError):
         cg.trusted_ref({"composio_google": {**ref, "account": "ca_other"}})
-    assert all(cg.configured(settings, slug) for slug in cg.PROVIDERS)
+    assert all(cg.configured(settings, slug) for slug in (cg.WORKSPACE, cg.ADS))
+    assert not any(cg.configured(settings, slug) for slug in cg.INDIVIDUAL)
     settings.composio_api_key = SecretStr("")
     assert not any(cg.configured(settings, slug) for slug in cg.PROVIDERS)
 
@@ -189,3 +190,43 @@ async def test_verified_completion_rejects_mismatched_account_or_toolkit(setting
     with pytest.raises(cg.GoogleConnectionError, match="did not match"):
         await cg.finish_verified(session, settings, SimpleNamespace(workspace_id="w", subject="member"), "opaque")
     persist.assert_not_awaited()
+
+
+@pytest.mark.parametrize("slug", tuple(cg.INDIVIDUAL))
+async def test_individual_google_catalog_and_contract(settings, monkeypatch, slug):
+    toolkit, label, attr, _ = cg.PROVIDERS[slug]
+    setattr(settings, attr, "ac_individual")
+    settings.composio_new_connections_enabled = True
+    settings.composio_callback_verification_enabled = True
+    async def response(settings, method, path, **kwargs):
+        assert method == "GET"
+        return {"id": "ac_individual", "toolkit": {"slug": toolkit},
+                "status": "ENABLED", "auth_scheme": "OAUTH2"}
+    monkeypatch.setattr(cg, "request", response)
+    entries = await cg.catalog(settings)
+    assert len(entries) == 1
+    assert entries[0]["provider"] == slug
+    assert entries[0]["canonical_provider"] == cg.canonical_provider(slug)
+    assert entries[0]["display_name"] == label
+    operations = native_operations(slug)
+    assert "google.identity.get" in operations
+    assert ("gmail.send" in operations) == (slug == "gmail-composio")
+    assert ("calendar.create" in operations) == (slug == "google-calendar-composio")
+    assert ("sheets.append" in operations) == (slug == "google-sheets-composio")
+    assert ("docs.create" in operations) == (slug == "google-docs-composio")
+    assert not any(op.startswith("google-ads") for op in operations)
+
+
+async def test_gmail_grant_cannot_call_calendar_or_drive(settings, monkeypatch):
+    ref = reference(settings, "gmail-composio")
+    send = AsyncMock(return_value={"status": 200, "data": {}})
+    monkeypatch.setattr(cg, "request", send)
+    for url in ("https://www.googleapis.com/calendar/v3/calendars/primary/events",
+                "https://www.googleapis.com/drive/v3/files"):
+        with pytest.raises(cg.GoogleConnectionError):
+            await cg.proxy(ref, "GET", url)
+    send.assert_not_awaited()
+    assert await cg.service_checks(ref) == {"gmail": "verified"}
+    assert send.await_args.args[3]["endpoint"].startswith("https://gmail.googleapis.com/")
+    send.return_value = {"status": 403, "data": {}}
+    assert await cg.service_checks(ref) == {"gmail": "unverified"}
