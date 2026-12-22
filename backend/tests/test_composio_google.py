@@ -262,3 +262,22 @@ async def test_extended_google_contracts(settings, monkeypatch, slug):
         await cg.proxy(ref, "GET", "https://gmail.googleapis.com/gmail/v1/users/me/profile")
     with pytest.raises(cg.GoogleConnectionError):
         await cg.extra_operation(ref, "gmail.send", {})
+
+
+@pytest.mark.asyncio
+async def test_youtube_analytics_report_is_bounded_and_read_only(settings, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+    ref = reference(settings, "youtube-analytics-composio")
+    async def capture(received_ref, method, url, *, params):
+        assert received_ref == ref
+        assert method == "GET"
+        assert url == "https://youtubeanalytics.googleapis.com/v2/reports"
+        today = datetime.now(UTC).date()
+        assert params == {"ids": "channel==MINE", "metrics": "views,estimatedMinutesWatched,subscribersGained",
+                          "dimensions": "day", "sort": "day", "startDate": str(today - timedelta(days=30)),
+                          "endDate": str(today - timedelta(days=1))}
+        return {"rows": []}
+    monkeypatch.setattr(cg, "proxy", capture)
+    assert await cg.extra_operation(ref, "youtube-analytics.reports.query", {}) == {"rows": []}
+    assert not cg.individual_endpoint_allowed("youtube-analytics-composio", "POST", "youtubeanalytics.googleapis.com", "/v2/reports")
+    assert not cg.individual_endpoint_allowed("youtube-analytics-composio", "GET", "youtube.googleapis.com", "/youtube/v3/channels")
