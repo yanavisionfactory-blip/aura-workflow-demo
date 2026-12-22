@@ -234,7 +234,7 @@ async def test_gmail_grant_cannot_call_calendar_or_drive(settings, monkeypatch):
 
 @pytest.mark.parametrize("slug", list(cg.EXTENDED))
 async def test_extended_google_contracts(settings, monkeypatch, slug):
-    toolkit, _, endpoint, operation, params, collection = cg.EXTENDED[slug]
+    toolkit, _, endpoint, operation, _, collection = cg.EXTENDED[slug]
     settings.composio_google_extra_auth_configs = {cg.canonical_provider(slug): "ac_extended"}
     settings.composio_new_connections_enabled = True
     settings.composio_callback_verification_enabled = True
