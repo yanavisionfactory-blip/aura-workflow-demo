@@ -182,7 +182,12 @@ function mergeCatalogEntry(left, right) {
   const routes = new Map();
   [...(left.routes || []), ...(right.routes || [])].forEach((route) => {
     const current = routes.get(route.provider);
-    if (!current || route.connectable) routes.set(route.provider, route);
+    const primaryMatch = route.provider === primary.provider && route.connectionBackend === primary.connectionBackend;
+    const currentPrimary = current?.provider === primary.provider && current?.connectionBackend === primary.connectionBackend;
+    if (!current || (route.connectable && (!current.connectable || primaryMatch ||
+      (!currentPrimary && (backendPriority[route.connectionBackend] ?? 8) < (backendPriority[current.connectionBackend] ?? 8))))) {
+      routes.set(route.provider, route);
+    }
   });
   const connectable = left.connectable || right.connectable;
   const requestable = !connectable && left.requestable && right.requestable;
@@ -320,6 +325,28 @@ export function catalogEntryFor(toolName, { allowAliases = true, includeUnavaila
 
 export function providerForTool(toolName) {
   return catalogEntryFor(toolName)?.provider || null;
+}
+
+// Marketplace clicks identify an app, not a workflow's pinned execution route.
+// Re-read the current catalog at click time: hydration/search can replace the
+// provider shown on a previously rendered card (especially on mobile).
+export function marketplaceConnectionRoute(toolName) {
+  const entry = catalogEntryFor(toolName, { allowAliases: false });
+  if (!entry?.connectable || entry.name.toLowerCase() !== String(toolName || "").trim().toLowerCase()) return null;
+  const narrowGoogle = ["gmail", "google-drive", "google-docs", "google-sheets", "google-calendar", "google-analytics"].includes(canonicalProvider(toolName));
+  const routes = (entry.routes || []).filter(route => route.connectable &&
+    !(narrowGoogle && ["google", "google-composio"].includes(route.provider)));
+  const route = routes.find(candidate => candidate.provider === entry.provider)
+    || routes.sort((a, b) => (backendPriority[a.connectionBackend] ?? 8) - (backendPriority[b.connectionBackend] ?? 8))[0];
+  return route ? { entry, route } : null;
+}
+
+export async function ensureMarketplaceConnectionRoute(toolName, discover) {
+  const current = marketplaceConnectionRoute(toolName);
+  if (current) return current;
+  const result = await discover(toolName);
+  mergeMarketplaceApps(result?.apps || []);
+  return marketplaceConnectionRoute(toolName);
 }
 
 export async function ensurePlanConnectionRoute(toolName, provider, discover) {

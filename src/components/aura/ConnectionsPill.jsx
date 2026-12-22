@@ -205,7 +205,7 @@ export default function ConnectionsPill() {
     setError("");
     setCheckNotice("");
     try {
-      const result = await connectTool(tool.name, { provider: tool.provider, inputMode, salesforceSandbox, salesforceHost });
+      const result = await connectTool(tool.name, { provider: tool.provider, marketplaceSelection: !isMetaConnection(tool), inputMode, salesforceSandbox, salesforceHost });
       if (result.inputAttached) {
         setImportNotice(`${result.document.name} is ready for your next workflow. This is an imported snapshot, not a live app connection.`);
         setTab("documents");
