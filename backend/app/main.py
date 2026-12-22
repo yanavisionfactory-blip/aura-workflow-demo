@@ -2905,8 +2905,16 @@ async def create_connector_broker_session(
         )
     selected_backend = (selected_tool.config or {}).get("managed_by") if selected_tool else None
     if provider in composio_google.PROVIDERS:
-        if not selected_tool and not settings.composio_new_connections_enabled:
-            raise HTTPException(404, "Use the Google app in the marketplace.")
+        if not selected_tool:
+            if not settings.composio_new_connections_enabled:
+                raise HTTPException(404, "Use the Google app in the marketplace.")
+            # A stale card can outlive a configuration change. Fall back only
+            # before creating any authorization grant, and only to the same app.
+            if not await composio_google.auth_config_ready(settings, provider):
+                fallback = "google" if provider == composio_google.WORKSPACE else "google-ads"
+                return await create_connector_broker_session(
+                    provider=fallback, context=context, session=session
+                )
         try:
             return await composio_google.start(session, context, provider, settings, selected_tool)
         except composio_google.GoogleConnectionError as exc:
