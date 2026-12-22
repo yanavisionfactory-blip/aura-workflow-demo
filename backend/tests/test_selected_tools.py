@@ -90,3 +90,39 @@ def test_catalog_budget_keeps_contracts_for_each_selected_app(monkeypatch):
                "required_actions": [], "operations": deepcopy(inventory)}
     packed = llm_planner._bounded_planning_catalog(payload)
     assert all(len(item["allowed_operations"]) == 1 for item in packed["operations"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recover", [True, False])
+async def test_selected_app_repair_is_bounded_and_revalidated(monkeypatch, recover):
+    monkeypatch.setattr(get_settings(), "planner_mode", "llm")
+    last = plan("anthropic", "anthropic.generate") if recover else plan()
+    # Coverage is repaired, but the new draft has a second unsupported step.
+    partial = plan("anthropic", "anthropic.generate")
+    extra = plan("aura", "unknown.operation").steps[0]
+    extra.key = "invalid"
+    partial.steps.append(extra)
+    create = AsyncMock(side_effect=[plan(), partial, last])
+    monkeypatch.setattr(llm_planner, "create_llm_plan", create)
+    manifests = {"aura": native_manifest("aura"), "anthropic": {"capabilities": [{
+        "name": "anthropic.generate", "module_type": "data", "description": "Generate layout",
+        "permission_scope": "read", "input_schema": {"type": "object"}, "output_schema": {"type": "object"},
+    }]}}
+    pending = orchestrator._create_compiled_plan(
+        "Prepare a clean layout", catalog()[:2], set(), manifests,
+        requested_tool_names=["Anthropic (Claude)"],
+    )
+    if recover:
+        result = await pending
+        assert result.planning_artifacts["contract_repair_attempts"] == 2
+        assert result.planning_artifacts["compiled_contracts"]
+    else:
+        with pytest.raises(SelectedToolError):
+            await pending
+    assert create.await_count == 3
+    first = create.await_args_list[1].kwargs["reference_repair"]
+    assert first["missing_selected_apps"] == ["Anthropic (Claude)"]
+    assert first["rejected_steps"][0]["operation"] == "report.compose"
+    second = create.await_args_list[2].kwargs["reference_repair"]
+    assert second["missing_selected_apps"] == []
+    assert second["rejected_steps"][1]["operation"] == "unknown.operation"

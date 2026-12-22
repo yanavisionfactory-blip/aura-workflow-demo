@@ -1237,11 +1237,12 @@ async def _create_compiled_plan(
             "Do not add gmail.send or any provider write to transmit an email."
         )
     # A candidate is never executable until the full deterministic preflight
-    # passes. Give malformed candidates one bounded correction before review;
-    # this does not execute tools, change grants or bypass approval.
+    # passes. Reserve one extra correction for selected-app recovery.
+    # This does not execute tools, change grants or bypass approval.
     direct_planning = get_settings().planner_mode == "llm"
     reference_repair = None
-    for attempt in range(2):
+    previous_missing = None
+    for attempt in range(3):
         plan = None
         try:
             if direct_planning:
@@ -1330,15 +1331,24 @@ async def _create_compiled_plan(
 
             if plan is None and not (direct_planning and isinstance(exc, PlanGraphValidationError)):
                 raise
-            if attempt == 1:
+            candidate = exc.candidate if isinstance(exc, PlanGraphValidationError) else plan
+            missing = missing_selected_tools(candidate, selected_targets) if direct_planning else []
+            # Spend a final correction only on a newly discovered omission or
+            # measurable progress. Never repeat an unchanged coverage failure.
+            if attempt >= 2 or (attempt == 1 and not (
+                (missing and previous_missing is None)
+                or (previous_missing and set(missing) < previous_missing)
+            )):
                 raise
             if direct_planning:
                 from .llm_planner import reference_repair_context
 
                 reference_repair = reference_repair_context(
-                    exc.candidate if isinstance(exc, PlanGraphValidationError) else plan,
-                    available_input_names, validation_error=str(exc),
+                    candidate, available_input_names, validation_error=str(exc),
                 )
+                if missing or previous_missing:
+                    reference_repair["missing_selected_apps"] = missing
+                    previous_missing = set(missing)
             repair_requirements.append(str(exc))
             reason = str(exc)
             failure_category = (
