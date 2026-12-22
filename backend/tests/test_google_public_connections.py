@@ -146,3 +146,23 @@ async def test_existing_google_accounts_keep_backend_and_environment(
     else:
         reconnect.assert_awaited_once()
 
+
+
+async def test_first_login_uses_signed_same_app_route_during_broker_failure(
+    database, google_runtime, monkeypatch,
+):
+    provider, definition, config, client, managed = google_runtime
+    monkeypatch.setitem(main.connector_engineer_observation, "pipedream_authorization", "client_rejected")
+    async with database() as session:
+        await certify_app(session, client, definition, config)
+        await session.commit()
+        result = await main.create_connector_broker_session(
+            provider, context=main.TenantContext("external", "someone", "owner"), session=session,
+        )
+        assert result["backend"] == "nango" and result["provider"] == provider
+        managed.assert_awaited_once()
+        client.create_connect_token.assert_not_awaited()
+        main.released_connector.return_value = None
+        card = main._connection_availability({"connection_backend": "pipedream",
+            "connectable": True, "routes": [{"provider": provider, "connectable": True}]})
+        assert not card["connectable"] and not card["routes"][0]["connectable"]

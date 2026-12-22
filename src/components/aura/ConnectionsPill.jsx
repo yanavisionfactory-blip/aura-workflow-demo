@@ -481,7 +481,9 @@ export default function ConnectionsPill() {
                               )}
                             </div>
                           ) : (
-                            <span className="rounded-full border border-amber-400/20 bg-amber-400/5 px-2 py-1 text-[10px] text-amber-300">{tool.availability === "requested" ? "Requested" : "Coming soon"}</span>
+                            <span className="rounded-full border border-amber-400/20 bg-amber-400/5 px-2 py-1 text-[10px] text-amber-300">{tool.certificationStatus === "setup_required" ? "Sign-in unavailable"
+                              : ["queued", "in_progress"].includes(tool.certificationStatus) ? "Checking app"
+                              : tool.availability === "requested" ? "Requested" : "Coming soon"}</span>
                           )}
                         </div>
                       );

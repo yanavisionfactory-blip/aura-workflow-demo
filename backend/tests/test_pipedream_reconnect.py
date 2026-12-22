@@ -247,3 +247,99 @@ async def test_company_salesforce_connect_uses_released_domain_aware_route(broke
         assert result["backend"] == "nango"
         assert managed.await_args.kwargs["provider"] == "salesforce"
         public.assert_not_awaited()
+
+
+def mock_http(monkeypatch, responses):
+    transport = AsyncMock()
+    transport.__aenter__.return_value = transport
+    transport.request.side_effect = responses
+    monkeypatch.setattr(pipedream_connect.httpx, "AsyncClient", lambda **_: transport)
+    return transport.request
+
+
+async def test_first_consent_separates_server_and_browser_permissions(broker, monkeypatch):
+    config, _ = broker
+    client = PipedreamClient(config)
+    calls = mock_http(monkeypatch, [
+        httpx.Response(200, json={"access_token": "server-consent"}),
+        httpx.Response(200, json={"token": "browser"}),
+        httpx.Response(200, json={"access_token": "server-accounts"}),
+        httpx.Response(200, json={"data": []}),
+    ])
+    await client.check_consent_setup()
+    assert calls.await_count == 1
+    assert (await client.create_connect_token("user"))["token"] == "browser"
+    await client.list_accounts("user", "google_sheets")
+    auth, grant, lookup, account = calls.await_args_list
+    assert set(auth.kwargs["json"]["scope"].split()) == {
+        "connect:tokens:create", "connect:accounts:read", "connect:accounts:write",
+    }
+    assert grant.kwargs["json"]["scope"] == "connect:accounts:write"
+    assert grant.kwargs["json"]["allowed_origins"] == ["https://aura.example"]
+    assert grant.kwargs["headers"]["Authorization"] == "Bearer server-consent"
+    assert lookup.kwargs["json"]["scope"] == "connect:accounts:read"
+    assert account.kwargs["headers"]["Authorization"] == "Bearer server-accounts"
+
+
+@pytest.mark.parametrize("status,reason,code", [
+    (401, "invalid_client", "client_rejected"), (400, "invalid_scope", "client_scope_missing"),
+])
+async def test_failed_service_login_is_not_user_consent(broker, monkeypatch, status, reason, code):
+    config, _ = broker
+    client = PipedreamClient(config)
+    calls = mock_http(monkeypatch, [httpx.Response(status, json={"error": reason, "message": "secret"})])
+    with pytest.raises(pipedream_connect.PipedreamSetupError) as raised:
+        await client.check_consent_setup()
+    assert raised.value.setup_code == code
+    assert calls.await_count == 1
+    problem = main._connection_error(raised.value)
+    assert problem.status_code == 503
+    assert problem.detail["code"] == "connector_setup_required"
+    assert "secret" not in str(problem)
+
+
+async def test_only_stale_broker_reads_refresh_once(broker, monkeypatch):
+    config, _ = broker
+    client = PipedreamClient(config)
+    calls = mock_http(monkeypatch, [
+        httpx.Response(200, json={"access_token": "stale"}), httpx.Response(401),
+        httpx.Response(200, json={"access_token": "new"}), httpx.Response(200, json={"data": []}),
+        httpx.Response(200, json={"access_token": "proxy"}), httpx.Response(401),
+    ])
+    await client._oauth_token(pipedream_connect.ACCOUNT_SCOPE)
+    assert await client.list_accounts("user", "google_sheets") == []
+    assert calls.await_args_list[3].kwargs["headers"]["Authorization"] == "Bearer new"
+    await client._oauth_token("connect:proxy")
+    with pytest.raises(PipedreamConnectError):
+        await client._request("POST", "/v1/connect/proj_test/proxy/abc")
+    assert calls.await_count == 6
+
+
+async def test_first_consent_waits_for_exact_account_and_keeps_first_install(broker, database, monkeypatch):
+    config, client = broker
+    app = {"name_slug": "google_sheets", "name": "Google Sheets", "auth_type": "oauth", "has_actions": True}
+    first = main.TenantContext("workspace", "first", "owner")
+    second = main.TenantContext("workspace", "second", "member")
+    async with database() as session:
+        session.add(Workspace(id="workspace", name="Team"))
+        await certify_app(session, client, app, config)
+        await session.commit()
+        start = await main.create_connector_broker_session("google-sheets", context=first, session=session)
+        other = await main.create_connector_broker_session("google-sheets", context=second, session=session)
+        assert start["external_user_id"] != other["external_user_id"]
+        payload = main.ConnectorBrokerComplete(account_id="apn_new", authorization_state=start["authorization_state"])
+        with pytest.raises(main.HTTPException, match="Restart this connection"):
+            await main.complete_connector_broker_connection("google-sheets", payload, second, session)
+        client.list_accounts.assert_not_awaited()
+        client.list_accounts.side_effect = [[], client.list_accounts.return_value,
+            [{"id": "apn_other", "healthy": True, "app": {"name_slug": "google_sheets"}}]]
+        completed = await main.complete_connector_broker_connection("google-sheets", payload, first, session)
+        assert completed["connected"]
+        assert client.list_accounts.await_count == 2
+        for request in client.list_accounts.await_args_list:
+            assert request.args == (start["external_user_id"], "google_sheets")
+        with pytest.raises(main.HTTPException, match="already connected"):
+            await main.complete_connector_broker_connection("google-sheets", main.ConnectorBrokerComplete(
+                account_id="apn_other", authorization_state=other["authorization_state"]), second, session)
+        assert (await session.get(ToolConnection, completed["tool_id"])).external_account_id == "apn_new"
+        assert client.create_connect_token.await_count == 2

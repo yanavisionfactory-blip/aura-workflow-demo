@@ -81,6 +81,7 @@ export const CATALOG = [...NATIVE_FALLBACK];
 export const MARKETPLACE = [...NATIVE_FALLBACK];
 
 function description(item) {
+  if (!item.connectable && item.certification_status === "setup_required") return item.setup_hint || "Sign-in temporarily unavailable";
   if (item.provider === "microsoft-excel" && item.connectable) return "Sign in with Microsoft in your browser · No installation";
   if (item.provider === "planswift" && item.connectable) return "Connect the installed app or upload an Excel / CSV export";
   if (item.provider === "excel-desktop" && item.connectable) return "Advanced · Local Windows workbooks via AURA Desktop";
@@ -256,7 +257,13 @@ export function mergeMarketplaceApps(items = []) {
     const item = normalize(raw);
     if (!item) return;
     const key = catalogGroupKey(item);
-    byProvider.set(key, mergeCatalogEntry(byProvider.get(key), item));
+    const existing = byProvider.get(key);
+    if (item.certificationStatus === "setup_required" && existing?.connectionBackend === "pipedream"
+        && existing.provider === item.provider) {
+      byProvider.set(key, item);
+    } else {
+      byProvider.set(key, mergeCatalogEntry(existing, item));
+    }
   });
   const marketplace = [...byProvider.values()].sort(
     (a, b) => Number(b.connectable) - Number(a.connectable) || a.name.localeCompare(b.name),

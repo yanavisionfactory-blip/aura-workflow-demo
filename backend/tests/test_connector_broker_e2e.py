@@ -926,3 +926,39 @@ def test_public_api_has_no_direct_provider_secret_submission_routes():
     assert "/v1/connectors/discover" not in paths
     assert "/v1/oauth/custom/start" not in paths
     assert "post" not in paths.get("/v1/connector-installations", {})
+
+
+@pytest.mark.parametrize("reason, expected", [("missing_client_id", 201), ("scope_missing", 409)])
+async def test_first_consent_alternative_requires_operator_setup_error(
+    broker_api, monkeypatch, reason, expected
+):
+    provider = "linear-e2e"
+    boundary = PipedreamBoundary(action_definition(provider, "oauth"), action_definitions=actions(provider))
+    use_pipedream(monkeypatch, boundary)
+    async with broker_api.factory() as session:
+        await certify_app(session, boundary, boundary.app_definition, broker_api.settings)
+        await session.commit()
+
+    async def unavailable(**kwargs):
+        raise main.HTTPException(409, "Unavailable") from main.ConnectorConfigurationError(reason)
+
+    monkeypatch.setattr(main, "managed_connector_client", lambda: SimpleNamespace(configured=True))
+    monkeypatch.setattr(main, "released_connector", AsyncMock(return_value=SimpleNamespace()))
+    monkeypatch.setattr(main, "create_managed_connector_session", unavailable)
+    response = await broker_api.client.post(f"/v1/connector-broker/{provider}/session")
+    assert response.status_code == expected, response.text
+    if expected == 201:
+        assert response.json()["backend"] == "pipedream"
+
+
+async def test_second_member_cannot_open_another_members_consent(broker_api, monkeypatch):
+    provider = "linear-e2e"
+    boundary = PipedreamBoundary(action_definition(provider, "oauth"), action_definitions=actions(provider))
+    use_pipedream(monkeypatch, boundary)
+    async with broker_api.factory() as session:
+        await certify_app(session, boundary, boundary.app_definition, broker_api.settings)
+        await session.commit()
+    await connect_account(broker_api, provider, "apn_oauth123")
+    broker_api.context.subject = "second-member"
+    response = await broker_api.client.post(f"/v1/connector-broker/{provider}/session")
+    assert response.status_code == 403

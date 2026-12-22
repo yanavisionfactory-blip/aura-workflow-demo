@@ -358,3 +358,24 @@ a compatible downstream contract, an unpinned destination and fresh approval.
 A pending or uncertain write must be reconciled before any replacement.
 Final verification still requires evidence. The canary tests the routing
 decision on synthetic inputs without invoking a connected tool.
+
+### External account sign-in
+
+Check `/ready` → `connector_engineer.pipedream_authorization` after a catalog scan.
+Overall readiness alone does not establish that a customer can grant access.
+`scopes_verified` means the backend obtained the consent scopes. It does not
+test the provider's consent screen, workspace policy or a customer's account.
+For `client_rejected`, check the active client ID and matching secret in the
+project workspace on the API and worker. For `client_scope_missing`, check
+`connect:tokens:create`, `connect:accounts:write` and `connect:accounts:read`.
+Catalog, action and proxy routes separately need `connect:apps:*`,
+`connect:actions:*` and `connect:proxy`. Salesforce overrides use
+`connect:app_overrides:read` and `connect:app_overrides:write`.
+Keep client credentials on the server. Never ask a customer to repair these errors.
+
+For a release smoke test use independent non-admin accounts in two workspaces.
+Start with no connection, grant access and check the returned account using a
+read-only operation. Reload and verify each workspace sees only its own grant.
+Repeat with consent denied and check no grant was saved or second prompt issued.
+Check that a second member cannot reopen the first member's personal consent.
+Record provider, environment, time and status without logging tokens or callback URLs.
