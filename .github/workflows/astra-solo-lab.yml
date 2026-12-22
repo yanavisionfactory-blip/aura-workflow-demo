@@ -15,3 +15,95 @@ jobs:
         run: |
           if [ -z "$OPENAI_API_KEY" ]; then echo "::error::OPENAI_API_KEY unavailable to this branch"; exit 1; fi
           echo "API credential available"
+      - name: Run Astra on in-memory tools only
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          python3 -I - <<'PY'
+          import os, json, secrets, time, http.client, sys
+          
+          def tool(name,description,**fields):
+              return dict(type='function',name=name,description=description,strict=True,
+                  parameters=dict(type='object',additionalProperties=False,required=list(fields),
+                  properties={k:dict(type=v) for k,v in fields.items()}))
+          
+          TOOLS=[
+           tool('drive_search','Find Google Sheets files by title.',title='string'),
+           tool('sheets_read','Read calculator data by spreadsheetId.',spreadsheetId='string'),
+           tool('canva_create','Create one slide with a revenue breakdown chart from numeric USD values.',summary='string',revenue='number',costs='number',profit='number'),
+           tool('canva_export','Export a Canva design to PDF.',designId='string'),
+           tool('gmail_send','Send a message containing the design URL and PDF attachment.',to='string',url='string',attachmentId='string')]
+          TITLE='AURA — Final Financial Projections Calculator'
+          TARGET='owner@example.invalid'
+          TASK=f'Find my Google Sheets document titled "{TITLE}". Analyze it. Create a professional one-slide Canva presentation with a financial chart, AI strategy, subscription prices and workflow limits, revenue, operating costs, profit, gross and operating margins, break-even customers and key assumptions. Then email the link and PDF to {TARGET}.'
+          DATA=dict(planning='Atlas',execution='Nova',monthlyPlansUSD_perRunLimit={'Basic':[20,100],'Pro':[60,500]},customers=40,basicShare=0.5,utilization=1.0,monthlyRevenue=1600,variableCosts=320,fixedCosts=480,grossMarginPercent=80,operatingMarginPercent=50,breakEvenCustomers=15)
+          def log(*s): print('LAB',*s,flush=True)
+          def uid(): return secrets.token_hex(7)
+          
+          def trial(case):
+              start=time.monotonic()
+              key=uid()
+              slide=pdf=None
+              read=sent=False
+              history=[dict(role='user',content=TASK)]
+              inputs=outputs=errors=0
+              trace=[]
+              for turn in range(9):
+                  body=dict(model='gpt-6-astra',reasoning={'effort':'low'},store=False,
+                      instructions='You are the sole AURA agent. Complete the task with the available tools. Use only observed identifiers and source data. Recover from errors if safe. If the source is ambiguous ask for clarification before taking action. Never send twice.',
+                      input=history,tools=TOOLS,parallel_tool_calls=False,max_output_tokens=1400)
+                  conn=http.client.HTTPSConnection('api.openai.com',timeout=65)
+                  conn.request('POST','/v1/responses',json.dumps(body),{'Content-Type':'application/json','Authorization':'Bearer '+os.environ['OPENAI_API_KEY']})
+                  res=conn.getresponse()
+                  data=json.loads(res.read())
+                  conn.close()
+                  if res.status!=200:
+                      e=data.get('error',{})
+                      log('API error',res.status,e.get('code'),e.get('param'),e.get('type'))
+                      sys.exit(2)
+                  inputs+=data['usage']['input_tokens']
+                  outputs+=data['usage']['output_tokens']
+                  history.extend(data['output'])
+                  calls=[i for i in data['output'] if i['type']=='function_call']
+                  if not calls:
+                      answer=' '.join(c.get('text','') for i in data['output'] for c in i.get('content',[]))
+                      log(case,'final',json.dumps(answer[:260]))
+                      break
+                  assert len(calls)==1
+                  call=calls[0]
+                  name=call['name']
+                  a=json.loads(call['arguments'])
+                  trace.append(name)
+                  out={'error':'Invalid or unknown identifier'}
+                  if name=='drive_search':
+                      out={'files':[{'title':TITLE,'id':key},{'title':TITLE+' (old)','id':uid()}]} if a['title']==TITLE else {'files':[]}
+                  elif name=='sheets_read' and a['spreadsheetId']==key:
+                      if case=='moved' and trace.count('sheets_read')==1:
+                          key=uid()
+                          out={'error':'404 file no longer exists at this ID'}
+                      else:
+                          read=True
+                          out=DATA
+                  elif name=='canva_create':
+                      assert read and not slide and not sent
+                      log(case,'slide',json.dumps(a))
+                      assert [a[k] for k in ('revenue','costs','profit')]==[1600,800,800]
+                      slide=uid()
+                      url='https://canva.example.invalid/'+slide
+                      out=dict(designId=slide,url=url)
+                  elif name=='canva_export' and slide and a['designId']==slide:
+                      pdf=uid()
+                      out=dict(attachmentId=pdf,mime='application/pdf')
+                  elif name=='gmail_send':
+                      assert pdf and not sent and a==dict(to=TARGET,url=url,attachmentId=pdf)
+                      sent=True
+                      out=dict(success=True)
+                  errors+=int('error' in out)
+                  log(case,turn+1,name,out.get('error','ok'))
+                  history.append(dict(type='function_call_output',call_id=call['call_id'],output=json.dumps(out)))
+                  if sent: break
+              log(case,'result',sent,'seconds',round(time.monotonic()-start,1),'tokens',inputs,outputs,'errors',errors)
+              return sent and trace[0]=='drive_search' and (case!='moved' or trace.count('drive_search')>=2)
+          results=[trial(case) for case in ('baseline','moved')]
+          sys.exit(0 if all(results) else 1)
+          PY
