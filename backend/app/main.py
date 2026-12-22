@@ -1492,7 +1492,10 @@ def _canonical_marketplace_entries(items: list[dict]) -> list[dict]:
                 }
             ),
         }
-        grouped.setdefault(canonical_provider_slug(display_name), []).append(item)
+        group_key = canonical_provider_slug(display_name)
+        if group_key == "youtube-data":
+            group_key = "youtube"
+        grouped.setdefault(group_key, []).append(item)
 
     execution_priority = {
         "pipedream_action": 0,
