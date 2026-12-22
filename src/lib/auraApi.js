@@ -309,7 +309,7 @@ async function waitForManagedConnector(provider, timeoutMs, popup, preparedSessi
   const startedAt = Date.now();
   let closedAt = null;
   let failures = 0;
-  let verifyingSalesforce = false;
+  let verificationPending = false;
   reportConsentWindow(controls, popup);
   while (Date.now() - startedAt < timeoutMs) {
     await connectionPollDelay(signal, Date.now() - startedAt < 30_000 ? 2000 : 5000);
@@ -341,11 +341,15 @@ async function waitForManagedConnector(provider, timeoutMs, popup, preparedSessi
       }
       throw new Error("The app has not granted the access this plan needs. Please reconnect and approve the requested access.");
     }
-    if (provider === "salesforce" && result?.status === "verification_pending" && !verifyingSalesforce) {
-      verifyingSalesforce = true;
+    if (result?.status === "verification_pending" && !verificationPending) {
+      verificationPending = true;
       controls.onProgress?.({ phase: "verifying" });
     }
-    if (popup.closed && !verifyingSalesforce) {
+    if (result?.status === "degraded" && result.retryable === false && !session.connection_id
+        && session.mode !== "reconnect") {
+      throw new Error("The app did not confirm access. Check the selected account and permissions before reconnecting.");
+    }
+    if (popup.closed && !verificationPending) {
       closedAt ||= Date.now();
       if (Date.now() - closedAt > 10000) {
         throw new Error("The app did not finish connecting. AURA kept your plan unchanged.");
@@ -556,18 +560,33 @@ export async function authorizeConnectorBroker(
   onProgress?.({ phase: "preparing" });
   let session;
   try {
-    session = await createConnectorBrokerSession(provider, connection?.id || null, { signal, salesforceSandbox, salesforceHost });
+    const workspace = await ensureWorkspace();
+    // Only the explicit pre-consent response is safe to repeat. A timeout,
+    // refusal or already-issued grant never starts a second authorization.
+    for (let attempt = 0; ; attempt += 1) {
+      if (rememberedWorkspaceId() !== workspace) throw new Error("Workspace changed. Start the connection again.");
+      try {
+        session = await createConnectorBrokerSession(provider, connection?.id || null, { signal, salesforceSandbox, salesforceHost });
+        break;
+      } catch (error) {
+        if (connection?.id || error.status !== 409 || error.details?.detail?.code !== "connector_certification_in_progress") throw error;
+        if (attempt >= 5) throw new Error("AURA is still checking this app. No sign-in has started. Try again shortly.");
+        onProgress?.({ phase: "preparing" });
+        await connectionPollDelay(signal || new AbortController().signal, 2000);
+      }
+    }
+    if (rememberedWorkspaceId() !== workspace) throw new Error("Workspace changed. Start the connection again.");
     if (signal?.aborted) throw signal.reason;
   } catch (error) {
     if (reservedWindow && !reservedWindow.closed) reservedWindow.close();
     throw error;
   }
-  if (provider === "salesforce" && session.backend === "nango" && session.mode === "reuse"
+  if (session.backend === "nango" && session.mode === "reuse"
       && session.already_connected && session.external_connection_id && !session.connection_id) {
     if (reservedWindow && !reservedWindow.closed) reservedWindow.close();
     onProgress?.({ phase: "verifying" });
     const saved = await syncManagedConnector(provider, { externalConnectionId: session.external_connection_id }, { signal });
-    if (!saved.connected || !saved.tool_id) throw new Error("AURA could not yet verify your Salesforce connection.");
+    if (!saved.connected || !saved.tool_id) throw new Error("AURA could not yet verify the selected account.");
     session = { ...session, connection_id: saved.tool_id };
   }
   if (session.already_connected && session.connection_id) {

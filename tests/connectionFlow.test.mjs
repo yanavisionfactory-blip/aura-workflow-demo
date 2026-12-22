@@ -733,3 +733,57 @@ test("ordinary Excel uses the cloud broker without preparing a Windows helper", 
   assert.ok(requests.includes("/v1/connector-broker/microsoft-excel/session"));
   assert.ok(!requests.some(route => /desktop|planswift/.test(route)));
 });
+
+test("first sign-in waits for certification without opening another login or changing workspace", async () => {
+  setup();
+  globalThis.window = popupBrowser();
+  let requests = 0;
+  globalThis.fetch = async (url) => {
+    assert.equal(new URL(url).pathname, "/v1/connector-broker/linear/session");
+    if (++requests === 1) return Response.json({ detail: {
+      code: "connector_certification_in_progress", message: "Preparing",
+    } }, { status: 409 });
+    return Response.json({ detail: { code: "connector_setup_required", message: "Service unavailable" } }, { status: 503 });
+  };
+  await assert.rejects(flow.authorizeConnectorBroker("linear"), /Service unavailable/);
+  assert.equal(requests, 2);
+  assert.equal(window.popups.length, 0);
+});
+
+test("a workspace change during preparation stops the first connection", async () => {
+  const { saved } = setup();
+  globalThis.window = popupBrowser();
+  globalThis.fetch = async () => {
+    saved.set("aura_python_workspace_id", "another-workspace");
+    return Response.json({ backend: "nango", connect_link: "https://connect.example.invalid" });
+  };
+  await assert.rejects(flow.authorizeConnectorBroker("jira"), /Workspace changed/);
+  assert.equal(window.popups.length, 0);
+});
+
+test("pending verification after a new managed login survives a closed window for any app", async (t) => {
+  setup();
+  globalThis.window = popupBrowser();
+  const popup = flow.reserveAuthorizationWindow("slack");
+  let time = Date.now();
+  t.mock.method(Date, "now", () => time);
+  let polls = 0;
+  const tool = { id: "saved-chat", slug: "slack" };
+  globalThis.fetch = async (url) => {
+    const { pathname } = new URL(url);
+    if (pathname.endsWith("/slack/sync")) {
+      popup.close();
+      time += 6500;
+      if (++polls <= 3) return Response.json({ connected: false, status: "verification_pending" });
+      return Response.json({ connected: true, tool_id: tool.id });
+    }
+    if (pathname.endsWith("/test")) return Response.json({ status: "verified", verification: { ok: true } });
+    if (pathname === "/v1/tools") return Response.json([tool]);
+    throw new Error("Unexpected request");
+  };
+  const result = await flow.authorizeManagedConnector("slack", 60000, popup, {
+    connect_link: "https://connect.example.invalid/slack",
+  });
+  assert.equal(result.connected, true);
+  assert.equal(polls, 4);
+});

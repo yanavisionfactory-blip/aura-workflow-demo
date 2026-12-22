@@ -138,6 +138,7 @@ from .native_connectors import (
 )
 from .pipedream_connect import (
     PipedreamConnectError,
+    PipedreamSetupError,
     canonical_display_name,
     canonical_provider_slug,
     connection_environment,
@@ -1552,11 +1553,48 @@ def _canonical_marketplace_entries(items: list[dict]) -> list[dict]:
     return merged
 
 
+def _consent_user(context: TenantContext, tool: ToolConnection | None) -> str:
+    current = opaque_external_user_id(context.workspace_id, context.subject, settings)
+    stored = str((tool.config or {}).get("external_user_id") or "") if tool else ""
+    # Legacy workspace IDs predate subject-bound grants. Never mint a browser
+    # token for a different member's subject-bound ID, even on implicit reconnect.
+    if (stored.startswith("aura_") and len(stored) == 45
+            and all(c in "0123456789abcdef" for c in stored[5:]) and stored != current):
+        raise HTTPException(403, "Ask the account owner to reconnect this app.")
+    return stored or current
+
+
+def _broker_setup_blocked() -> bool:
+    return connector_engineer_observation.get("pipedream_authorization") in {
+        "client_rejected", "client_scope_missing",
+    }
+
+
+def _connection_availability(item: dict) -> dict:
+    if item.get("connection_backend") != "pipedream" or not _broker_setup_blocked():
+        return item
+    return {**item, "connectable": False, "eligible_for_one_click": False,
+            "requestable": False, "availability": "setup_required",
+            "certification_status": "setup_required",
+            "setup_hint": "AURA needs to restore sign-in for this app. No account changes are needed.",
+            "routes": [{**route, "connectable": False} for route in item.get("routes", [])]}
+
+
+def _connection_error(exc: PipedreamConnectError) -> HTTPException:
+    if isinstance(exc, PipedreamSetupError):
+        return HTTPException(503, {"code": "connector_setup_required", "message": str(exc)})
+    return HTTPException(503 if exc.retryable else 409, str(exc))
+
+
 def _builtin_connection_backend(definition, *, nango_configured: bool) -> str | None:
     if definition.pipedream_only:
         # Its signed Pipedream pack supplies the public connection route.
         # A Nango API key or legacy app credentials do not certify that route.
         return None
+    if (definition.slug in {"mailchimp", "hubspot"}
+            and getattr(settings, definition.client_id_attr)
+            and getattr(settings, definition.client_secret_attr)):
+        return "native"
     if nango_configured and not definition.native_only:
         return "nango"
     try:
@@ -1679,6 +1717,7 @@ async def managed_connector_status(
         for pack in long_tail_packs
         if pipedream_pack_signature_valid(pack) and pack.provider_slug != "reddit-ads"
     ]
+    long_tail_catalog = [_connection_availability(item) for item in long_tail_catalog]
     available_by_provider = {
         item["provider"]: item
         for item in native_catalog + dynamic_catalog + long_tail_catalog
@@ -1694,7 +1733,8 @@ async def managed_connector_status(
         }
         for item in discovered["providers"]
     }
-    for item in discovered_long_tail["providers"]:
+    for raw_item in discovered_long_tail["providers"]:
+        item = _connection_availability(raw_item)
         current = marketplace_by_provider.get(item["provider"])
         if current is None or not current.get("connectable"):
             marketplace_by_provider[item["provider"]] = item
@@ -1721,7 +1761,11 @@ async def managed_connector_status(
             "eligible_for_one_click": item.get("connection_strategy") == "oauth",
         }
     for item in native_catalog + long_tail_catalog:
-        marketplace_by_provider.setdefault(item["provider"], item)
+        if (item.get("certification_status") == "setup_required"
+                and not marketplace_by_provider.get(item["provider"], {}).get("connectable")):
+            marketplace_by_provider[item["provider"]] = item
+        else:
+            marketplace_by_provider.setdefault(item["provider"], item)
     marketplace_by_provider["reddit-ads"] = next(item for item in native_catalog if item["provider"] == "reddit-ads")
     native_ready = any(item.get("connectable") for item in native_catalog)
     released_long_tail_count = len(long_tail_catalog)
@@ -1769,6 +1813,9 @@ async def managed_connector_status(
             "selection_order": ["nango_certified", "native", "pipedream"],
             "nango_configured": client.configured,
             "pipedream_configured": long_tail_ready,
+            "pipedream_authorization": connector_engineer_observation.get(
+                "pipedream_authorization", "unchecked"
+            ),
             "pipedream_released_packs": released_long_tail_count,
             "oauth_only": False,
             "connection_strategies": [
@@ -2002,13 +2049,14 @@ async def search_connector_broker_apps(
                         certification_status="queued" if queued else "in_progress",
                         setup_hint=connection_setup_label(app_definition),
                     )
+                item = _connection_availability(item)
                 current = entries.get(item["provider"])
                 if (current is None or not current.get("connectable")
                     or (item.get("connectable") and item.get("preferred_connection"))):
                     entries[item["provider"]] = item
 
     ordered = sorted(
-        _canonical_marketplace_entries(list(entries.values())),
+        _canonical_marketplace_entries([_connection_availability(item) for item in entries.values()]),
         key=lambda item: (
             not bool(item.get("connectable")),
             query not in str(item.get("display_name") or "").casefold(),
@@ -2870,6 +2918,7 @@ async def create_connector_broker_session(
         raise HTTPException(409, "Company sign-in is unavailable for this connection")
     preferred_pipedream = bool(
         not selected_tool and not company_signin and (provider in PUBLIC_GOOGLE_CONNECTORS or is_salesforce_app(provider))
+        and not (_broker_setup_blocked() and nango.configured and nango_release)
         and pipedream_client().configured
         and await released_pipedream_pack(session, provider)
     )
@@ -2909,17 +2958,35 @@ async def create_connector_broker_session(
         and (not pipedream_only or selected_backend == "nango")
         and (provider in PROVIDERS or nango_release)
     ):
-        result = await create_managed_connector_session(
-            provider=provider,
-            connection_id=connection_id,
-            external_connection_id=None,
-            context=context,
-            session=session,
-            **({"salesforce_host": salesforce_host} if salesforce_host else {}),
-            **({"login_hint": login_hint} if provider == "salesforce" and login_hint else {}),
-        )
-        return {**result, "backend": "nango", "provider": provider}
-    if not selected_tool and provider in PROVIDERS and not pipedream_only:
+        try:
+            result = await create_managed_connector_session(
+                provider=provider,
+                connection_id=connection_id,
+                external_connection_id=None,
+                context=context,
+                session=session,
+                **({"salesforce_host": salesforce_host} if salesforce_host else {}),
+                **({"login_hint": login_hint} if provider == "salesforce" and login_hint else {}),
+            )
+            return {**result, "backend": "nango", "provider": provider}
+        except HTTPException as exc:
+            # Only an operator configuration failure before issuing a link can
+            # select another signed route. Never switch an existing account,
+            # a company-specific sign-in, a denied request or a scope restriction.
+            cause = exc.__cause__
+            if (selected_tool or salesforce_host or company_signin
+                    or not isinstance(cause, ConnectorConfigurationError)
+                    or cause.code not in {"missing_client_id", "missing_client_secret",
+                                          "oauth_credentials_unavailable"}
+                    or _broker_setup_blocked() or not pipedream_client().configured):
+                raise
+            alternative = await released_pipedream_pack(session, provider)
+            if (not alternative or alternative.definition.get("connection_strategy") != "oauth"
+                    or canonical_provider_slug(_pipedream_pack_vendor_app(alternative))
+                    != canonical_provider_slug(provider)):
+                raise
+            preferred_pipedream = True
+    if not selected_tool and provider in PROVIDERS and not pipedream_only and not preferred_pipedream:
         try:
             result = await oauth_start(provider=provider, context=context, session=session)
         except HTTPException as exc:
@@ -2970,10 +3037,7 @@ async def create_connector_broker_session(
             or app_definition.get("name_slug")
             or provider
         )
-        external_user_id = str(
-            ((selected_tool.config or {}).get("external_user_id") if selected_tool else None)
-            or opaque_external_user_id(context.workspace_id, context.subject, settings)
-        )
+        external_user_id = _consent_user(context, selected_tool)
         family_tools = await _pipedream_family_tools(session, context.workspace_id, vendor_app)
         reusable = next(
             (
@@ -3064,7 +3128,7 @@ async def create_connector_broker_session(
                 app_override = await client.salesforce_login_override(vendor_app, salesforce_instance)
         grant = await client.create_connect_token(external_user_id)
     except PipedreamConnectError as exc:
-        raise HTTPException(503 if exc.retryable else 409, str(exc)) from exc
+        raise _connection_error(exc) from exc
 
     session.add(
         AuditEvent(
@@ -3093,7 +3157,7 @@ async def create_connector_broker_session(
         "authorization_state": jwt.encode({
             "aud": "aura-broker-complete", "workspace_id": context.workspace_id,
             "sub": context.subject, "provider": provider,
-            "environment": environment,
+            "app": vendor_app, "environment": environment,
             **({"salesforce_instance": salesforce_instance} if salesforce_instance else {}),
             "connection_id": selected_tool.id if selected_tool else None, "iat": datetime.now(UTC),
             "exp": datetime.now(UTC) + timedelta(minutes=15),
@@ -3263,20 +3327,27 @@ async def complete_connector_broker_connection(
             if (state.get("workspace_id") != context.workspace_id or state.get("sub") != context.subject
                     or state.get("provider") != provider or state.get("connection_id") != payload.connection_id):
                 raise jwt.InvalidTokenError("Authorization context changed")
-            environment = state.get("environment")
+            if (state.get("app", _pipedream_pack_vendor_app(pack)) != _pipedream_pack_vendor_app(pack)
+                    or state.get("environment") != environment):
+                raise jwt.InvalidTokenError("Connection route changed")
             salesforce_instance = state.get("salesforce_instance", salesforce_instance)
         except jwt.InvalidTokenError as exc:
             raise HTTPException(409, "Restart this connection to renew authorization") from exc
     client = pipedream_client() if environment == settings.pipedream_environment else pipedream_client_for_environment(environment)
-    external_user_id = str(
-        ((selected_tool.config or {}).get("external_user_id") if selected_tool else None)
-        or opaque_external_user_id(context.workspace_id, context.subject, settings)
-    )
+    external_user_id = _consent_user(context, selected_tool)
     vendor_app = str((pack.definition.get("identity") or {}).get("app") or provider)
     try:
         verification = await client.verify_account(external_user_id, vendor_app, payload.account_id)
+        # A first consent callback can arrive before the account appears in
+        # the user's index. Repeat only this scoped read, never the consent.
+        if payload.authorization_state and not selected_tool:
+            for delay in (0.35, 1.0, 2.0):
+                if verification.get("ok") or verification.get("reason") != "account_not_owned_by_user":
+                    break
+                await asyncio.sleep(delay)
+                verification = await client.verify_account(external_user_id, vendor_app, payload.account_id)
     except PipedreamConnectError as exc:
-        raise HTTPException(503 if exc.retryable else 409, str(exc)) from exc
+        raise _connection_error(exc) from exc
     if not verification.get("ok"):
         raise HTTPException(
             409,
@@ -3285,6 +3356,17 @@ async def complete_connector_broker_connection(
                 "message": "The provider did not confirm this account",
             },
         )
+
+    if not selected_tool:
+        # A second tab or workspace member may have finished consent first.
+        # Serialize first installs and never replace that grant by accident.
+        await session.scalar(select(Workspace.id).where(Workspace.id == context.workspace_id).with_for_update())
+        existing = await _pipedream_family_tools(session, context.workspace_id, vendor_app)
+        if any(item.enabled and connection_environment(item, settings) == environment and (
+            (item.config or {}).get("external_user_id") != external_user_id
+            or _pipedream_account_id(item) != payload.account_id
+        ) for item in existing):
+            raise HTTPException(409, "An account is already connected. Refresh and select it to reconnect.")
 
     tool, activated, resumed_run_ids = await _activate_pipedream_account_family(
         session,

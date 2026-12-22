@@ -432,14 +432,48 @@ def _frontend_origin(settings: Settings) -> str:
     return f"{parsed.scheme}://{parsed.netloc}"
 
 
+# The legacy aggregate connect:* cannot be assigned to new API clients.
+# Keep unrelated capabilities independent: missing Salesforce setup permissions
+# must never prevent an ordinary user from connecting a different app.
+CATALOG_SCOPE = "connect:apps:*"
+ACCOUNT_SCOPE = "connect:accounts:read"
+CONSENT_SCOPE = "connect:tokens:create connect:accounts:write connect:accounts:read"
+ACTION_SCOPE = "connect:actions:*"
+
+
+def _request_scope(method: str, path: str) -> str:
+    if path.startswith("/v1/connect/apps"):
+        return CATALOG_SCOPE
+    if "/proxy/" in path:
+        return "connect:proxy"
+    if path.endswith("/tokens"):
+        return CONSENT_SCOPE
+    if path.endswith("/app_overrides"):
+        return "connect:app_overrides:read" if method == "GET" else "connect:app_overrides:write"
+    if "/accounts/" in path or path.endswith("/accounts"):
+        return "connect:accounts:write" if method == "DELETE" else ACCOUNT_SCOPE
+    return ACTION_SCOPE
+
+
+class PipedreamSetupError(PipedreamConnectError):
+    """Server credential failures cannot be repaired by customer consent."""
+
+    def __init__(self, code: str, status: int):
+        self.setup_code = code
+        super().__init__(
+            "AURA needs to restore this app's connection service. "
+            "Your account has not been rejected. Please try again later.",
+            status_code=status, retryable=False,
+        )
+
+
 class PipedreamClient:
     """Small async client for the subset of Connect that AURA can safely expose."""
 
     def __init__(self, settings: Settings):
         self.settings = settings
         self.base_url = settings.pipedream_base_url.rstrip("/")
-        self._access_token: str | None = None
-        self._access_token_deadline = 0.0
+        self._access_tokens: dict[str, tuple[str, float]] = {}
         self._token_lock = asyncio.Lock()
 
     @property
@@ -458,36 +492,37 @@ class PipedreamClient:
             "x-pd-environment": self.settings.pipedream_environment,
         }
 
-    async def _oauth_token(self) -> str:
-        if self._access_token and monotonic() < self._access_token_deadline:
-            return self._access_token
+    async def _oauth_token(self, scope: str = CATALOG_SCOPE) -> str:
         async with self._token_lock:
-            if self._access_token and monotonic() < self._access_token_deadline:
-                return self._access_token
+            cached = self._access_tokens.get(scope)
+            if cached and monotonic() < cached[1]:
+                return cached[0]
             if not self.configured:
                 raise PipedreamConnectError("Instant app connections are not configured", retryable=False)
-            result = await self._request(
-                "POST",
-                "/v1/oauth/token",
-                authenticated=False,
-                json={
-                    "grant_type": "client_credentials",
-                    "client_id": self.settings.pipedream_client_id,
-                    "client_secret": self.settings.pipedream_client_secret,
-                    # Pipedream's aggregate Connect scope covers the actions,
-                    # accounts, proxy, and token endpoints used by AURA. Using
-                    # the aggregate prevents issued tokens from losing action
-                    # access when Pipedream evaluates granular scope bundles.
-                    "scope": "connect:*",
-                },
-            )
-            token = str(result.get("access_token") or "").strip()
+            try:
+                result = await self._request(
+                    "POST", "/v1/oauth/token", authenticated=False,
+                    json={"grant_type": "client_credentials",
+                          "client_id": self.settings.pipedream_client_id.strip(),
+                          "client_secret": self.settings.pipedream_client_secret.strip(),
+                          "scope": scope},
+                )
+            except PipedreamConnectError as exc:
+                if exc.upstream_code in {"invalid-scope", "invalid_scope"}:
+                    raise PipedreamSetupError("client_scope_missing", exc.status_code or 400) from exc
+                if exc.status_code in {401, 403} or exc.upstream_code in {"invalid-client", "invalid_client"}:
+                    raise PipedreamSetupError("client_rejected", exc.status_code or 401) from exc
+                raise
+            token = str(result.get("access_token") or "").strip() if isinstance(result, dict) else ""
             if not token:
                 raise PipedreamConnectError("The connector network did not authorize AURA")
-            expires_in = max(60, int(result.get("expires_in") or 3600))
-            self._access_token = token
-            self._access_token_deadline = monotonic() + expires_in - min(60, expires_in / 4)
+            expires_in = max(0, int(result.get("expires_in", 3600)))
+            self._access_tokens[scope] = (token, monotonic() + expires_in - min(60, expires_in / 4))
             return token
+
+    async def check_consent_setup(self) -> None:
+        # Only a client-credentials exchange. No customer or Connect token is created.
+        await self._oauth_token(CONSENT_SCOPE)
 
     async def _request(
         self,
@@ -509,7 +544,10 @@ class PipedreamClient:
             raise PipedreamConnectError("The connector network endpoint is invalid", retryable=False)
         headers = {**self._environment_headers(), **(kwargs.pop("headers", {}) or {})}
         if authenticated:
-            headers["Authorization"] = f"Bearer {await self._oauth_token()}"
+            scope = _request_scope(method, path)
+            previous = self._access_tokens.get(scope)
+            bearer = await self._oauth_token(scope)
+            headers["Authorization"] = f"Bearer {bearer}"
         # An action POST may have completed even if its response was lost.
         # Only verified read contracts may opt a POST into transport retries.
         retry_safe = method.upper() in {"GET", "HEAD", "OPTIONS"} if retry_safe is None else retry_safe
@@ -537,6 +575,15 @@ class PipedreamClient:
                 raise PipedreamConnectError("The connector network is temporarily unavailable",
                     retryable=retry_safe, effect_uncertain=not retry_safe) from exc
             last_status = response.status_code
+            # A stale broker token may be replaced once for broker reads only.
+            # A provider 401 from a proxy or action must never replay a call.
+            if (authenticated and attempt == 0 and method == "GET" and previous
+                    and previous[0] == bearer and response.status_code == 401
+                    and scope in {CATALOG_SCOPE, ACCOUNT_SCOPE}):
+                if self._access_tokens.get(scope) == previous:
+                    self._access_tokens.pop(scope, None)
+                headers["Authorization"] = f"Bearer {await self._oauth_token(scope)}"
+                continue
             # The durable run scheduler owns rate-limit retries. Never spend
             # three requests inside this adapter before it sees Retry-After.
             if retry_safe and response.status_code in _RETRYABLE_STATUS - {429} and attempt < 2:
@@ -783,6 +830,7 @@ class PipedreamClient:
                 "allowed_origins": [_frontend_origin(self.settings)],
                 "expires_in": self.settings.pipedream_connect_token_ttl_seconds,
                 "allow_progressive_scopes": False,
+                "scope": "connect:accounts:write",
             },
         )
         if not isinstance(result, dict) or not result.get("token"):
@@ -887,7 +935,7 @@ class PipedreamClient:
         account_id: str | None = None,
     ) -> dict[str, str]:
         headers = {
-            "Authorization": f"Bearer {await self._oauth_token()}",
+            "Authorization": f"Bearer {await self._oauth_token('connect:apps:* connect:actions:* connect:accounts:read connect:proxy')}",
             "x-pd-project-id": self.settings.pipedream_project_id,
             "x-pd-environment": self.settings.pipedream_environment,
             "x-pd-external-user-id": external_user_id,

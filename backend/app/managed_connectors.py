@@ -207,7 +207,7 @@ class NangoClient:
         credentials = self.integration_credentials(provider)
         if not credentials:
             logger.warning("managed_connector_missing_oauth_app provider=%s", provider)
-            raise ManagedConnectorError("This app is not available right now")
+            raise ConnectorConfigurationError("oauth_credentials_unavailable")
 
         validate_oauth_configuration(provider, credentials)
         try:
@@ -335,14 +335,13 @@ class NangoClient:
                     raise ConnectorConfigurationError("oauth_credentials_unavailable")
                 # Nango masks both client fields as empty strings for its own app.
                 # Its integration metadata still lists any missing setup fields.
-                managed_salesforce = (
-                    provider == "salesforce"
-                    and credentials.get("type") == "OAUTH2"
+                managed_registration = (
+                    credentials.get("type") == "OAUTH2"
                     and credentials.get("client_id") == ""
                     and credentials.get("client_secret") == ""
                     and data.get("missing_fields") == []
                 )
-                if not managed_salesforce:
+                if not managed_registration:
                     validate_oauth_configuration(provider, credentials)
                 if provider == "google" and not (
                     _scope_set(credentials.get("scopes")) & GOOGLE_DOC_WRITE_SCOPES

@@ -600,3 +600,15 @@ async def test_upstream_error_does_not_log_echoed_credentials(monkeypatch, caplo
         await client._request("POST", "/connect/sessions")
     assert "DO-NOT-LOG-THIS" not in caplog.text
     assert "status=400" in caplog.text
+
+
+@pytest.mark.parametrize("missing", [[], ["client_secret"], None])
+async def test_managed_registration_requires_complete_provider_metadata(missing):
+    registration = integration("selected", "slack", client_id="", client_secret="")
+    registration["data"]["missing_fields"] = missing
+    client = FakeNango([registration])
+    if missing == []:
+        assert await client.preflight("slack", "selected") == "selected"
+    else:
+        with pytest.raises(ConnectorConfigurationError):
+            await client.preflight("slack", "selected")

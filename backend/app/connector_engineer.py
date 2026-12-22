@@ -40,6 +40,8 @@ from .models import (
 from .operation_contracts import enrich_operation
 from .pipedream_connect import (
     PipedreamClient,
+    PipedreamConnectError,
+    PipedreamSetupError,
 )
 from .pipedream_connect import (
     app_has_executable_strategy as pipedream_has_executable_strategy,
@@ -118,6 +120,7 @@ connector_engineer_observation: dict[str, Any] = {
     "last_error_at": None,
     "last_error_type": None,
     "last_plane_failures": {},
+    "pipedream_authorization": "unchecked",
     "last_summary": {},
 }
 _connector_engineer_lock = asyncio.Lock()
@@ -1103,9 +1106,22 @@ async def engineer_pipedream_catalog(
 ) -> EngineeringSummary:
     """Pre-warm popular, data-only Pipedream action packs without customer accounts."""
     settings = settings or get_settings()
+    check_setup = client is None
     client = client or PipedreamClient(settings)
     if not client.configured or len(settings.connector_release_signing_key) < 32:
         return EngineeringSummary(status="disabled")
+    if check_setup:
+        try:
+            await client.check_consent_setup()
+        except PipedreamSetupError as exc:
+            connector_engineer_observation["pipedream_authorization"] = exc.setup_code
+            if exc.setup_code == "client_rejected":
+                raise
+            # Catalog access may still work without consent scopes.
+        except PipedreamConnectError:
+            connector_engineer_observation["pipedream_authorization"] = "unavailable"
+        else:
+            connector_engineer_observation["pipedream_authorization"] = "scopes_verified"
     pending = _drain_pipedream_certifications()
     try:
         apps = await client.list_apps(
@@ -1117,7 +1133,9 @@ async def engineer_pipedream_catalog(
     except Exception:
         # A failed popularity refresh must not discard customer-requested apps.
         for app_definition in pending.values():
-            queue_pipedream_certification(app_definition)
+            # Restore requests without waking our own loop continuously during an outage.
+            key = _slug(app_definition.get("name_slug") or app_definition.get("name"))
+            _pending_pipedream_certifications.setdefault(key, app_definition)
         raise
     apps_by_provider = {_slug(item.get("name_slug") or item.get("name")): item for item in apps}
     apps_by_provider.update(pending)
@@ -1313,6 +1331,8 @@ async def connector_engineer_tick(
                             "error_type": type(exc).__name__,
                             "status_code": getattr(exc, "status_code", None),
                         }
+                        if isinstance(exc, PipedreamSetupError):
+                            plane_failures[source]["setup_code"] = exc.setup_code
                         logger.warning(
                             "connector_engineer_plane_failed source=%s error_type=%s status_code=%s",
                             source,

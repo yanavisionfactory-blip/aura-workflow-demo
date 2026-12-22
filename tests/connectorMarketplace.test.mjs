@@ -341,3 +341,14 @@ test("Excel resolves to browser sign-in while explicit desktop access stays sepa
   assert.equal(catalogEntryFor("Microsoft Excel (Desktop)").provider, "excel-desktop");
   assert.match(catalogEntryFor("PlanSwift").desc, /Connect.*upload/);
 });
+
+test("a server authorization outage replaces stale connect buttons and clears on recovery", () => {
+  const card = { provider: "linear", display_name: "Linear", connection_backend: "pipedream", connectable: true };
+  replaceToolCatalog({ marketplace: [card] });
+  mergeMarketplaceApps([{ ...card, connectable: false, certification_status: "setup_required",
+    setup_hint: "Sign-in temporarily unavailable" }]);
+  assert.equal(searchMarketplace("linear")[0].connectable, false);
+  assert.equal(searchMarketplace("linear")[0].certificationStatus, "setup_required");
+  mergeMarketplaceApps([card]);
+  assert.equal(searchMarketplace("linear")[0].connectable, true);
+});
