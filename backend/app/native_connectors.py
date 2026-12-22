@@ -716,7 +716,7 @@ for _slug, _name in (("tiktok-zernio", "TikTok"), ("x-zernio", "X (Twitter)")):
 
 
 def _composio_manifest(slug: str) -> dict[str, Any]:
-    from .composio_google import ADS, INDIVIDUAL, PROVIDERS
+    from .composio_google import ADS, EXTENDED, INDIVIDUAL, PROVIDERS
     customer = {"type": "string", "pattern": "^[0-9]{10}$"}
     if slug == ADS:
         modules = [
@@ -735,6 +735,15 @@ def _composio_manifest(slug: str) -> dict[str, Any]:
             _module("analytics.traffic.report", "search", "Read GA4 daily sessions and active users for the last 30 days.",
                     required=("property_id",), properties={"property_id": _TEXT}, permission_scope="read"),
         ]
+    if slug in EXTENDED:
+        modules = [module for module in modules if module["name"] == "google.identity.get"] + [
+            _module(EXTENDED[slug][3], "search", "List accessible " + EXTENDED[slug][1] + " resources.", permission_scope="read"),
+        ]
+    if slug == "youtube-composio":
+        modules.append(_module("youtube.playlists.list", "search", "List your YouTube playlists.", permission_scope="read"))
+    if slug == "google-search-console-composio":
+        modules.append(_module("search-console.performance.query", "search", "Read daily search performance for an authorized property over the last 30 days.",
+                               required=("site_url",), properties={"site_url": _TEXT}, permission_scope="read"))
     if slug in INDIVIDUAL:
         prefix = PROVIDERS[slug][2].removeprefix("composio_").removesuffix("_auth_config") + "."
         modules = [module for module in modules if module["name"].startswith(prefix)

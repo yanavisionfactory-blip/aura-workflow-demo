@@ -787,12 +787,13 @@ class ProviderExecutor:
             "mcp.call": self._mcp_call,
         }
         if "composio_google" in self.credentials:
-            from .composio_google import extra_operation, trusted_ref
+            from .composio_google import EXTENDED, extra_operation, trusted_ref
             from .native_connectors import native_operations
             ref = trusted_ref(self.credentials)
             if operation not in native_operations(ref["provider"]):
                 raise ValueError("This operation is not enabled for this Google connection.")
-            if operation.startswith(("analytics.", "slides.", "google-ads-composio.")):
+            if (operation.startswith(("analytics.", "slides.", "google-ads-composio."))
+                    or (ref["provider"] in EXTENDED and operation != "google.identity.get")):
                 return await extra_operation(ref, operation, arguments)
         if operation not in handlers:
             result = await self._execute_capability(operation, arguments)

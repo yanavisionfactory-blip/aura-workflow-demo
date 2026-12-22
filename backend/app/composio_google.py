@@ -5,7 +5,7 @@ import hashlib
 import hmac
 import re
 from datetime import UTC, datetime, timedelta
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
 import jwt
@@ -42,6 +42,35 @@ INDIVIDUAL = {
 }
 PROVIDERS.update(INDIVIDUAL)
 
+# Exact read-only contracts; unconfigured entries are not advertised.
+EXTENDED = {
+    "youtube-composio": ("youtube", "YouTube", "https://youtube.googleapis.com/youtube/v3/channels", "youtube.channels.list", {"part":"snippet,statistics,contentDetails","mine":"true","maxResults":50}, "items"),
+    "google-search-console-composio": ("google_search_console", "Google Search Console", "https://www.googleapis.com/webmasters/v3/sites", "search-console.sites.list", {}, "siteEntry"),
+    "google-tasks-composio": ("googletasks", "Google Tasks", "https://tasks.googleapis.com/tasks/v1/users/@me/lists", "google-tasks.tasklists.list", {"maxResults":100}, "items"),
+    "google-meet-composio": ("googlemeet", "Google Meet", "https://meet.googleapis.com/v2/conferenceRecords", "google-meet.conferences.list", {"pageSize":50}, "conferenceRecords"),
+    "google-chat-composio": ("google_chat", "Google Chat", "https://chat.googleapis.com/v1/spaces", "google-chat.spaces.list", {"pageSize":100}, "spaces"),
+    "google-classroom-composio": ("google_classroom", "Google Classroom", "https://classroom.googleapis.com/v1/courses", "google-classroom.courses.list", {"pageSize":100}, "courses"),
+    "google-bigquery-composio": ("googlebigquery", "Google BigQuery", "https://bigquery.googleapis.com/bigquery/v2/projects", "google-bigquery.projects.list", {"maxResults":50}, "projects"),
+    "google-photos-composio": ("googlephotos", "Google Photos", "https://photoslibrary.googleapis.com/v1/albums", "google-photos.albums.list", {"pageSize":50}, "albums"),
+    "google-contacts-composio": ("googlecontacts", "Google Contacts", "https://people.googleapis.com/v1/people/me/connections", "google-contacts.connections.list", {"personFields":"names,emailAddresses","pageSize":50}, "connections"),
+    "google-adsense-composio": ("google_adsense", "Google AdSense", "https://adsense.googleapis.com/v2/accounts", "google-adsense.accounts.list", {"pageSize":50}, "accounts"),
+    "google-tag-manager-composio": ("google_tag_manager", "Google Tag Manager", "https://tagmanager.googleapis.com/tagmanager/v2/accounts", "google-tag-manager.accounts.list", {}, "account"),
+    "google-admin-composio": ("google_admin", "Google Admin", "https://admin.googleapis.com/admin/directory/v1/users", "google-admin.users.list", {"customer":"my_customer","maxResults":50}, "users"),
+    "google-keep-composio": ("googlekeep", "Google Keep", "https://keep.googleapis.com/v1/notes", "google-keep.notes.list", {"pageSize":50}, "notes"),
+    "google-data-studio-composio": ("google_data_studio", "Google Data Studio", "https://datastudio.googleapis.com/v1/assets:search", "google-data-studio.assets.search", {"pageSize":50}, "assets"),
+    "google-cloud-console-composio": ("google_cloud_console", "Google Cloud Console", "https://cloudresourcemanager.googleapis.com/v1/projects", "google-cloud-console.projects.list", {"pageSize":50}, "projects"),
+    "google-forms-composio": ("googleforms", "Google Forms", "https://www.googleapis.com/drive/v3/files", "google-forms.forms.list", {"q":"trashed=false and mimeType='application/vnd.google-apps.form'","fields":"nextPageToken,files(id,name)","pageSize":50}, "files"),
+    "google-apps-script-composio": ("google_apps_script", "Google Apps Script", "https://www.googleapis.com/drive/v3/files", "google-apps-script.projects.list", {"q":"trashed=false and mimeType='application/vnd.google-apps.script'","fields":"nextPageToken,files(id,name)","pageSize":50}, "files"),
+}
+PROVIDERS.update({slug: (spec[0], spec[1], "composio_google_extra_auth_configs",
+                         "Read " + spec[1] + " resources") for slug, spec in EXTENDED.items()})
+
+
+def auth_config_id(settings, provider):
+    if provider in EXTENDED:
+        return getattr(settings, "composio_google_extra_auth_configs", {}).get(canonical_provider(provider), "").strip()
+    return getattr(settings, PROVIDERS[provider][2], "").strip()
+
 
 def canonical_provider(provider):
     return "google" if provider == WORKSPACE else provider.removesuffix("-composio")
@@ -60,15 +89,15 @@ class GoogleConnectionError(ValueError):
 
 def configured(settings, provider):
     return bool(getattr(settings, "composio_api_key", None) and settings.composio_api_key.get_secret_value().strip()
-                and getattr(settings, PROVIDERS[provider][2], "").strip())
+                and auth_config_id(settings, provider))
 
 
 async def auth_config_ready(settings, provider):
     """Read-only, project-scoped preflight. Do not expose credential response bodies."""
     if not configured(settings, provider):
         return False
-    toolkit, _, attr, _ = PROVIDERS[provider]
-    config_id = getattr(settings, attr).strip()
+    toolkit, _, _, _ = PROVIDERS[provider]
+    config_id = auth_config_id(settings, provider)
     if not re.fullmatch(r"ac_[A-Za-z0-9_-]{1,140}", config_id):
         return False
     try:
@@ -159,7 +188,7 @@ async def start(session, context, provider, settings, tool=None):
             raise GoogleConnectionError("Google sign-in configuration could not be verified.")
     verified = getattr(settings, "composio_callback_verification_enabled", False)
     state = None if verified else create_oauth_state(context.workspace_id, provider, context.subject)
-    payload = {"auth_config_id": getattr(settings, PROVIDERS[provider][2]),
+    payload = {"auth_config_id": auth_config_id(settings, provider),
                "user_id": user_id(settings, context.workspace_id, context.subject)}
     if state:
         payload["callback_url"] = (settings.public_url.rstrip("/")
@@ -188,10 +217,10 @@ async def start(session, context, provider, settings, tool=None):
 
 def validate_account(settings, ref, data):
     slug = ref["provider"]
-    toolkit, _, attr, _ = PROVIDERS[slug]
+    toolkit, _, _, _ = PROVIDERS[slug]
     config = data.get("auth_config") or {}
     if (data.get("id") != account_id(ref["account"]) or not ref.get("user")
-            or data.get("user_id") != ref["user"] or config.get("id") != getattr(settings, attr, "")
+            or data.get("user_id") != ref["user"] or config.get("id") != auth_config_id(settings, slug)
             or config.get("is_disabled") or data.get("is_disabled")
             or (data.get("toolkit") or {}).get("slug") != toolkit or data.get("status") != "ACTIVE"):
         raise GoogleConnectionError("The Google account did not match this authorization.")
@@ -203,6 +232,13 @@ def individual_endpoint_allowed(provider, method, host, path):
         return path == root or path.startswith(root + "/")
     if method == "GET" and host == "openidconnect.googleapis.com" and path == "/v1/userinfo":
         return True
+    if provider in EXTENDED:
+        endpoint = urlsplit(EXTENDED[provider][2])
+        if provider == "youtube-composio" and method == "GET" and host == endpoint.netloc and path == "/youtube/v3/playlists":
+            return True
+        if provider == "google-search-console-composio" and method == "POST" and host == endpoint.netloc:
+            return bool(re.fullmatch(r"/webmasters/v3/sites/[^/]+/searchAnalytics/query", path))
+        return method == "GET" and host == endpoint.netloc and path == endpoint.path
     drive_read = method == "GET" and host == "www.googleapis.com" and under("/drive/v3/files")
     if provider == "gmail-composio":
         return host == "gmail.googleapis.com" and under("/gmail/v1/users/me") and (
@@ -228,7 +264,7 @@ def individual_endpoint_allowed(provider, method, host, path):
 async def proxy(ref, method, url, *, timeout=35, text=False, **kwargs):
     parsed = urlsplit(url)
     provider = ref.get("provider")
-    if (parsed.scheme != "https" or parsed.netloc not in HOSTS
+    if (parsed.scheme != "https" or (provider == WORKSPACE and parsed.netloc not in HOSTS)
             or method not in {"GET", "POST"} or parsed.fragment
             or (provider != WORKSPACE and not individual_endpoint_allowed(provider, method, parsed.netloc, parsed.path))):
         raise GoogleConnectionError("Unsupported Google operation.")
@@ -284,6 +320,22 @@ async def ads_tool(ref, operation, args):
 
 
 async def extra_operation(ref, operation, args):
+    if ref.get("provider") in EXTENDED:
+        _, _, url, allowed, params, _ = EXTENDED[ref["provider"]]
+        if ref["provider"] == "youtube-composio" and operation == "youtube.playlists.list":
+            return await proxy(ref, "GET", "https://youtube.googleapis.com/youtube/v3/playlists",
+                               params={"part": "snippet,contentDetails", "mine": "true", "maxResults": 50})
+        if ref["provider"] == "google-search-console-composio" and operation == "search-console.performance.query":
+            site = args["site_url"]
+            if not isinstance(site, str) or not 1 <= len(site) <= 2048 or any(ch.isspace() for ch in site) or not (site.startswith(("https://", "http://", "sc-domain:"))):
+                raise GoogleConnectionError("Invalid Search Console property.")
+            today = datetime.now(UTC).date()
+            return await proxy(ref, "POST", "https://www.googleapis.com/webmasters/v3/sites/" + quote(site, safe="") + "/searchAnalytics/query",
+                               json={"startDate": str(today - timedelta(days=30)), "endDate": str(today - timedelta(days=1)),
+                                     "dimensions": ["date"], "rowLimit": 100})
+        if operation != allowed:
+            raise GoogleConnectionError("Unsupported Google operation.")
+        return await proxy(ref, "GET", url, params=params)
     if operation.startswith("google-ads-composio."):
         return await ads_tool(ref, operation, args)
     if operation == "slides.presentation.get":
@@ -370,6 +422,10 @@ async def verify(settings, ref):
     if not identity.get("sub") or not identity.get("email") or identity.get("email_verified") is not True:
         raise GoogleConnectionError("Google did not verify the account identity.")
     result = {"ok": True, "source": "composio", "identity": {"email": identity["email"], "sub": identity["sub"]}}
+    if ref["provider"] in EXTENDED:
+        _, _, _, operation, _, collection = EXTENDED[ref["provider"]]
+        resources = await extra_operation(ref, operation, {})
+        result["services"] = {canonical_provider(ref["provider"]): "verified" if resources.get(collection) else "no_visible_resources"}
     if ref["provider"] in INDIVIDUAL:
         result["services"] = await service_checks(ref)
         if not result["services"] or "unverified" in result["services"].values():

@@ -230,3 +230,35 @@ async def test_gmail_grant_cannot_call_calendar_or_drive(settings, monkeypatch):
     assert send.await_args.args[3]["endpoint"].startswith("https://gmail.googleapis.com/")
     send.return_value = {"status": 403, "data": {}}
     assert await cg.service_checks(ref) == {"gmail": "unverified"}
+
+
+@pytest.mark.parametrize("slug", list(cg.EXTENDED))
+async def test_extended_google_contracts(settings, monkeypatch, slug):
+    toolkit, _, endpoint, operation, _, collection = cg.EXTENDED[slug]
+    settings.composio_google_extra_auth_configs = {cg.canonical_provider(slug): "ac_extended"}
+    settings.composio_new_connections_enabled = True
+    settings.composio_callback_verification_enabled = True
+    async def send(cfg, method, path, body=None, timeout=25):
+        if path.startswith("/auth_configs/"):
+            return {"id": "ac_extended", "toolkit": {"slug": toolkit}, "status": "ENABLED", "auth_scheme": "OAUTH2"}
+        if path.startswith("/connected_accounts/"):
+            return {"id": "ca_test", "user_id": ref["user"], "auth_config": {"id": "ac_extended"}, "toolkit": {"slug": toolkit}, "status": "ACTIVE"}
+        assert path == "/tools/execute/proxy"
+        if body["endpoint"] == "https://openidconnect.googleapis.com/v1/userinfo":
+            return {"status": 200, "data": {"sub": "id", "email": "test@example.test", "email_verified": True}}
+        assert body["method"] == "GET" and body["endpoint"].split("?")[0] == endpoint
+        return {"status": 200, "data": {collection: []}}
+    ref = reference(settings, slug)
+    monkeypatch.setattr(cg, "request", send)
+    assert cg.configured(settings, slug)
+    assert await cg.auth_config_ready(settings, slug)
+    assert any(entry["provider"] == slug for entry in await cg.catalog(settings))
+    assert operation in native_operations(slug)
+    assert (await cg.verify(settings, ref))["services"][cg.canonical_provider(slug)] == "no_visible_resources"
+    assert await cg.extra_operation(ref, operation, {}) == {collection: []}
+    with pytest.raises(cg.GoogleConnectionError):
+        await cg.proxy(ref, "POST", endpoint)
+    with pytest.raises(cg.GoogleConnectionError):
+        await cg.proxy(ref, "GET", "https://gmail.googleapis.com/gmail/v1/users/me/profile")
+    with pytest.raises(cg.GoogleConnectionError):
+        await cg.extra_operation(ref, "gmail.send", {})
