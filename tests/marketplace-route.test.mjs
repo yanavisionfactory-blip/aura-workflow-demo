@@ -44,6 +44,7 @@ test("all dedicated Google routes prefer Composio over same-app fallbacks", () =
     ["google-calendar", "Google Calendar"], ["google-docs", "Google Docs"],
     ["google-sheets", "Google Sheets"], ["google-slides", "Google Slides"],
     ["google-analytics", "Google Analytics"], ["google-ads", "Google Ads"],
+    ["youtube", "YouTube"], ["google-search-console", "Google Search Console"], ["google-tasks", "Google Tasks"],
   ]) {
     const direct = { provider: canonical + "-composio", display_name: name,
       canonical_provider: canonical, connection_backend: "composio", connectable: true };
