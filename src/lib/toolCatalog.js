@@ -194,7 +194,7 @@ function mergeCatalogEntry(left, right) {
   return {
     ...primary,
     name: canonicalName(primary.name),
-    canonicalProvider: left.canonicalProvider || right.canonicalProvider,
+    canonicalProvider: primary.canonicalProvider || left.canonicalProvider || right.canonicalProvider,
     aliases: [...new Set([...(left.aliases || []), ...(right.aliases || [])])],
     routes: [...routes.values()],
     categories: [...new Set([...(left.categories || []), ...(right.categories || [])])],
