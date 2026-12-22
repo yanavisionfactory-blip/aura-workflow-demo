@@ -731,7 +731,7 @@ async def create_llm_plan(
         "For revisions, honor the latest change and remove replaced providers."
     )
     # Keep both model transports on the exact same visible catalog and schema.
-    if reference_repair and reference_repair.get("missing_selected_apps"):
+    if reference_repair and "missing_selected_apps" in reference_repair:
         output_format = _selected_repair_format(planning_data["operations"], sorted(requested_tool_names))
         instructions += (
             " Rebuild the rejected workflow around the original objective. Each selected_app_N "

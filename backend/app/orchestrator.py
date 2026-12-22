@@ -1241,7 +1241,7 @@ async def _create_compiled_plan(
     # This does not execute tools, change grants or bypass approval.
     direct_planning = get_settings().planner_mode == "llm"
     reference_repair = None
-    missing_apps = []
+    previous_missing = None
     for attempt in range(3):
         plan = None
         try:
@@ -1331,19 +1331,24 @@ async def _create_compiled_plan(
 
             if plan is None and not (direct_planning and isinstance(exc, PlanGraphValidationError)):
                 raise
-            if direct_planning and plan is not None and selected_targets:
-                missing_apps = missing_selected_tools(plan, selected_targets) or missing_apps
-            if attempt >= (2 if missing_apps else 1):
+            candidate = exc.candidate if isinstance(exc, PlanGraphValidationError) else plan
+            missing = missing_selected_tools(candidate, selected_targets) if direct_planning else []
+            # Spend a final correction only on a newly discovered omission or
+            # measurable progress. Never repeat an unchanged coverage failure.
+            if attempt >= 2 or (attempt == 1 and not (
+                (missing and previous_missing is None)
+                or (previous_missing and set(missing) < previous_missing)
+            )):
                 raise
             if direct_planning:
                 from .llm_planner import reference_repair_context
 
                 reference_repair = reference_repair_context(
-                    exc.candidate if isinstance(exc, PlanGraphValidationError) else plan,
-                    available_input_names, validation_error=str(exc),
+                    candidate, available_input_names, validation_error=str(exc),
                 )
-                if missing_apps:
-                    reference_repair["missing_selected_apps"] = missing_apps
+                if missing or previous_missing:
+                    reference_repair["missing_selected_apps"] = missing
+                    previous_missing = set(missing)
             repair_requirements.append(str(exc))
             reason = str(exc)
             failure_category = (
