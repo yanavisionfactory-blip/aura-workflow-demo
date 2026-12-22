@@ -96,7 +96,7 @@ async def auth_config_ready(settings, provider):
     """Read-only, project-scoped preflight. Do not expose credential response bodies."""
     if not configured(settings, provider):
         return False
-    toolkit, _, attr, _ = PROVIDERS[provider]
+    toolkit, _, _, _ = PROVIDERS[provider]
     config_id = auth_config_id(settings, provider)
     if not re.fullmatch(r"ac_[A-Za-z0-9_-]{1,140}", config_id):
         return False
@@ -217,7 +217,7 @@ async def start(session, context, provider, settings, tool=None):
 
 def validate_account(settings, ref, data):
     slug = ref["provider"]
-    toolkit, _, attr, _ = PROVIDERS[slug]
+    toolkit, _, _, _ = PROVIDERS[slug]
     config = data.get("auth_config") or {}
     if (data.get("id") != account_id(ref["account"]) or not ref.get("user")
             or data.get("user_id") != ref["user"] or config.get("id") != auth_config_id(settings, slug)
