@@ -50,6 +50,29 @@ async def test_no_standalone_composio_sign_in(settings, monkeypatch, slug):
     send.assert_not_awaited()
 
 
+async def test_composio_config_preflight_is_read_only(settings, monkeypatch):
+    settings.composio_new_connections_enabled = True
+    send = AsyncMock(return_value={"id": "ac_test", "toolkit": {"slug": "googlesuper"},
+                                  "status": "ENABLED", "auth_scheme": "OAUTH2"})
+    monkeypatch.setattr(cg, "request", send)
+    assert await cg.auth_config_ready(settings, cg.WORKSPACE)
+    send.assert_awaited_once_with(settings, "GET", "/auth_configs/ac_test", timeout=5)
+    send.return_value = {**send.return_value, "status": "DISABLED"}
+    assert not await cg.auth_config_ready(settings, cg.WORKSPACE)
+    send.return_value = {**send.return_value, "status": "ENABLED", "id": "ac_other"}
+    assert not await cg.auth_config_ready(settings, cg.WORKSPACE)
+
+
+async def test_new_composio_signin_fails_closed_on_unverified_config(settings, monkeypatch):
+    settings.composio_new_connections_enabled = True
+    monkeypatch.setattr(cg, "auth_config_ready", AsyncMock(return_value=False))
+    send = AsyncMock()
+    monkeypatch.setattr(cg, "request", send)
+    with pytest.raises(cg.GoogleConnectionError, match="could not be verified"):
+        await cg.start(None, None, cg.WORKSPACE, settings)
+    send.assert_not_awaited()
+
+
 async def test_fixed_transport_and_native_contract(settings, monkeypatch):
     ref = reference(settings)
     send = AsyncMock(return_value={"status": 200, "data": {"messages": []}})

@@ -99,8 +99,11 @@ function description(item) {
 
 function normalize(item) {
   const provider = String(item.provider || "").trim().toLowerCase();
-  // Ignore standalone entries from cached marketplace and search responses.
-  if (!provider || provider === "google-composio" || provider === "google-ads-composio") return null;
+  if (!provider) return null;
+  // Only canonical, server-verified Composio routes are accepted, not stale standalone cards.
+  if (["google-composio", "google-ads-composio"].includes(provider)
+      && (item.connection_backend !== "composio" || !item.connectable
+        || item.canonical_provider !== (provider === "google-composio" ? "google" : "google-ads"))) return null;
   const canonical = canonicalProvider(item.canonical_provider || item.canonicalProvider || provider);
   const rawRoutes = Array.isArray(item.routes) && item.routes.length
     ? item.routes
@@ -148,14 +151,18 @@ function normalize(item) {
   };
 }
 
-const backendPriority = { zernio: -1, nango: 0, native: 1, managed_mcp: 1, pipedream: 2 };
+const backendPriority = { composio: -3, zernio: -2, nango: 0, native: 2, managed_mcp: 2, pipedream: 3 };
 const executionPriority = { pipedream_action: 0, pipedream_proxy: 1, pipedream_mcp: 2 };
 
 function entryPriority(item) {
+  // A broad Workspace grant is not interchangeable with an exact app grant.
+  const broadGoogle = item.provider === "google" && item.name !== "Google Workspace";
+  const specialist = ["native", "managed_mcp"].includes(item.connectionBackend) && item.preferredConnection;
+  const priority = broadGoogle ? 5 : specialist ? -1 : backendPriority[item.connectionBackend] ?? 8;
   return [
     item.connectable ? 0 : 1,
+    priority,
     item.preferredConnection ? 0 : 1,
-    backendPriority[item.connectionBackend] ?? 8,
     executionPriority[item.executionBackend] ?? 3,
   ];
 }

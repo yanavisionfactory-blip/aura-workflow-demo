@@ -58,9 +58,17 @@ Set `NANGO_AUTO_PROVISION_INTEGRATIONS=false` only when an operator intentionall
 without provisioning. When Nango is not configured, AURA's existing native OAuth adapters remain
 available.
 
-Pipedream Connect is AURA's embedded long-tail connector plane. The Connector Broker selects a
-native or signed Nango release first and falls back to Pipedream for apps with a managed account
-flow and a certified action, MCP tool, or allowlisted Proxy operation.
+The managed connector preference is Composio, then Nango, then Pipedream. Existing
+accounts stay pinned to their authorization backend; specialist native and MCP routes
+remain available. The initial Composio rollout covers only the existing Google Workspace
+and Google Ads operation contracts. Set `COMPOSIO_NEW_CONNECTIONS_ENABLED=true` only after
+verifying the intended project key, auth configurations and fresh OAuth consent in an
+isolated environment. The catalog validates the auth configuration using a read-only
+project API request before offering a new connection. Other toolkits require a certified
+execution contract and must not be exposed solely because they exist in a vendor catalog.
+
+Pipedream Connect supplies the long tail using a managed account flow and a certified action,
+MCP tool, or allowlisted Proxy operation.
 The browser receives only an origin-bound, short-lived Connect token and an opaque AURA user
 reference. Pipedream client credentials, provider credentials, raw endpoints, and action transport
 metadata remain server-side. Do not put any `PIPEDREAM_*` secret in GitHub Pages, build arguments,
