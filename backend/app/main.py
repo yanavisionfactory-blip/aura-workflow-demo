@@ -1445,15 +1445,8 @@ def _marketplace_route(item: dict) -> dict:
     }
 
 
-PUBLIC_GOOGLE_CONNECTORS = frozenset({
-    "gmail", "google-drive", "google-ads", "google-analytics", "google-docs", "google-sheets",
-})
-
-
 def _prefers_pipedream_connection(provider: str) -> bool:
-    return canonical_provider_slug(provider) in PUBLIC_GOOGLE_CONNECTORS or bool(
-        provider in PROVIDERS and PROVIDERS[provider].pipedream_only
-    )
+    return bool(provider in PROVIDERS and PROVIDERS[provider].pipedream_only)
 
 
 def _canonical_marketplace_entries(items: list[dict]) -> list[dict]:
@@ -1485,7 +1478,7 @@ def _canonical_marketplace_entries(items: list[dict]) -> list[dict]:
         }
         grouped.setdefault(canonical_provider_slug(display_name), []).append(item)
 
-    backend_priority = {"zernio": -1, "nango": 0, "native": 1, "managed_mcp": 1, "pipedream": 2, None: 9}
+    backend_priority = {"composio": -2, "zernio": -1, "nango": 0, "native": 1, "managed_mcp": 1, "pipedream": 2, None: 9}
     execution_priority = {
         "pipedream_action": 0,
         "pipedream_proxy": 1,
@@ -1498,8 +1491,8 @@ def _canonical_marketplace_entries(items: list[dict]) -> list[dict]:
             candidates,
             key=lambda item: (
                 not bool(item.get("connectable")),
-                not bool(item.get("preferred_connection")),
                 backend_priority.get(item.get("connection_backend"), 8),
+                not bool(item.get("preferred_connection")),
                 execution_priority.get(item.get("execution_backend"), 3),
                 str(item.get("provider") or ""),
             ),
@@ -1664,6 +1657,8 @@ async def managed_connector_status(
     native_catalog.extend(managed_mcp_catalog(hubspot_enabled=settings.hubspot_connection_mode == "mcp"))
     native_catalog.extend(await wordpress_plugins.catalog(session, context.workspace_id))
     native_catalog.extend(zernio_connect.catalog(settings))
+    composio_catalog = await composio_google.catalog(settings)
+    native_catalog.extend(composio_catalog)
     dynamic_catalog = [
         {
             **release_descriptor(release),
@@ -1722,7 +1717,7 @@ async def managed_connector_status(
     long_tail_catalog = [_connection_availability(item) for item in long_tail_catalog]
     available_by_provider = {
         item["provider"]: item
-        for item in native_catalog + dynamic_catalog + long_tail_catalog
+        for item in long_tail_catalog + dynamic_catalog + native_catalog
         if item.get("connectable")
     }
     marketplace_by_provider = {
@@ -1812,7 +1807,8 @@ async def managed_connector_status(
         },
         "connector_broker": {
             "configured": bool(client.configured or native_ready or long_tail_ready),
-            "selection_order": ["nango_certified", "native", "pipedream"],
+            "selection_order": ["composio", "nango_certified", "pipedream"],
+            "composio_verified_providers": [item["provider"] for item in composio_catalog],
             "nango_configured": client.configured,
             "pipedream_configured": long_tail_ready,
             "pipedream_authorization": connector_engineer_observation.get(
@@ -1865,7 +1861,7 @@ async def search_connector_broker_apps(
         if matches(item):
             entries[item["provider"]] = item
 
-    for item in zernio_connect.catalog(settings):
+    for item in zernio_connect.catalog(settings) + await composio_google.catalog(settings):
         if matches(item):
             entries[item["provider"]] = item
 
@@ -2056,7 +2052,8 @@ async def search_connector_broker_apps(
                 item = _connection_availability(item)
                 current = entries.get(item["provider"])
                 if (current is None or not current.get("connectable")
-                    or (item.get("connectable") and item.get("preferred_connection"))):
+                    or (item.get("connectable") and item.get("preferred_connection")
+                        and current.get("connection_backend") not in {"composio", "nango"})):
                     entries[item["provider"]] = item
 
     ordered = sorted(
@@ -2071,6 +2068,7 @@ async def search_connector_broker_apps(
         "apps": ordered,
         "count": len(ordered),
         "backends": {
+            "composio": any(item.get("connection_backend") == "composio" and item.get("connectable") for item in entries.values()),
             "nango": nango.configured,
             "pipedream": long_tail_ready,
         },
@@ -2907,7 +2905,7 @@ async def create_connector_broker_session(
         )
     selected_backend = (selected_tool.config or {}).get("managed_by") if selected_tool else None
     if provider in composio_google.PROVIDERS:
-        if not selected_tool:
+        if not selected_tool and not settings.composio_new_connections_enabled:
             raise HTTPException(404, "Use the Google app in the marketplace.")
         try:
             return await composio_google.start(session, context, provider, settings, selected_tool)
@@ -2928,7 +2926,7 @@ async def create_connector_broker_session(
     if salesforce_host and (not company_signin or selected_backend == "pipedream"):
         raise HTTPException(409, "Company sign-in is unavailable for this connection")
     preferred_pipedream = bool(
-        not selected_tool and not company_signin and (provider in PUBLIC_GOOGLE_CONNECTORS or is_salesforce_app(provider))
+        not selected_tool and not company_signin and pipedream_only
         and not (_broker_setup_blocked() and nango.configured and nango_release)
         and pipedream_client().configured
         and await released_pipedream_pack(session, provider)
