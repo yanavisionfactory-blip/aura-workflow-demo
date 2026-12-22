@@ -151,13 +151,17 @@ function normalize(item) {
   };
 }
 
-const backendPriority = { composio: -2, zernio: -1, nango: 0, native: 1, managed_mcp: 1, pipedream: 2 };
+const backendPriority = { composio: -3, zernio: -2, nango: 0, native: 2, managed_mcp: 2, pipedream: 3 };
 const executionPriority = { pipedream_action: 0, pipedream_proxy: 1, pipedream_mcp: 2 };
 
 function entryPriority(item) {
+  // A broad Workspace grant is not interchangeable with an exact app grant.
+  const broadGoogle = item.provider === "google" && item.name !== "Google Workspace";
+  const specialist = ["native", "managed_mcp"].includes(item.connectionBackend) && item.preferredConnection;
+  const priority = broadGoogle ? 5 : specialist ? -1 : backendPriority[item.connectionBackend] ?? 8;
   return [
     item.connectable ? 0 : 1,
-    backendPriority[item.connectionBackend] ?? 8,
+    priority,
     item.preferredConnection ? 0 : 1,
     executionPriority[item.executionBackend] ?? 3,
   ];
