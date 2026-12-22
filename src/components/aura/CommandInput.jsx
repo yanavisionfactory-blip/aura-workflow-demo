@@ -98,16 +98,15 @@ export default function CommandInput({ onSubmit, disabled, examples, onPickExamp
 
         {/* Tool hints */}
         <AnimatePresence>
-          {(value.length > 0 || documents.length > 0) && (
             <motion.div
               initial={{ opacity: 0, height: 0 }}
               animate={{ opacity: 1, height: "auto" }}
               exit={{ opacity: 0, height: 0 }}
-              className="px-4 pb-2 flex items-center gap-1.5 flex-wrap"
+              className="relative px-4 pb-2 flex items-center gap-1.5 flex-wrap"
             >
-              <span className="text-[10px] text-muted-foreground/45">
+              {(toolChoices.length > 0 || documents.length > 0) && <span className="text-[10px] text-muted-foreground/45">
                 {toolsLabel || (suggestedTools.length ? "AURA suggests" : "Selected resources")}
-              </span>
+              </span>}
               {toolChoices.map((choice) => (
                 <motion.span
                   key={choice.label}
@@ -165,8 +164,9 @@ export default function CommandInput({ onSubmit, disabled, examples, onPickExamp
                   <X className="w-2.5 h-2.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
                 </motion.button>
               ))}
-              <div className="relative">
+              <div>
                 <button
+                  type="button" aria-expanded={showComposer}
                   onClick={() => setShowComposer((p) => !p)}
                   className="flex items-center gap-1 text-[10px] px-2.5 py-0.5 rounded-full bg-primary/10 border border-primary/20 text-primary/60 hover:bg-primary/20 hover:border-primary/40 hover:text-primary/90 transition-all font-medium"
                 >
@@ -191,7 +191,6 @@ export default function CommandInput({ onSubmit, disabled, examples, onPickExamp
                 />
               </div>
             </motion.div>
-          )}
         </AnimatePresence>
 
         <div className="flex items-center justify-between px-4 pb-3">
