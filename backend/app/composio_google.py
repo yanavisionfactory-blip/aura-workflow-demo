@@ -44,6 +44,7 @@ PROVIDERS.update(INDIVIDUAL)
 
 # Exact read-only contracts; unconfigured entries are not advertised.
 EXTENDED = {
+    "google-business-profile-composio": ("google_business_profile", "Google Business Profile", "https://mybusinessaccountmanagement.googleapis.com/v1/accounts", "google-business-profile.accounts.list", {"pageSize": 20}, "accounts"),
     "youtube-composio": ("youtube", "YouTube", "https://youtube.googleapis.com/youtube/v3/channels", "youtube.channels.list", {"part":"snippet,statistics,contentDetails","mine":"true","maxResults":50}, "items"),
     "google-search-console-composio": ("google_search_console", "Google Search Console", "https://www.googleapis.com/webmasters/v3/sites", "search-console.sites.list", {}, "siteEntry"),
     "google-tasks-composio": ("googletasks", "Google Tasks", "https://tasks.googleapis.com/tasks/v1/users/@me/lists", "google-tasks.tasklists.list", {"maxResults":100}, "items"),
@@ -63,7 +64,7 @@ EXTENDED = {
     "google-apps-script-composio": ("google_apps_script", "Google Apps Script", "https://www.googleapis.com/drive/v3/files", "google-apps-script.projects.list", {"q":"trashed=false and mimeType='application/vnd.google-apps.script'","fields":"nextPageToken,files(id,name)","pageSize":50}, "files"),
 }
 PROVIDERS.update({slug: (spec[0], spec[1], "composio_google_extra_auth_configs",
-                         "Read " + spec[1] + " resources") for slug, spec in EXTENDED.items()})
+                         ("Read business accounts; Google requires management consent" if slug == "google-business-profile-composio" else "Read " + spec[1] + " resources")) for slug, spec in EXTENDED.items()})
 
 
 def auth_config_id(settings, provider):
