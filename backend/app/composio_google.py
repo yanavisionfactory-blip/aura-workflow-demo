@@ -47,6 +47,47 @@ def configured(settings, provider):
                 and getattr(settings, PROVIDERS[provider][2]).strip())
 
 
+async def auth_config_ready(settings, provider):
+    """Read-only, project-scoped preflight. Do not expose credential response bodies."""
+    if not configured(settings, provider):
+        return False
+    toolkit, _, attr, _ = PROVIDERS[provider]
+    config_id = getattr(settings, attr).strip()
+    if not re.fullmatch(r"ac_[A-Za-z0-9_-]{1,140}", config_id):
+        return False
+    try:
+        config = await request(settings, "GET", "/auth_configs/" + config_id, timeout=5)
+    except GoogleConnectionError:
+        return False
+    return bool(config.get("id") == config_id
+                and (config.get("toolkit") or {}).get("slug") == toolkit
+                and config.get("auth_scheme") == "OAUTH2"
+                and config.get("status") == "ENABLED")
+
+
+async def catalog(settings):
+    """Publish only supported Google contracts with verified project configuration."""
+    if not getattr(settings, "composio_new_connections_enabled", False):
+        return []
+    from .native_connectors import native_operations
+    entries = []
+    for slug, (_, _, _, hint) in PROVIDERS.items():
+        if not await auth_config_ready(settings, slug):
+            continue
+        canonical = "google" if slug == WORKSPACE else "google-ads"
+        label = "Google Workspace" if slug == WORKSPACE else "Google Ads"
+        entries.append({
+            "provider": slug, "canonical_provider": canonical, "display_name": label,
+            "connection_backend": "composio", "source": "composio",
+            "connection_strategy": "oauth", "preferred_connection": True,
+            "connectable": True, "availability": "available", "auth_mode": "OAUTH2",
+            "setup_hint": hint, "aliases": [label, canonical],
+            "capability_count": len(native_operations(slug)),
+            "capabilities": native_operations(slug),
+        })
+    return entries
+
+
 def user_id(settings, workspace_id, subject):
     return "aura_" + hmac.new(settings.session_signing_key.encode(),
         f"composio:{workspace_id}:{subject}".encode(), hashlib.sha256).hexdigest()
@@ -84,8 +125,13 @@ def binding(state, account):
 async def start(session, context, provider, settings, tool=None):
     if not configured(settings, provider):
         raise GoogleConnectionError("Google sign-in is not configured.")
-    if not tool or (tool.config or {}).get("managed_by") != "composio":
-        raise GoogleConnectionError("Only existing Google connections can reconnect here.")
+    if tool and (tool.config or {}).get("managed_by") != "composio":
+        raise GoogleConnectionError("This account uses another provider.")
+    if not tool:
+        if not getattr(settings, "composio_new_connections_enabled", False):
+            raise GoogleConnectionError("Only existing Google connections can reconnect here.")
+        if not await auth_config_ready(settings, provider):
+            raise GoogleConnectionError("Google sign-in configuration could not be verified.")
     state = create_oauth_state(context.workspace_id, provider, context.subject)
     callback = settings.public_url.rstrip("/") + "/v1/composio/google/callback?" + urlencode({"s": state})
     result = await request(settings, "POST", "/connected_accounts/link", {
