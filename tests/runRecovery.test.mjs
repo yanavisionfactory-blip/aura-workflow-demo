@@ -435,3 +435,24 @@ test(`a repaired ${operation} can continue its saved run after ${blockerCode} wi
 
 }
 }
+
+test('saved Canva result explains the research gap without exposing raw model feedback', () => {
+  const run = {
+    status: 'waiting_for_action',
+    blocker: { code: 'final_result_unverified', action: 'inspect_run', message: 'Generic pause' },
+    result: { verification: { required_fixes: ['Complete internet research. Untrusted text.'] } },
+    steps: [{ status: 'completed', operation: 'canva.import.get',
+      output: { provider_result: { job: { status: 'success', result: { designs: [{ id: 'Design123' }] } } } } }],
+  };
+  const problem = recoveryForRun(run);
+  assert.match(problem.what, /design is saved/);
+  assert.match(problem.why, /online sources/);
+  assert.doesNotMatch(problem.why, /Untrusted/);
+  assert.match(problem.fix, /existing design/);
+  assert.equal(problem.canRetry, false);
+  run.blocker = { ...run.blocker, action: 'retry_final_review', retryable: true };
+  assert.equal(recoveryForRun(run).canRetry, true);
+  assert.match(recoveryForRun(run).fix, /No completed action/);
+  run.steps = [];
+  assert.doesNotMatch(recoveryForRun(run).what, /design is saved/);
+});
