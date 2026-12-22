@@ -1,15 +1,23 @@
 import { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Search, Plus, Loader2, Check, Link2, Paperclip, X, Bot } from "lucide-react";
-import { CATALOG } from "@/lib/toolCatalog";
+import { mergeMarketplaceApps, searchMarketplace } from "@/lib/toolCatalog";
 import { getAllConnections, subscribeConnections } from "@/lib/connectionsStore";
 import { connectTool } from "@/lib/connectService";
 import DocumentUpload from "./DocumentUpload";
-import { listAgentConnections } from "@/lib/auraApi";
+import { listAgentConnections, requestManagedConnector, searchConnectorBrokerApps } from "@/lib/auraApi";
 import AgentConnectionForm from "./AgentConnectionForm";
 
-// Normal users only see tools with a backend-owned OAuth route. Custom API,
-// MCP, key, and browser provisioning remains an operator-side concern.
+function pickerTools(query, connections) {
+  const results = searchMarketplace(query, Infinity).filter(t => t.source !== "search_request");
+  const names = new Set(results.map(t => t.name.toLowerCase()));
+  const connected = Object.keys(connections)
+    .filter(name => connections[name] && name.toLowerCase().includes(query) && !names.has(name.toLowerCase()))
+    .map(name => ({ name, icon: "✓", desc: "Connected in this workspace", connectable: false }));
+  return [...connected, ...results].sort((a, b) =>
+    Number(b.name.toLowerCase() === query) - Number(a.name.toLowerCase() === query) ||
+    Number(connections[b.name] === true) - Number(connections[a.name] === true));
+}
 
 export default function ResourceComposer({ open, onClose, onAddTool, onAddAgent, onAddDocument, pinnedTools = [], pinnedDocs = [], onDocumentUploadChange = undefined }) {
   const [tab, setTab] = useState("tools");
@@ -48,24 +56,58 @@ export default function ResourceComposer({ open, onClose, onAddTool, onAddAgent,
   }, [open]);
 
   const q = query.trim().toLowerCase();
-  const filtered = CATALOG.filter((t) => t.name.toLowerCase().includes(q));
+  const [discovery, setDiscovery] = useState(null);
+  const discover = open && tab === "tools" && (q.length >= 2 || q === "x");
+  useEffect(() => {
+    if (!discover) return;
+    let active = true;
+    setDiscovery(null);
+    const timer = setTimeout(async () => {
+      try {
+        const { apps } = await searchConnectorBrokerApps(q);
+        if (!active) return;
+        mergeMarketplaceApps(apps || []);
+        setDiscovery({ query: q });
+      } catch {
+        if (active) setDiscovery({ query: q, failed: true });
+      }
+    }, 300);
+    return () => { active = false; clearTimeout(timer); };
+  }, [discover, q]);
+  const [limit, setLimit] = useState(100);
+  const [requested, setRequested] = useState([]);
+  const requestSetup = async (name) => {
+    setConnecting(name);
+    setConnectionError("");
+    try {
+      await requestManagedConnector(name);
+      setRequested(prev => [...prev, name]);
+    } catch (error) {
+      setConnectionError(error?.message || "Could not request this connector.");
+    } finally {
+      setConnecting(null);
+    }
+  };
+  const filtered = pickerTools(q, connections);
+  const searching = discover && discovery?.query !== q;
 
   // One selection is one connection action: AURA opens the provider consent
   // page immediately and performs discovery/verification itself.
   const select = async (tool) => {
     const { name } = tool;
-    if (pinnedTools.includes(name)) return;
-    if (tool.provider === "planswift" && !connections[name]) {
+    if ((!tool.connectable && connections[name] !== true) || pinnedTools.includes(name)) return;
+    if (tool.provider === "planswift" && connections[name] !== true) {
       const result = await connectOne(tool);
       if (result?.connected) onAddTool(name);
       return;
     }
     onAddTool(name);
-    if (!connections[name]) await connectOne(tool);
+    if (connections[name] !== true) await connectOne(tool);
   };
 
   const connectOne = async (tool, inputMode) => {
     const { name } = tool;
+    if (!tool.connectable && inputMode !== "upload") return;
     setConnecting(name);
     setConnectionError("");
     try {
@@ -120,30 +162,35 @@ export default function ResourceComposer({ open, onClose, onAddTool, onAddAgent,
                 <input
                   autoFocus
                   value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Search verified connectors..."
+                  onChange={(e) => { setQuery(e.target.value); setLimit(100); setConnectionError(""); }}
+                  placeholder="Search all tools..."
                   className="flex-1 bg-transparent outline-none text-[11px] placeholder:text-muted-foreground/40"
                 />
               </div>
 
               <div className="max-h-[220px] overflow-y-auto space-y-0.5">
-                {filtered.map((t) => {
-                  const isConnected = !!connections[t.name];
+                {filtered.slice(0, limit).map((t) => {
+                  const isConnected = connections[t.name] === true;
                   const isPinned = pinnedTools.includes(t.name);
                   const isConnecting = connecting === t.name;
                   return (
-                    <div key={t.name} className={`flex items-center gap-2 p-1.5 rounded-lg hover:bg-white/5 transition-colors ${t.provider === "planswift" ? "flex-wrap" : ""}`}>
+                    <div key={t.provider || t.name} className={`flex items-center gap-2 p-1.5 rounded-lg hover:bg-white/5 transition-colors ${t.provider === "planswift" ? "flex-wrap" : ""}`}>
                       <div className="w-7 h-7 rounded-lg bg-secondary border border-white/8 flex items-center justify-center text-sm shrink-0">
                         {t.icon}
                       </div>
                       <div className="flex-1 min-w-0">
                         <p className="text-[11px] font-medium truncate">{t.name}</p>
-                        <p className="text-[10px] text-muted-foreground/70 truncate">{t.desc}</p>
+                        <p className="text-[10px] text-muted-foreground/70 truncate">{isConnected ? "Connected in this workspace" : t.desc}</p>
                       </div>
                       <div className={`flex items-center gap-1 shrink-0 ${t.provider === "planswift" ? "w-full flex-wrap pl-9" : ""}`}>
                         {t.provider === "planswift" && <button type="button" onClick={() => connectOne(t, "upload")}
                           disabled={Boolean(connecting)} className="order-last rounded-lg border border-white/20 px-3 py-2 text-sm hover:bg-white/5 disabled:opacity-50">Upload file</button>}
-                        {isPinned ? (
+                        {!isConnected && !t.connectable ? (
+                          t.requestable ? (
+                            <button type="button" className="text-xs text-primary" disabled={Boolean(connecting) || requested.includes(t.name)}
+                              onClick={() => requestSetup(t.name)}>{requested.includes(t.name) ? "Requested" : "Request setup"}</button>
+                          ) : <span className="text-[10px] text-muted-foreground" title={t.desc}>Setup unavailable</span>
+                        ) : isPinned ? (
                           <>
                             <span className="flex items-center gap-1 text-[10px] text-emerald-400 pr-0.5">
                               <Check className="w-3 h-3" /> Selected
@@ -174,8 +221,14 @@ export default function ResourceComposer({ open, onClose, onAddTool, onAddAgent,
                   );
                 })}
 
-                {!filtered.length && (
-                  <p className="text-center text-[10px] text-muted-foreground/60 py-6">No verified one-click connector found</p>
+                {filtered.length > limit && <button type="button" className="p-2 text-xs text-primary" onClick={() => setLimit(n => n + 100)}>Show more tools</button>}
+                {discover && discovery?.query === q && discovery.failed && <p role="status">Directory search failed. Showing local matches.</p>}
+                {!filtered.length && discover && !searching && !discovery?.failed && (
+                  <button type="button" className="p-2 text-xs text-primary" disabled={Boolean(connecting) || requested.includes(query.trim())}
+                    onClick={() => requestSetup(query.trim())}>{requested.includes(query.trim()) ? "Requested" : "Request setup for " + query.trim()}</button>
+                )}
+                {!filtered.length && (!discover || searching) && (
+                  <p className="text-center text-[10px] text-muted-foreground/60 py-6">{searching ? "Searching directory…" : "No matching tools found"}</p>
                 )}
                 {connectionError && <p className="px-2 py-2 text-[10px] leading-relaxed text-red-300">{connectionError}</p>}
               </div>
