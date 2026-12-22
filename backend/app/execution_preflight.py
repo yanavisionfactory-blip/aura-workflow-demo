@@ -187,6 +187,20 @@ async def _connection_credentials(
         manifest.verification, manifest.status, manifest.verified_at = verification, "verified", _now()
         tool.allowed_operations = allowed_operations(manifest.manifest)
         return credentials, verification, None
+    if tool.config.get("managed_by") == "composio":
+        from . import composio_google as google
+        try:
+            ref = google.stored_ref(tool)
+            verification = await google.verify(get_settings(), ref)
+        except google.TemporaryFailure as exc:
+            raise RuntimeError("provider_temporarily_unavailable") from exc
+        except google.GoogleConnectionError as exc:
+            return None, None, _blocker("connection_unusable", str(exc), action="reconnect_account",
+                                       tool_slug=tool.slug, connection_id=tool.id)
+        manifest.manifest = google.app_manifest(tool.slug)
+        manifest.verification, manifest.status, manifest.verified_at = verification, "verified", _now()
+        tool.allowed_operations = allowed_operations(manifest.manifest)
+        return {"composio_google": ref}, verification, None
     if tool.config.get("managed_by") == "zernio":
         from .zernio_connect import ZernioError, verify_tool
         try:

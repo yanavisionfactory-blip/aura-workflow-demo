@@ -166,3 +166,41 @@ async def test_first_login_uses_signed_same_app_route_during_broker_failure(
         card = main._connection_availability({"connection_backend": "pipedream",
             "connectable": True, "routes": [{"provider": provider, "connectable": True}]})
         assert not card["connectable"] and not card["routes"][0]["connectable"]
+
+
+async def test_google_routes_remain_behind_app_and_fall_back_only_before_consent(
+    database, google_runtime, monkeypatch,
+):
+    from pydantic import SecretStr
+
+    from app import composio_google as cg
+
+    provider, definition, config, client, managed = google_runtime
+    config.composio_api_key = SecretStr("server-only")
+    config.composio_google_auth_config = "ac_google"
+    config.composio_ads_auth_config = "ac_ads"
+    ctx = main.TenantContext("external", "member", "member")
+    link = AsyncMock(side_effect=cg.LinkUnavailable("unavailable"))
+    monkeypatch.setattr(cg, "request", link)
+    async with database() as session:
+        await certify_app(session, client, definition, config)
+        await session.commit()
+        status = await main.managed_connector_status(context=ctx, session=session)
+        search = await main.search_connector_broker_apps(q=definition["name"], limit=30,
+                                                        context=ctx, session=session)
+        for catalog in (status["marketplace"], status["catalog"], search["apps"]):
+            entry = next(item for item in catalog if item["provider"] == provider)
+            assert entry["connection_backend"] == "composio" and entry["connectable"]
+            assert entry["display_name"] == definition["name"]
+            assert not any(item["provider"] in cg.PROVIDERS for item in catalog)
+        result = await main.create_connector_broker_session(provider, context=ctx, session=session)
+        assert result["backend"] == "pipedream" and result["provider"] == provider
+        monkeypatch.setitem(main.connector_engineer_observation, "pipedream_authorization", "client_rejected")
+        result = await main.create_connector_broker_session(provider, context=ctx, session=session)
+        assert result["backend"] == "nango" and result["provider"] == provider
+        link.side_effect = None
+        link.return_value = {"redirect_url": "https://untrusted.invalid/link/x", "connected_account_id": "ca_test"}
+        with pytest.raises(HTTPException):
+            await main.create_connector_broker_session(provider, context=ctx, session=session)
+        client.create_connect_token.assert_awaited_once()
+        managed.assert_awaited_once()

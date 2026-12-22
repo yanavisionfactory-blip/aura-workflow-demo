@@ -86,3 +86,71 @@ async def test_ads_reads_only(settings, monkeypatch):
     assert send.await_args.args[2].endswith("GOOGLEADS_LIST_ACCESSIBLE_CUSTOMERS")
     with pytest.raises(cg.GoogleConnectionError):
         await cg.ads_tool(reference(settings), "google-ads-composio.accounts.list", {})
+
+
+@pytest.mark.parametrize("slug", list(cg.APPS))
+async def test_first_google_signin_through_public_app(database, settings, monkeypatch, slug):
+    from sqlalchemy import select
+
+    from app import execution_preflight, main
+    from app.models import CapabilityManifest, TenantMembership, Workspace
+
+    settings.public_url = "https://aura.example"
+    monkeypatch.setattr(main, "settings", settings)
+    monkeypatch.setattr(execution_preflight, "get_settings", lambda: settings)
+    send = AsyncMock(return_value={"redirect_url": "https://connect.composio.dev/link/test",
+                                   "connected_account_id": "ca_test"})
+    monkeypatch.setattr(cg, "request", send)
+    ctx = main.TenantContext("w", "first-time", "member")
+    async with database() as session:
+        session.add(Workspace(id="w", name="External customer"))
+        session.add(TenantMembership(workspace_id="w", subject=ctx.subject, role="member", active=True))
+        await session.commit()
+        result = await main.create_connector_broker_session(slug, context=ctx, session=session)
+        assert result["backend"] == "composio" and result["provider"] == slug
+        assert "test-only" not in str(result)
+        body = send.await_args.args[3]
+        assert body["auth_config_id"] == ("ac_ads" if slug == "google-ads" else "ac_test")
+        assert body["user_id"] == cg.user_id(settings, "w", "first-time")
+        state = body["callback_url"].split("?s=")[1]
+        send.return_value = {"id": "ca_test", "user_id": body["user_id"], "status": "ACTIVE",
+                             "toolkit": {"slug": cg.PROVIDERS[cg.route(slug)][0]},
+                             "auth_config": {"id": body["auth_config_id"]}}
+        monkeypatch.setattr(cg, "proxy", AsyncMock(return_value={
+            "sub": "google-first", "email": "first@example.org", "email_verified": True}))
+        monkeypatch.setattr(cg, "ads_tool", AsyncMock(return_value={"customers": ["example"]}))
+        tool, subject = await cg.finish(session, settings, state, "ca_test")
+        await session.commit()
+        assert subject == ctx.subject and tool.slug == slug and tool.enabled
+        assert cg.stored_ref(tool)["app"] == slug
+        manifest = await session.scalar(select(CapabilityManifest))
+        credentials, verification, blocker = await execution_preflight._connection_credentials(session, tool, manifest)
+        assert verification["ok"] and not blocker and credentials["composio_google"]["app"] == slug
+        assert tool.allowed_operations and all(x.startswith(cg.APPS[slug][1]+".") for x in tool.allowed_operations)
+        with pytest.raises(cg.GoogleConnectionError, match="expired"):
+            await cg.finish(session, settings, state, "ca_test")
+        with pytest.raises(cg.GoogleConnectionError, match="owner"):
+            await cg.start(session, main.TenantContext("w", "different", "member"), slug, settings, tool)
+
+
+def test_only_google_apps_are_advertised(settings):
+    apps = cg.catalog(settings)
+    assert {a["provider"] for a in apps} == set(cg.APPS)
+    assert all("composio" not in a["display_name"].lower() for a in apps)
+    settings.composio_google_auth_config = ""
+    assert [a["provider"] for a in cg.catalog(settings)] == ["google-ads"]
+
+
+async def test_planner_sees_apps_without_claiming_consent(database, settings, monkeypatch):
+    from app import orchestrator
+    from app.config import Settings
+
+    config = Settings(composio_api_key=settings.composio_api_key,
+                      composio_google_auth_config="ac_google", composio_ads_auth_config="ac_ads")
+    monkeypatch.setattr(orchestrator, "get_settings", lambda: config)
+    async with database() as session:
+        existing = {"slug": "google", "connected": True, "allowed_operations": ["gmail.send"]}
+        inventory = await orchestrator.connection_requirement_inventory(session, "Gmail", [existing], ["Gmail"])
+        assert not any(row["slug"] == "gmail" for row in inventory)
+        assert any(row["slug"] == "google-drive" and not row["connected"] for row in inventory)
+        assert not any(row["slug"] in cg.PROVIDERS for row in inventory)

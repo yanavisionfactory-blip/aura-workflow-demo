@@ -586,7 +586,8 @@ export default function ConnectionsPill() {
                     ))}
                   </section>
                 )}
-                {managedConnection.slug === "google-ads-composio" && (
+                {(managedConnection.slug === "google-ads-composio" ||
+                  (managedConnection.slug === "google-ads" && managedConnection.connection_backend === "composio")) && (
                   <p className="mt-2 text-xs text-muted-foreground">{managedConnection.verification?.customers_listed
                     ? "Google Ads account listing verified" : "Sign-in verified. No accessible customer confirmed."}</p>
                 )}

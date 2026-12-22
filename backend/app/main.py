@@ -1485,7 +1485,7 @@ def _canonical_marketplace_entries(items: list[dict]) -> list[dict]:
         }
         grouped.setdefault(canonical_provider_slug(display_name), []).append(item)
 
-    backend_priority = {"zernio": -1, "nango": 0, "native": 1, "managed_mcp": 1, "pipedream": 2, None: 9}
+    backend_priority = {"composio": -2, "zernio": -1, "nango": 0, "native": 1, "managed_mcp": 1, "pipedream": 2, None: 9}
     execution_priority = {
         "pipedream_action": 0,
         "pipedream_proxy": 1,
@@ -1720,9 +1720,10 @@ async def managed_connector_status(
         if pipedream_pack_signature_valid(pack) and pack.provider_slug != "reddit-ads"
     ]
     long_tail_catalog = [_connection_availability(item) for item in long_tail_catalog]
+    google_catalog = composio_google.catalog(settings)
     available_by_provider = {
         item["provider"]: item
-        for item in native_catalog + dynamic_catalog + long_tail_catalog
+        for item in native_catalog + dynamic_catalog + long_tail_catalog + google_catalog
         if item.get("connectable")
     }
     marketplace_by_provider = {
@@ -1769,11 +1770,11 @@ async def managed_connector_status(
         else:
             marketplace_by_provider.setdefault(item["provider"], item)
     marketplace_by_provider["reddit-ads"] = next(item for item in native_catalog if item["provider"] == "reddit-ads")
-    native_ready = any(item.get("connectable") for item in native_catalog)
+    native_ready = bool(google_catalog) or any(item.get("connectable") for item in native_catalog)
     released_long_tail_count = len(long_tail_catalog)
     catalog = [
         item
-        for item in native_catalog + dynamic_catalog + long_tail_catalog
+        for item in native_catalog + dynamic_catalog + long_tail_catalog + google_catalog
         if item.get("connectable")
     ]
     canonical_catalog = _canonical_marketplace_entries(catalog)
@@ -2058,6 +2059,10 @@ async def search_connector_broker_apps(
                 if (current is None or not current.get("connectable")
                     or (item.get("connectable") and item.get("preferred_connection"))):
                     entries[item["provider"]] = item
+
+    for item in composio_google.catalog(settings):
+        if matches(item):
+            entries[item["provider"]] = item
 
     ordered = sorted(
         _canonical_marketplace_entries([_connection_availability(item) for item in entries.values()]),
@@ -2906,11 +2911,18 @@ async def create_connector_broker_session(
             )
         )
     selected_backend = (selected_tool.config or {}).get("managed_by") if selected_tool else None
-    if provider in composio_google.PROVIDERS:
-        if not selected_tool:
+    google_link_failed = False
+    if (provider in composio_google.PROVIDERS or selected_backend == "composio"
+            or (not selected_tool and provider in composio_google.APPS and composio_google.configured(settings, provider))):
+        if not selected_tool and provider in composio_google.PROVIDERS:
             raise HTTPException(404, "Use the Google app in the marketplace.")
         try:
             return await composio_google.start(session, context, provider, settings, selected_tool)
+        except composio_google.LinkUnavailable as exc:
+            # Only a failed initial link request may fall through to signed alternatives.
+            if selected_tool:
+                raise HTTPException(503, str(exc)) from None
+            google_link_failed = True
         except composio_google.GoogleConnectionError as exc:
             raise HTTPException(503, str(exc)) from None
     if not selected_tool and provider in {"x", "tiktok"} and zernio_connect.ZernioClient(settings).configured:
@@ -2928,11 +2940,22 @@ async def create_connector_broker_session(
     if salesforce_host and (not company_signin or selected_backend == "pipedream"):
         raise HTTPException(409, "Company sign-in is unavailable for this connection")
     preferred_pipedream = bool(
-        not selected_tool and not company_signin and (provider in PUBLIC_GOOGLE_CONNECTORS or is_salesforce_app(provider))
+        not selected_tool and not company_signin and (provider in composio_google.APPS or is_salesforce_app(provider))
         and not (_broker_setup_blocked() and nango.configured and nango_release)
         and pipedream_client().configured
         and await released_pipedream_pack(session, provider)
     )
+    if google_link_failed:
+        # Only use a released same-app OAuth route. A broken project or a
+        # credential form is not an alternative to the promised Google consent.
+        pack = await released_pipedream_pack(session, provider) if preferred_pipedream else None
+        preferred_pipedream = bool(
+            pack and not _broker_setup_blocked()
+            and pack.definition.get("connection_strategy") == "oauth"
+            and canonical_provider_slug(_pipedream_pack_vendor_app(pack)) == canonical_provider_slug(provider)
+        )
+        if not preferred_pipedream and not (nango.configured and nango_release):
+            raise HTTPException(503, "Google sign-in is temporarily unavailable. Please try again later.")
     if salesforce_sandbox:
         if selected_tool and selected_backend != "pipedream":
             raise HTTPException(409, "This connection already uses a different sign-in method")
@@ -2985,7 +3008,7 @@ async def create_connector_broker_session(
             # select another signed route. Never switch an existing account,
             # a company-specific sign-in, a denied request or a scope restriction.
             cause = exc.__cause__
-            if (selected_tool or salesforce_host or company_signin
+            if (google_link_failed or selected_tool or salesforce_host or company_signin
                     or not isinstance(cause, ConnectorConfigurationError)
                     or cause.code not in {"missing_client_id", "missing_client_secret",
                                           "oauth_credentials_unavailable"}

@@ -352,3 +352,17 @@ test("a server authorization outage replaces stale connect buttons and clears on
   mergeMarketplaceApps([card]);
   assert.equal(searchMarketplace("linear")[0].connectable, true);
 });
+
+test("Google consent is routed behind the app name without a broker card", () => {
+  for (const slug of ["gmail", "google-drive", "google-ads", "google-sheets", "google-docs", "google-slides", "google-calendar", "google-analytics"]) {
+    const name = slug === "gmail" ? "Gmail" : "Google " + slug.slice(7, 8).toUpperCase() + slug.slice(8);
+    const marketplace = ["pipedream", "composio", "nango"].map(connection_backend => ({
+      provider: slug, display_name: name, connectable: true, preferred_connection: true,
+      connection_backend, connection_strategy: "oauth",
+    }));
+    replaceToolCatalog({ marketplace });
+    assert.equal(catalogEntryFor(name).connectionBackend, "composio");
+    assert.equal(catalogEntryFor(name).provider, slug);
+    assert.equal(catalogEntryFor("Composio"), null);
+  }
+});

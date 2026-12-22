@@ -19,6 +19,7 @@ from .models import (
     TenantMembership,
     ToolConnection,
     ToolKind,
+    Workspace,
 )
 from .security import CredentialVault, create_oauth_state, decode_oauth_state
 
@@ -31,6 +32,51 @@ PROVIDERS = {
     ADS: ("googleads", "Google Ads (Composio)", "composio_ads_auth_config",
           "List accessible accounts and read campaign performance"),
 }
+# Public app slugs stay stable across transports. Never list the internal grants.
+APPS = {
+    "gmail": ("Gmail", "gmail"),
+    "google-drive": ("Google Drive", "drive"),
+    "google-docs": ("Google Docs", "docs"),
+    "google-sheets": ("Google Sheets", "sheets"),
+    "google-calendar": ("Google Calendar", "calendar"),
+    "google-slides": ("Google Slides", "slides"),
+    "google-analytics": ("Google Analytics", "analytics"),
+    "google-ads": ("Google Ads", "google-ads-composio"),
+}
+
+
+def route(slug):
+    if slug not in APPS:
+        return slug
+    return ADS if slug == "google-ads" else WORKSPACE
+
+
+def app_manifest(slug):
+    from .native_connectors import native_manifest
+    manifest = native_manifest(route(slug))
+    if slug in APPS:
+        name, prefix = APPS[slug]
+        manifest.update(name=name, identity={"provider": slug}, description=name)
+        manifest["capabilities"] = [item for item in manifest["capabilities"]
+                                    if item["name"].startswith(prefix + ".")]
+    return manifest
+
+
+def catalog(settings):
+    items = []
+    for slug, (name, _) in APPS.items():
+        if not configured(settings, slug):
+            continue
+        operations = [x["name"] for x in app_manifest(slug)["capabilities"]]
+        if operations:
+            items.append({"provider": slug, "display_name": name, "source": "native", "managed": True,
+                              "capability_count": len(operations), "capabilities": operations,
+                              "connection_backend": "composio", "connection_strategy": "oauth",
+                              "preferred_connection": True, "auth_mode": "OAUTH2", "setup_hint": "Sign in with Google",
+                              "availability": "available", "connectable": True, "eligible_for_one_click": True})
+    return items
+
+
 HOSTS = {
     "www.googleapis.com", "gmail.googleapis.com", "openidconnect.googleapis.com",
     "docs.googleapis.com", "sheets.googleapis.com", "slides.googleapis.com",
@@ -42,7 +88,16 @@ class GoogleConnectionError(ValueError):
     pass
 
 
+class TemporaryFailure(GoogleConnectionError):
+    """Transient upstream errors do not mean the user must consent again."""
+
+
+class LinkUnavailable(GoogleConnectionError):
+    """No consent URL was returned by the broker."""
+
+
 def configured(settings, provider):
+    provider = route(provider)
     return bool(getattr(settings, "composio_api_key", None) and settings.composio_api_key.get_secret_value().strip()
                 and getattr(settings, PROVIDERS[provider][2]).strip())
 
@@ -73,8 +128,18 @@ async def request(settings, method, path, body=None, timeout=25):
             if not isinstance(result, dict):
                 raise TypeError
             return result
+    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.HTTPStatusError) as exc:
+        if path == "/connected_accounts/link" and (
+            not isinstance(exc, httpx.HTTPStatusError) or exc.response.status_code in {400, 401, 403, 404, 429}
+        ):
+            raise LinkUnavailable("Google sign-in is temporarily unavailable.") from None
+        if not isinstance(exc, httpx.HTTPStatusError) or exc.response.status_code == 429 or exc.response.status_code >= 500:
+            raise TemporaryFailure("Google is temporarily unavailable.") from None
+        raise GoogleConnectionError("Google could not complete the request.") from None
+    except httpx.TransportError:
+        raise TemporaryFailure("Google is temporarily unavailable.") from None
     except (httpx.HTTPError, ValueError, TypeError):
-        raise GoogleConnectionError("Composio could not complete the Google request.") from None
+        raise GoogleConnectionError("Google could not complete the request.") from None
 
 
 def binding(state, account):
@@ -84,19 +149,22 @@ def binding(state, account):
 async def start(session, context, provider, settings, tool=None):
     if not configured(settings, provider):
         raise GoogleConnectionError("Google sign-in is not configured.")
-    if not tool or (tool.config or {}).get("managed_by") != "composio":
+    if (not tool and provider not in APPS) or (tool and (tool.config or {}).get("managed_by") != "composio"):
         raise GoogleConnectionError("Only existing Google connections can reconnect here.")
+    if tool and tool.enabled and (tool.config or {}).get("user") != user_id(settings, context.workspace_id, context.subject):
+        raise GoogleConnectionError("Ask the connected account owner to reconnect this app.")
     state = create_oauth_state(context.workspace_id, provider, context.subject)
     callback = settings.public_url.rstrip("/") + "/v1/composio/google/callback?" + urlencode({"s": state})
     result = await request(settings, "POST", "/connected_accounts/link", {
-        "auth_config_id": getattr(settings, PROVIDERS[provider][2]),
+        "auth_config_id": getattr(settings, PROVIDERS[route(provider)][2]),
         "user_id": user_id(settings, context.workspace_id, context.subject),
         "callback_url": callback,
     })
     url = result.get("redirect_url") or ""
     parsed = urlsplit(url)
-    if parsed.scheme != "https" or parsed.netloc != "connect.composio.dev" or not parsed.path.startswith("/link/"):
-        raise GoogleConnectionError("Composio did not return a recognized authorization link.")
+    if (parsed.scheme != "https" or parsed.netloc != "connect.composio.dev"
+            or not parsed.path.startswith("/link/") or not parsed.path[6:].strip("/")):
+        raise GoogleConnectionError("The Google authorization link could not be verified.")
     grant_id = binding(state, result.get("connected_account_id"))
     await session.execute(update(NativeOAuthAuthorization).where(
         NativeOAuthAuthorization.workspace_id == context.workspace_id,
@@ -141,6 +209,8 @@ async def proxy(ref, method, url, *, timeout=35, text=False, **kwargs):
     result = await request(get_settings(), "POST", "/tools/execute/proxy", payload, timeout)
     status = result.get("status")
     if not isinstance(status, int) or not 200 <= status < 300:
+        if isinstance(status, int) and (status == 429 or status >= 500):
+            raise TemporaryFailure("Google is temporarily unavailable.")
         if status in {403, 404}:
             # Existing Docs and Drive read handlers use these codes for fallback.
             response = httpx.Response(status, json={}, request=httpx.Request(method, "https://www.googleapis.com"))
@@ -204,6 +274,8 @@ async def extra_operation(ref, operation, args):
 
 def sign_reference(settings, ref):
     payload = "\n".join([ref["provider"], ref["account"], ref["user"]])
+    if "app" in ref:
+        payload += "\n" + ref["app"]
     return hmac.new(settings.session_signing_key.encode(), ("google-ref:" + payload).encode(),
                     hashlib.sha256).hexdigest()
 
@@ -212,14 +284,18 @@ def trusted_ref(credentials):
     ref = credentials.get("composio_google")
     if not isinstance(ref, dict) or ref.get("provider") not in PROVIDERS:
         raise GoogleConnectionError("This Google connection needs authorization.")
+    if "app" in ref and (ref["app"] not in APPS or route(ref["app"]) != ref["provider"]):
+        raise GoogleConnectionError("Google app mismatch.")
     if not hmac.compare_digest(str(ref.get("signature") or ""), sign_reference(get_settings(), ref)):
         raise GoogleConnectionError("Unverified Google connection.")
     return ref
 
 
-async def service_checks(ref):
+async def service_checks(ref, only=None):
     # Non-mutating probes only. Never return file IDs, subject lines, or events.
     async def probe(label, url, params, mime=None):
+        if only and label != only:
+            return label, "skipped"
         try:
             result = await proxy(ref, "GET", url, params=params, timeout=10)
             if mime:
@@ -233,6 +309,10 @@ async def service_checks(ref):
             elif label == "analytics" and not result.get("accountSummaries"):
                 return label, "no_visible_properties"
             return label, "verified"
+        except TemporaryFailure:
+            if only:
+                raise
+            return label, "unverified"
         except (ValueError, httpx.HTTPError):
             return label, "unverified"
 
@@ -263,6 +343,11 @@ async def verify(settings, ref):
     identity = await proxy(ref, "GET", "https://openidconnect.googleapis.com/v1/userinfo")
     if not identity.get("sub") or not identity.get("email") or identity.get("email_verified") is not True:
         raise GoogleConnectionError("Google did not verify the account identity.")
+    if ref.get("app"):
+        service = APPS[ref["app"]][1]
+        checks = await service_checks(ref, only=service)
+        if checks.get(service) not in {"verified", "no_sample_file", "no_visible_properties"}:
+            raise GoogleConnectionError("Google app access could not be verified.")
     return {"ok": True, "source": "composio", "identity": {"email": identity["email"], "sub": identity["sub"]}}
 
 
@@ -272,7 +357,7 @@ async def finish(session, settings, state, account):
     except jwt.InvalidTokenError:
         raise GoogleConnectionError("Google authorization expired. Please start again.") from None
     wid, provider, subject = claims.get("workspace_id"), claims.get("provider"), claims.get("sub")
-    if not wid or not subject or provider not in PROVIDERS:
+    if not wid or not subject or route(provider) not in PROVIDERS:
         raise GoogleConnectionError("Invalid Google authorization.")
     await set_tenant_context(session, wid)
     grant = await session.scalar(select(NativeOAuthAuthorization).where(
@@ -286,21 +371,24 @@ async def finish(session, settings, state, account):
         TenantMembership.active.is_(True),
     )):
         raise GoogleConnectionError("Google authorization expired. Please start again.")
-    ref = {"provider": provider, "account": account, "user": user_id(settings, wid, subject)}
+    ref = {"provider": route(provider), "account": account, "user": user_id(settings, wid, subject)}
+    if provider in APPS:
+        ref["app"] = provider
     verification = await verify(settings, ref)
     ref["signature"] = sign_reference(settings, ref)
+    await session.scalar(select(Workspace.id).where(Workspace.id == wid).with_for_update())
     tool = await session.scalar(select(ToolConnection).where(
         ToolConnection.workspace_id == wid, ToolConnection.slug == provider).with_for_update())
     if tool and ((tool.config or {}).get("managed_by") != "composio"
                  or (tool.enabled and (tool.config or {}).get("user") != ref["user"])):
         raise GoogleConnectionError("The existing connection belongs to another account.")
-    if tool and tool.enabled and provider == WORKSPACE and tool.external_account_id != verification["identity"]["sub"]:
+    if tool and tool.enabled and route(provider) == WORKSPACE and tool.external_account_id != verification["identity"]["sub"]:
         raise GoogleConnectionError("Select the original account to reconnect.")
     if not tool:
-        tool = ToolConnection(workspace_id=wid, slug=provider, display_name=PROVIDERS[provider][1],
+        tool = ToolConnection(workspace_id=wid, slug=provider, display_name=APPS[provider][0] if provider in APPS else PROVIDERS[provider][1],
                               kind=ToolKind.oauth)
         session.add(tool)
-    from .native_connectors import native_manifest, native_operations
+    contract = app_manifest(provider)
     grant.consumed = True
     tool.config = {"managed_by": "composio", "user": ref["user"]}
     tool.external_connection_id = "composio:" + account
@@ -308,13 +396,13 @@ async def finish(session, settings, state, account):
     tool.encrypted_credentials = CredentialVault().encrypt({"composio_google": ref})
     tool.enabled = True
     tool.updated_at = datetime.now(UTC)
-    tool.allowed_operations = native_operations(provider)
+    tool.allowed_operations = [op["name"] for op in contract["capabilities"]]
     await session.flush()
     manifest = await session.scalar(select(CapabilityManifest).where(CapabilityManifest.tool_id == tool.id))
     if not manifest:
         manifest = CapabilityManifest(workspace_id=wid, tool_id=tool.id, provider_type="composio")
         session.add(manifest)
-    manifest.manifest = native_manifest(provider)
+    manifest.manifest = contract
     manifest.status = "verified"
     manifest.verification = verification
     manifest.verified_at = datetime.now(UTC)
@@ -324,7 +412,7 @@ async def finish(session, settings, state, account):
 
 def stored_ref(tool):
     ref = trusted_ref(CredentialVault().decrypt(tool.encrypted_credentials))
-    if tool.slug != ref["provider"] or tool.external_connection_id != "composio:" + account_id(ref["account"]):
+    if tool.slug != ref.get("app", ref["provider"]) or tool.external_connection_id != "composio:" + account_id(ref["account"]):
         raise GoogleConnectionError("Google reference mismatch.")
     return ref
 
