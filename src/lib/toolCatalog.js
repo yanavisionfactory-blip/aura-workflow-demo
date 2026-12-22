@@ -38,7 +38,7 @@ const providerSlug = (value) => String(value || "")
   .replace(/[^a-z0-9]+/g, "-")
   .replace(/^-|-$/g, "");
 
-const canonicalProvider = (value) => socialAliases[providerSlug(value)] || providerSlug(value);
+const canonicalProvider = (value) => providerSlug(value) === "youtube-data" ? "youtube" : socialAliases[providerSlug(value)] || providerSlug(value);
 
 const canonicalName = (value) => String(value || "")
   .trim()
@@ -332,7 +332,10 @@ export function providerForTool(toolName) {
 // provider shown on a previously rendered card (especially on mobile).
 export function marketplaceConnectionRoute(toolName) {
   const entry = catalogEntryFor(toolName, { allowAliases: false });
-  if (!entry?.connectable || entry.name.toLowerCase() !== String(toolName || "").trim().toLowerCase()) return null;
+  if (!entry?.connectable) return null;
+  const exactName = entry.name.toLowerCase() === String(toolName || "").trim().toLowerCase();
+  const youtubeAlias = canonicalProvider(entry.name) === "youtube" && canonicalProvider(toolName) === "youtube";
+  if (!exactName && !youtubeAlias) return null;
   const canonical = canonicalProvider(toolName);
   const narrowGoogle = canonical === "gmail" || canonical === "youtube" || canonical.startsWith("google-") && canonical !== "google-workspace";
   const routes = (entry.routes || []).filter(route => route.connectable &&
