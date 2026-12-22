@@ -1,4 +1,4 @@
 # Experimental branch, sandbox only. No queue, database or dispatch.
 [deploy]
-startCommand = "python -u -m app.astra_lab"
+startCommand = "python -u -m app.direct_planner_lab"
 restartPolicyType = "NEVER"
