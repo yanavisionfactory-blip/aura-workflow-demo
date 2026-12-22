@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useRef, useCallback, useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   ArrowLeft,
@@ -41,6 +41,7 @@ import { salesforceLoginHost } from "@/lib/salesforceLogin.mjs";
 import {
   CATALOG,
   catalogEntryFor,
+  checkMarketplaceApp,
   mergeMarketplaceApps,
   searchMarketplace,
 } from "@/lib/toolCatalog";
@@ -154,8 +155,9 @@ export default function ConnectionsPill() {
     return [...catalogConnected, ...existingConnections];
   }, [agentConnections, connected, catalogRevision, savedTools]);
 
+  const [visibleApps, setVisibleApps] = useState(120);
   const marketplace = useMemo(() => {
-    return metaConnectionRows(searchMarketplace(query), savedTools);
+    return metaConnectionRows(searchMarketplace(query, Infinity), savedTools);
   }, [query, catalogRevision, savedTools]);
 
   const agentCards = agentConnections
@@ -169,11 +171,39 @@ export default function ConnectionsPill() {
   const count = connectedTools.length + agentCards.length;
   const stacked = [...connectedTools, ...agentCards].slice(0, 4);
 
+  const [checkNotice, setCheckNotice] = useState("");
+  const checkId = useRef(0);
+  useEffect(() => {
+    setVisibleApps(120);
+    setCheckNotice("");
+    return () => { checkId.current++; };
+  }, [connectOpen, tab, query]);
+
+  const checkApp = async (tool) => {
+    const id = ++checkId.current;
+    const active = () => checkId.current === id;
+    setConnecting(tool.rowKey || tool.name);
+    setError("");
+    setCheckNotice("");
+    try {
+      if (tool.certificationStatus === "setup_required") await refreshConnections({ force: true });
+      const notice = await checkMarketplaceApp(tool, searchConnectorBrokerApps, active,
+        ms => new Promise(resolve => window.setTimeout(resolve, ms)));
+      if (active()) setCheckNotice(notice);
+    } catch {
+      if (active()) setError(`Could not check ${tool.name}. Please retry.`);
+    } finally {
+      setCatalogRevision(value => value + 1);
+      setConnecting(null);
+    }
+  };
+
   const connect = async (tool, inputMode, { salesforceSandbox = false, salesforceHost } = {}) => {
     if ((isMetaConnection(tool) && !connectionsLoaded) || !tool.connectable
       || (inputMode !== "upload" && (tool.connectionId || (tool.isConnected ?? connected[tool.name])))) return;
     setConnecting(tool.rowKey || tool.name);
     setError("");
+    setCheckNotice("");
     try {
       const result = await connectTool(tool.name, { provider: tool.provider, inputMode, salesforceSandbox, salesforceHost });
       if (result.inputAttached) {
@@ -397,6 +427,7 @@ export default function ConnectionsPill() {
               </div>
 
               {error && <p className="mx-5 mt-3 rounded-lg border border-red-400/20 bg-red-400/5 p-2 text-xs text-red-400">{error}</p>}
+              {checkNotice && <p role="status" className="mx-5 mt-3 text-xs text-muted-foreground">{checkNotice}</p>}
               {importNotice && documents.some((doc) => doc.source_app === "planswift") && <p role="status" className="mx-5 mt-3 rounded-lg border border-primary/20 bg-primary/5 p-3 text-sm">{importNotice}</p>}
               {appPreset && <p role="status" className="mx-5 mt-3 rounded-lg border border-primary/20 bg-primary/5 p-3 text-xs text-muted-foreground">{appPreset.message}</p>}
 
@@ -414,7 +445,7 @@ export default function ConnectionsPill() {
                     </div>
                   </div>
                   <div className="flex-1 space-y-1 overflow-y-auto px-3 pb-4">
-                    {marketplace.map((tool) => {
+                    {marketplace.slice(0, visibleApps).map((tool) => {
                       const isConnected = tool.isConnected ?? Boolean(connected[tool.name]);
                       return (
                         <div key={tool.rowKey || `${tool.provider}:${tool.name}`} data-connection-row={tool.rowKey} className={`flex items-center gap-3 rounded-xl p-2.5 transition-colors hover:bg-white/5 ${tool.provider === "planswift" ? "flex-wrap" : ""}`}>
@@ -438,10 +469,8 @@ export default function ConnectionsPill() {
                             <div className="flex flex-wrap items-center gap-2">
                               <button type="button" onClick={() => openConnectionManager(tool)} className={`flex items-center gap-1 text-xs ${isConnected ? "text-emerald-400" : "text-amber-300"}`}>{isConnected && <Check className="h-3.5 w-3.5" />}Manage</button>
                             </div>
-                          ) : tool.requestable && catalogSearchQuery !== query.trim().replace(/\s+/g, " ") ? (
-                            searchingCatalog
-                              ? <span className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" />Searching…</span>
-                              : <span className="rounded-full border border-amber-400/20 bg-amber-400/5 px-2 py-1 text-[10px] text-amber-300">Coming soon</span>
+                          ) : tool.requestable && catalogSearchQuery !== query.trim().replace(/\s+/g, " ") && searchingCatalog ? (
+                            <span className="text-xs text-muted-foreground">Searching…</span>
                           ) : tool.requestable ? (
                             <button type="button" onClick={() => requestApp(tool)} disabled={requesting === tool.name} className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary/10 disabled:opacity-50">
                               {requesting === tool.name ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}{requesting === tool.name ? "Requesting…" : "Request app"}
@@ -481,13 +510,18 @@ export default function ConnectionsPill() {
                               )}
                             </div>
                           ) : (
-                            <span className="rounded-full border border-amber-400/20 bg-amber-400/5 px-2 py-1 text-[10px] text-amber-300">{tool.certificationStatus === "setup_required" ? "Sign-in unavailable"
-                              : ["queued", "in_progress"].includes(tool.certificationStatus) ? "Checking app"
-                              : tool.availability === "requested" ? "Requested" : "Coming soon"}</span>
+                            <button type="button" onClick={() => checkApp(tool)} disabled={Boolean(connecting)}
+                              className="shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-medium text-primary hover:bg-primary/10 disabled:opacity-50">
+                              {connecting === (tool.rowKey || tool.name) ? "Checking…" : "Check availability"}
+                            </button>
                           )}
                         </div>
                       );
                     })}
+                    {marketplace.length > visibleApps && (
+                      <button type="button" onClick={() => setVisibleApps(value => value + 120)}
+                        className="w-full rounded-lg py-3 text-sm text-primary hover:bg-primary/10">Show more apps</button>
+                    )}
                     {!marketplace.length && <p className="py-8 text-center text-xs text-muted-foreground">Type at least two characters to find or request an app.</p>}
                   </div>
                 </>

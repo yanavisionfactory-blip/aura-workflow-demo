@@ -1,7 +1,7 @@
-import { useState, useEffect } from "react";
+import { useRef, useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Search, Plus, Loader2, Check, Link2, Paperclip, X, Bot } from "lucide-react";
-import { MARKETPLACE, mergeMarketplaceApps, searchMarketplace } from "@/lib/toolCatalog";
+import { checkMarketplaceApp, MARKETPLACE, mergeMarketplaceApps, searchMarketplace } from "@/lib/toolCatalog";
 import { getAllConnections, subscribeConnections } from "@/lib/connectionsStore";
 import { connectTool } from "@/lib/connectService";
 import DocumentUpload from "./DocumentUpload";
@@ -121,6 +121,24 @@ export default function ResourceComposer({ open, onClose, onAddTool, onAddAgent,
     setDiscovery(null);
     setRefresh(n => n + 1);
   };
+  const checkId = useRef(0);
+  useEffect(() => () => { checkId.current++; }, [open, tab, q]);
+  const checkApp = async (tool) => {
+    const id = ++checkId.current;
+    const active = () => checkId.current === id;
+    setConnecting(tool.name);
+    setConnectionError("");
+    setNotice("");
+    try {
+      const message = await checkMarketplaceApp(tool, searchConnectorBrokerApps, active,
+        ms => new Promise(resolve => window.setTimeout(resolve, ms)));
+      if (active()) setNotice(message);
+    } catch {
+      if (active()) setConnectionError(`Could not check ${tool.name}. Please retry.`);
+    } finally {
+      setConnecting(null);
+    }
+  };
   const searching = discover && !current;
   const hasExactMatch = filtered.some(tool => tool.name.toLowerCase() === q ||
     tool.provider === q || tool.aliases?.some(alias => alias.toLowerCase() === q));
@@ -223,7 +241,7 @@ export default function ResourceComposer({ open, onClose, onAddTool, onAddAgent,
                       </div>
                       <div className="flex-1 min-w-0">
                         <p className="text-[11px] font-medium truncate">{t.name}</p>
-                        <p className="text-[10px] text-muted-foreground/70 truncate">{isConnected ? "Connected in this workspace" : t.connectable || t.requestable ? t.desc : t.setupHint || "Sign-in is not ready yet"}</p>
+                        <p className="text-[10px] text-muted-foreground/70 truncate">{isConnected ? "Connected in this workspace" : t.desc}</p>
                       </div>
                       <div className={`flex items-center gap-1 shrink-0 ${t.provider === "planswift" ? "w-full flex-wrap pl-9" : ""}`}>
                         {t.provider === "planswift" && <button type="button" onClick={() => connectOne(t, "upload")}
@@ -235,10 +253,7 @@ export default function ResourceComposer({ open, onClose, onAddTool, onAddAgent,
                           ) : (
                             <button type="button" disabled={Boolean(connecting) || searching}
                               className="text-xs text-primary disabled:opacity-50"
-                              onClick={() => {
-                                if (q !== t.name.toLowerCase()) setQuery(t.name);
-                                retry();
-                              }}>Check availability</button>
+                              onClick={() => checkApp(t)}>{isConnecting ? "Checking…" : "Check availability"}</button>
                           )
                         ) : isPinned ? (
                           <>

@@ -81,7 +81,6 @@ export const CATALOG = [...NATIVE_FALLBACK];
 export const MARKETPLACE = [...NATIVE_FALLBACK];
 
 function description(item) {
-  if (!item.connectable && item.certification_status === "setup_required") return item.setup_hint || "Sign-in temporarily unavailable";
   if (item.provider === "microsoft-excel" && item.connectable) return "Sign in with Microsoft in your browser · No installation";
   if (item.provider === "planswift" && item.connectable) return "Connect the installed app or upload an Excel / CSV export";
   if (item.provider === "excel-desktop" && item.connectable) return "Advanced · Local Windows workbooks via AURA Desktop";
@@ -95,7 +94,7 @@ function description(item) {
   }
   if (item.connectable && setupHint) return setupHint;
   if (categories.length) return categories.slice(0, 2).join(" · ");
-  return item.connectable ? "Secure connection available" : "Coming soon";
+  return item.connectable ? "Secure connection available" : "Check connection options";
 }
 
 function normalize(item) {
@@ -329,3 +328,28 @@ export async function ensurePlanConnectionRoute(toolName, provider, discover) {
   return entry;
 }
 
+
+export async function checkMarketplaceApp(tool, discover, active, wait) {
+  // Search triggers certification on the broker. Never start consent from a
+  // timer or grant access based on a similar name in the search results.
+  for (let attempt = 0; attempt <= 10; attempt++) {
+    if (!active()) return;
+    const { apps = [] } = await discover(tool.name, 50);
+    if (!active()) return;
+    mergeMarketplaceApps(apps);
+    const match = apps.find(item => item.provider === tool.provider ||
+      item.routes?.some(route => route.provider === tool.provider));
+    if (catalogEntryFor(tool.name, { allowAliases: false })?.connectable) {
+      return `${tool.name} is ready. Select Connect to continue.`;
+    }
+    if (match?.certification_status === "setup_required" ||
+        (!match && tool.certificationStatus === "setup_required")) {
+      return `AURA needs its administrator to restore the provider connection for ${tool.name}.`;
+    }
+    if (!["queued", "in_progress"].includes(match?.certification_status)) {
+      return `AURA couldn't verify a connection for ${tool.name}. Try again later.`;
+    }
+    if (attempt < 10) await wait(2000);
+  }
+  return `AURA is still checking ${tool.name}. You can retry in a moment.`;
+}
