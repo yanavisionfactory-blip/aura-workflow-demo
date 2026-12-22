@@ -1,6 +1,7 @@
 """A cheap, tool-free probe of the direct planner's real structured contract."""
 import asyncio
 import json
+import logging
 from traceback import extract_tb
 
 from openai import AsyncOpenAI
@@ -68,6 +69,7 @@ async def probe_direct_model() -> dict:
             stage = "selected_app_recovery"
             await probe_selected_app_recovery()
             result["selected_app_recovery"] = True
+            logging.getLogger("uvicorn.error").info("Selected-app recovery canary passed model=%s apps=3", settings.workflow_model)
 
             stage = "controller_routing"
             key = await select_key({
@@ -126,7 +128,11 @@ async def probe_selected_app_recovery() -> None:
     from .native_connectors import native_manifest
     from .plan_preflight import preflight_plan
     from .schemas import PlanStep, WorkflowPlan
-    from .selected_tools import missing_selected_tools, selected_tool_targets, validate_selected_tools
+    from .selected_tools import (
+        missing_selected_tools,
+        selected_tool_targets,
+        validate_selected_tools,
+    )
 
     routes = {
         "google": ("Google Sheets", "sheets.read"),

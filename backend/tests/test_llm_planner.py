@@ -1036,10 +1036,10 @@ def test_selected_repair_limits_routes_and_preserves_step_order():
         {"slug": "tracker", "name": "Custom Tracker", "allowed_operations": ["ticket.list"]},
     ]
     schema = llm_planner._selected_repair_format(inventory, ["Custom Tracker", "Google Sheets", "Sheets"])
-    response = dict(name="Review", interpretation="Compare tickets with rows",
-                    selected_app_1=_read_step("tickets", "tracker", "ticket.list"),
-                    selected_app_2=_read_step("rows", "google", "sheets.read"),
-                    other_steps=[], step_order=["rows", "tickets"])
+    response = {"name": "Review", "interpretation": "Compare tickets with rows",
+                    "selected_app_1": _read_step("tickets", "tracker", "ticket.list"),
+                    "selected_app_2": _read_step("rows", "google", "sheets.read"),
+                    "other_steps": [], "step_order": ["rows", "tickets"]}
     result = schema.model_validate(response).ordered_plan()
     assert [step.key for step in result.steps] == ["rows", "tickets"]
     with pytest.raises(ValueError):
@@ -1060,15 +1060,48 @@ async def test_selected_recovery_canary_with_real_manifests(malformed_plan_clien
         data = json.loads(kwargs["input"])
         assert data["reference_repair"]["missing_selected_apps"] == ["Google Sheets", "Canva"]
         assert kwargs["model"] == "gpt-6-astra"
-        return SimpleNamespace(output_parsed=kwargs["text_format"].model_validate(dict(
-            name="Read inventory", interpretation=data["request"],
-            selected_app_1=_read_step("designs", "canva", "canva.designs.list"),
-            selected_app_2=_read_step("rows", "google", "sheets.read",
+        return SimpleNamespace(output_parsed=kwargs["text_format"].model_validate({
+            "name": "Read inventory", "interpretation": data["request"],
+            "selected_app_1": _read_step("designs", "canva", "canva.designs.list"),
+            "selected_app_2": _read_step("rows", "google", "sheets.read",
                                       {"spreadsheet_id": "synthetic_sheet_123", "range": "A1:B3"}),
-            selected_app_3=_read_step("channels", "slack", "slack.channels.list"),
-            other_steps=[], step_order=["rows", "designs", "channels"],
-        )))
+            "selected_app_3": _read_step("channels", "slack", "slack.channels.list"),
+            "other_steps": [], "step_order": ["rows", "designs", "channels"],
+        }))
 
     parse.side_effect = respond
     await probe_selected_app_recovery()
     assert parse.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_compiler_recovers_selected_reads_through_structured_transport(malformed_plan_client, monkeypatch):
+    _, parse = malformed_plan_client
+    monkeypatch.setattr(get_settings(), "planner_mode", "llm")
+    inventory = [
+        {"slug": "canva", "name": "Canva", "allowed_operations": ["canva.designs.list"]},
+        {"slug": "slack", "name": "Slack", "allowed_operations": ["slack.channels.list"]},
+    ]
+    channels = _read_step("channels", "slack", "slack.channels.list")
+    designs = _read_step("designs", "canva", "canva.designs.list")
+
+    async def respond(**kwargs):
+        data = json.loads(kwargs["input"])
+        answer = {"name": "List resources", "interpretation": data["request"]}
+        if "reference_repair" in data:
+            assert data["reference_repair"]["missing_selected_apps"] == ["Canva"]
+            answer.update(selected_app_1=designs, selected_app_2=channels, other_steps=[],
+                          step_order=["channels", "designs"])
+        else:
+            answer["steps"] = [channels]
+        return SimpleNamespace(output_parsed=kwargs["text_format"].model_validate(answer))
+
+    parse.side_effect = respond
+    result = await orchestrator._create_compiled_plan(
+        "List public Slack channels and Canva designs", inventory, set(),
+        {slug: native_manifest(slug) for slug in ("canva", "slack")},
+        requested_tool_names=["Slack", "Canva"],
+    )
+    assert parse.await_count == 2
+    assert [step.tool_slug for step in result.steps] == ["slack", "canva"]
+    assert result.planning_artifacts["compiled_contracts"]
