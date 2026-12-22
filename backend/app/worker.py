@@ -1,17 +1,3 @@
-# EXPERIMENT BRANCH ONLY. Never run Celery or touch queues from the sandbox.
-if __name__ == "app.worker":
-    import os
-    import time
-    if os.getenv("DATABASE_URL") or os.getenv("REDIS_URL"):
-        raise SystemExit("Lab requires isolated sandbox without database and queues")
-    from .astra_lab import run
-    try:
-        run()
-    except Exception as error:
-        print("LAB ERROR", type(error).__name__, getattr(error, "code", None), flush=True)
-    time.sleep(1200)
-    raise SystemExit(0)
-
 import asyncio
 
 from celery import Celery
