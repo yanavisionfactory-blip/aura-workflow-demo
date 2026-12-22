@@ -128,6 +128,13 @@ class Settings(BaseSettings):
     composio_api_key: SecretStr = SecretStr("")
     composio_google_auth_config: str = ""
     composio_ads_auth_config: str = ""
+    composio_gmail_auth_config: str = ""
+    composio_drive_auth_config: str = ""
+    composio_calendar_auth_config: str = ""
+    composio_docs_auth_config: str = ""
+    composio_sheets_auth_config: str = ""
+    composio_slides_auth_config: str = ""
+    composio_analytics_auth_config: str = ""
     mailchimp_client_id: str = ""
     mailchimp_client_secret: str = ""
     canva_client_id: str = ""
