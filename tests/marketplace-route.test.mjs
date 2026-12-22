@@ -36,3 +36,22 @@ test("a narrow Google app never substitutes a broader Workspace grant", async ()
   assert.equal(marketplaceConnectionRoute("Google Workspace").route.provider, "google-composio");
   assert.equal(marketplaceConnectionRoute("Gmail"), null);
 });
+
+
+test("all dedicated Google routes prefer Composio over same-app fallbacks", () => {
+  for (const [canonical, name] of [
+    ["gmail", "Gmail"], ["google-drive", "Google Drive"],
+    ["google-calendar", "Google Calendar"], ["google-docs", "Google Docs"],
+    ["google-sheets", "Google Sheets"], ["google-slides", "Google Slides"],
+    ["google-analytics", "Google Analytics"], ["google-ads", "Google Ads"],
+  ]) {
+    const direct = { provider: canonical + "-composio", display_name: name,
+      canonical_provider: canonical, connection_backend: "composio", connectable: true };
+    replaceToolCatalog({ marketplace: [broad,
+      { provider: canonical, display_name: name, connection_backend: "pipedream", connectable: true },
+      { provider: canonical, display_name: name, connection_backend: "nango", connectable: true }, direct] });
+    assert.equal(marketplaceConnectionRoute(name).route.provider, direct.provider);
+    assert.equal(marketplaceConnectionRoute(name).entry.canonicalProvider, canonical);
+    assert.equal(marketplaceConnectionRoute(name).route.connectionBackend, "composio");
+  }
+});
