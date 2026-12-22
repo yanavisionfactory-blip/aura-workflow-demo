@@ -54,7 +54,7 @@ async def test_planner():
     print("LAB PLANNER",meta.get("planner_model"),meta.get("planner_recovery_mode"),meta.get("contract_repair_attempts"))
     for step in plan.steps:
         args=step.arguments or {}
-        print("LAB STEP",step.step_key,step.tool_slug,step.operation,sorted(args),
+        print("LAB STEP",step.key,step.tool_slug,step.operation,sorted(args),
               str(args.get("spreadsheet_id") or args.get("spreadsheetId") or "")[:120])
     print("LAB END preflight passed. No dispatch.")
 
