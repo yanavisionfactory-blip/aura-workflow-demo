@@ -88,10 +88,10 @@ def apply_research_brief(plan, brief):
             "content": "Source URL: {{steps." + page_key + ".url}}\n\n{{steps." + page_key + ".text}}"}]
 
 
-def validate_research(plan, explicit, ancestors, request):
+def validate_research(plan, explicit, ancestors, request, *, standalone_canva=False):
     from .presentation_sources import SourcePresentationPlanError
 
-    scope = plan.planning_artifacts.get("presentation_research_scope")
+    scope = "discover" if standalone_canva else plan.planning_artifacts.get("presentation_research_scope")
     if scope == "project_only":
         if any(op in WEB_OPERATIONS | {"browser.page.read"} for s in plan.steps
                for op in (s.operation, s.fallback_operation)):
@@ -147,6 +147,11 @@ def validate_research(plan, explicit, ancestors, request):
         inputs = referenced_step_keys(write.arguments) & ancestors(write)
         composers = [s for s in plan.steps if s.tool_slug == "aura" and s.operation == "report.compose"
                      and s.key in inputs and required(s)]
+        if standalone_canva and write.operation == "canva.presentation.create":
+            paths = referenced_paths(write.arguments.get("phases"))
+            composers = [s for s in composers if s.arguments.get("presentation") is True
+                         and any(f"steps.{s.key}.{prefix}presentation.phases" in paths
+                                 for prefix in ("", "output.", "result.", "provider_result."))]
         if not any(has_page_evidence(composer) for composer in composers):
             raise SourcePresentationPlanError("The requested external research needs actual public page evidence. "
                 "Use web.search for discovery, read a retrieved result URL with web.page.read and bind that page's "

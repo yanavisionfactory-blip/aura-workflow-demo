@@ -2880,12 +2880,13 @@ async def _execute_run(run_id: str, workspace_id: str) -> None:
             await session.commit()
             return
         from .presentation_sources import (
+            standalone_canva_research,
             source_presentation_blocker,
             source_presentation_requested,
             validate_source_presentation_plan,
         )
 
-        if source_presentation_requested(run.prompt):
+        if source_presentation_requested(run.prompt) or standalone_canva_research(run.prompt):
             try:
                 validate_source_presentation_plan(run.prompt, WorkflowPlan.model_validate(run.plan))
             except ValueError as exc:

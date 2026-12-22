@@ -106,15 +106,57 @@ def _external_research_requested(prompt):
     return False
 
 
+class CanvaResearchPlanError(SourcePresentationPlanError):
+    public_message = (
+        "This Canva brief requires web research. AURA needs to search, read a source "
+        "and use it in the slide before creating the design. Check web access or "
+        "revise the brief to allow general guidance."
+    )
+
+
+def standalone_canva_research(prompt: str) -> bool:
+    """Only explicit public research requests extend the standalone slide plan."""
+    from .request_contracts import user_request_text
+
+    request = user_request_text(prompt)
+    if not canva_destination_requested(request) or not re.search(
+        r"\b(?:slides?|decks?|presentations?)\b", request, re.I
+    ):
+        return False
+    if source_presentation_requested(request):
+        return False
+    required = False
+    for clause in re.split(r"[.!?;\n,]|\b(?:but|instead)\b", request.casefold()):
+        if not re.search(
+            r"\b(?:internet|online|web|public)\s+(?:research|search|sources?)\b"
+            r"|\b(?:search|research|check|consult|browse|look up)\s+"
+            r"(?:(?:on|using)\s+)?(?:the\s+)?(?:internet|web|online)\b"
+            r"|\buse (?:the )?(?:internet|web)\b(?!\s+(?:app|version|editor|interface|browser)\b)"
+            r"|\b(?:search|research|look up)\b.{1,80}\b(?:online|on the (?:web|internet))\b",
+            clause,
+        ):
+            continue
+        if re.search(r"\b(?:about|on|explaining)\s+(?:how to (?:do|conduct) )?"
+                     r"(?:web|online|internet) (?:research|search)\b", clause):
+            continue
+        required = not re.search(r"\b(?:no|never|without|don['’]t|do not|skip|avoid|optional)\b"
+                                 r"|\bnot (?:needed|required)\b", clause)
+    return required
+
+
 def source_presentation_operation_pairs(prompt: str, inventory: list[dict]) -> set[tuple[str, str]]:
     """Keep supporting contracts already allowed by the route/omission catalog.
 
     Naming Drive or selecting Canva must not remove the document readers the
     independent source validator requires. This does not create account grants.
     """
+    from .presentation_research import WEB_OPERATIONS
+
+    if standalone_canva_research(prompt):
+        return {("aura", op) for item in inventory if item["slug"] == "aura"
+                for op in item.get("allowed_operations", []) if op in WEB_OPERATIONS | {"report.compose"}}
     if not source_presentation_requested(prompt):
         return set()
-    from .presentation_research import WEB_OPERATIONS
 
     canva_requested = canva_destination_requested(prompt)
     return {
@@ -131,6 +173,13 @@ def source_presentation_operation_pairs(prompt: str, inventory: list[dict]) -> s
 
 
 def source_presentation_requirements(prompt: str) -> list[str]:
+    if standalone_canva_research(prompt):
+        return [
+            "Before Canva creation, use web.search with public topic terms only, then web.page.read "
+            "on a returned URL. Bind both page text and URL in report.compose sources with "
+            "presentation=true. Bind Canva phases to {{steps.compose.presentation.phases}}. "
+            "Require each dependency. Never substitute an unresearched slide for requested research."
+        ]
     if not source_presentation_requested(prompt):
         return []
     return [
@@ -580,6 +629,18 @@ def bind_document_report_text(plan) -> None:
 
 
 def validate_source_presentation_plan(prompt: str, plan) -> None:
+    if standalone_canva_research(prompt):
+        from .presentation_research import validate_research
+
+        by_key = {step.key: step for step in plan.steps}
+        if not any(step.operation == "canva.presentation.create" for step in plan.steps):
+            raise CanvaResearchPlanError(CanvaResearchPlanError.public_message)
+        try:
+            validate_research(plan, True, lambda step: _ancestors(step, by_key), prompt,
+                              standalone_canva=True)
+        except SourcePresentationPlanError as exc:
+            raise CanvaResearchPlanError(CanvaResearchPlanError.public_message) from exc
+        return
     if not source_presentation_requested(prompt):
         return
     steps = plan.steps
