@@ -55,3 +55,21 @@ test("all dedicated Google routes prefer Composio over same-app fallbacks", () =
     assert.equal(marketplaceConnectionRoute(name).route.connectionBackend, "composio");
   }
 });
+
+
+test("a saved fallback Gmail account does not hide the new Composio Connect action", async () => {
+  const { metaConnectionRows } = await import("../src/lib/metaConnectionRoutes.mjs");
+  const direct = { provider: "gmail-composio", canonical_provider: "gmail", display_name: "Gmail",
+    connection_backend: "composio", connectable: true };
+  replaceToolCatalog({ marketplace: [gmail, direct] });
+  const rows = metaConnectionRows([catalogEntryFor("Gmail")], [
+    { id: "old", slug: "gmail", enabled: true, status: "verified", verification: {ok: true},
+      connection_backend: "pipedream" },
+  ]);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].provider, "gmail-composio");
+  assert.equal(rows[0].isConnected, false);
+  assert.equal(rows[1].connectionId, "old");
+  assert.equal(rows[1].provider, "gmail");
+  assert.equal(rows[1].isConnected, true);
+});
