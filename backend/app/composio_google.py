@@ -31,6 +31,22 @@ PROVIDERS = {
     ADS: ("googleads", "Google Ads (Composio)", "composio_ads_auth_config",
           "List accessible accounts and read campaign performance"),
 }
+INDIVIDUAL = {
+    "gmail-composio": ("gmail", "Gmail", "composio_gmail_auth_config", "Read and send approved Gmail messages"),
+    "google-drive-composio": ("googledrive", "Google Drive", "composio_drive_auth_config", "Search Google Drive files"),
+    "google-calendar-composio": ("googlecalendar", "Google Calendar", "composio_calendar_auth_config", "Read and create approved calendar events"),
+    "google-docs-composio": ("googledocs", "Google Docs", "composio_docs_auth_config", "Read and create approved documents"),
+    "google-sheets-composio": ("googlesheets", "Google Sheets", "composio_sheets_auth_config", "Read and update approved spreadsheets"),
+    "google-slides-composio": ("googleslides", "Google Slides", "composio_slides_auth_config", "Read presentations"),
+    "google-analytics-composio": ("google_analytics", "Google Analytics", "composio_analytics_auth_config", "Read GA4 properties and traffic reports"),
+}
+PROVIDERS.update(INDIVIDUAL)
+
+
+def canonical_provider(provider):
+    return "google" if provider == WORKSPACE else provider.removesuffix("-composio")
+
+
 HOSTS = {
     "www.googleapis.com", "gmail.googleapis.com", "openidconnect.googleapis.com",
     "docs.googleapis.com", "sheets.googleapis.com", "slides.googleapis.com",
@@ -44,7 +60,7 @@ class GoogleConnectionError(ValueError):
 
 def configured(settings, provider):
     return bool(getattr(settings, "composio_api_key", None) and settings.composio_api_key.get_secret_value().strip()
-                and getattr(settings, PROVIDERS[provider][2]).strip())
+                and getattr(settings, PROVIDERS[provider][2], "").strip())
 
 
 async def auth_config_ready(settings, provider):
@@ -72,11 +88,12 @@ async def catalog(settings):
         return []
     from .native_connectors import native_operations
     entries = []
-    for slug, (_, _, _, hint) in PROVIDERS.items():
-        if not await auth_config_ready(settings, slug):
+    ready = await asyncio.gather(*(auth_config_ready(settings, slug) for slug in PROVIDERS))
+    for (slug, (_, display, _, hint)), available in zip(PROVIDERS.items(), ready):
+        if not available:
             continue
-        canonical = "google" if slug == WORKSPACE else "google-ads"
-        label = "Google Workspace" if slug == WORKSPACE else "Google Ads"
+        canonical = canonical_provider(slug)
+        label = "Google Workspace" if slug == WORKSPACE else "Google Ads" if slug == ADS else display
         entries.append({
             "provider": slug, "canonical_provider": canonical, "display_name": label,
             "connection_backend": "composio", "source": "composio",
@@ -174,16 +191,46 @@ def validate_account(settings, ref, data):
     toolkit, _, attr, _ = PROVIDERS[slug]
     config = data.get("auth_config") or {}
     if (data.get("id") != account_id(ref["account"]) or not ref.get("user")
-            or data.get("user_id") != ref["user"] or config.get("id") != getattr(settings, attr)
+            or data.get("user_id") != ref["user"] or config.get("id") != getattr(settings, attr, "")
             or config.get("is_disabled") or data.get("is_disabled")
             or (data.get("toolkit") or {}).get("slug") != toolkit or data.get("status") != "ACTIVE"):
         raise GoogleConnectionError("The Google account did not match this authorization.")
 
 
+def individual_endpoint_allowed(provider, method, host, path):
+    # Keep each signed grant restricted to its own supported Google API.
+    def under(root):
+        return path == root or path.startswith(root + "/")
+    if method == "GET" and host == "openidconnect.googleapis.com" and path == "/v1/userinfo":
+        return True
+    drive_read = method == "GET" and host == "www.googleapis.com" and under("/drive/v3/files")
+    if provider == "gmail-composio":
+        return host == "gmail.googleapis.com" and under("/gmail/v1/users/me") and (
+            method == "GET" or (method == "POST" and path == "/gmail/v1/users/me/messages/send"))
+    if provider == "google-drive-composio":
+        return drive_read
+    if provider == "google-calendar-composio":
+        return host == "www.googleapis.com" and under("/calendar/v3/calendars/primary/events")
+    if provider == "google-docs-composio":
+        return (drive_read or (method == "GET" and host == "docs.googleapis.com" and under("/v1/documents"))
+                or (method == "POST" and host == "www.googleapis.com" and path == "/upload/drive/v3/files"))
+    if provider == "google-sheets-composio":
+        return drive_read or (host == "sheets.googleapis.com" and under("/v4/spreadsheets"))
+    if provider == "google-slides-composio":
+        return drive_read or (method == "GET" and host == "slides.googleapis.com" and under("/v1/presentations"))
+    if provider == "google-analytics-composio":
+        return ((method == "GET" and host == "analyticsadmin.googleapis.com" and path == "/v1beta/accountSummaries")
+                or (method == "POST" and host == "analyticsdata.googleapis.com"
+                    and re.fullmatch(r"/v1beta/properties/[0-9]+:runReport", path)))
+    return False
+
+
 async def proxy(ref, method, url, *, timeout=35, text=False, **kwargs):
     parsed = urlsplit(url)
-    if (ref.get("provider") != WORKSPACE or parsed.scheme != "https" or parsed.netloc not in HOSTS
-            or method not in {"GET", "POST"} or parsed.fragment):
+    provider = ref.get("provider")
+    if (parsed.scheme != "https" or parsed.netloc not in HOSTS
+            or method not in {"GET", "POST"} or parsed.fragment
+            or (provider != WORKSPACE and not individual_endpoint_allowed(provider, method, parsed.netloc, parsed.path))):
         raise GoogleConnectionError("Unsupported Google operation.")
     params = kwargs.get("params")
     if params:
@@ -293,19 +340,22 @@ async def service_checks(ref):
             return label, "unverified"
 
     drive = "https://www.googleapis.com/drive/v3/files"
-    jobs = [
-        probe("gmail", "https://gmail.googleapis.com/gmail/v1/users/me/profile", {"fields": "messagesTotal"}),
-        probe("calendar", "https://www.googleapis.com/calendar/v3/calendars/primary", {"fields": "id"}),
-        probe("drive", drive, {"pageSize": 1, "fields": "files(id)"}),
-        probe("analytics", "https://analyticsadmin.googleapis.com/v1beta/accountSummaries", {"pageSize": 1}),
-    ]
+    wanted = None if ref["provider"] == WORKSPACE else PROVIDERS[ref["provider"]][2].removeprefix("composio_").removesuffix("_auth_config")
+    jobs = []
+    def add(label, url, params, mime=None):
+        if wanted is None or wanted == label:
+            jobs.append(probe(label, url, params, mime))
+    add("gmail", "https://gmail.googleapis.com/gmail/v1/users/me/profile", {"fields": "messagesTotal"})
+    add("calendar", "https://www.googleapis.com/calendar/v3/calendars/primary/events", {"maxResults": 1, "fields": "items(id)"})
+    add("drive", drive, {"pageSize": 1, "fields": "files(id)"})
+    add("analytics", "https://analyticsadmin.googleapis.com/v1beta/accountSummaries", {"pageSize": 1})
     for label, kind, base, field in [
         ("docs", "document", "https://docs.googleapis.com/v1/documents/", "documentId"),
         ("sheets", "spreadsheet", "https://sheets.googleapis.com/v4/spreadsheets/", "spreadsheetId"),
         ("slides", "presentation", "https://slides.googleapis.com/v1/presentations/", "presentationId"),
     ]:
-        jobs.append(probe(label, drive, {"q": f"trashed=false and mimeType='application/vnd.google-apps.{kind}'",
-                                         "fields": "files(id)", "pageSize": 1}, (base, field)))
+        add(label, drive, {"q": f"trashed=false and mimeType='application/vnd.google-apps.{kind}'",
+                                         "fields": "files(id)", "pageSize": 1}, (base, field))
     return dict(await asyncio.gather(*jobs))
 
 
@@ -319,7 +369,12 @@ async def verify(settings, ref):
     identity = await proxy(ref, "GET", "https://openidconnect.googleapis.com/v1/userinfo")
     if not identity.get("sub") or not identity.get("email") or identity.get("email_verified") is not True:
         raise GoogleConnectionError("Google did not verify the account identity.")
-    return {"ok": True, "source": "composio", "identity": {"email": identity["email"], "sub": identity["sub"]}}
+    result = {"ok": True, "source": "composio", "identity": {"email": identity["email"], "sub": identity["sub"]}}
+    if ref["provider"] in INDIVIDUAL:
+        result["services"] = await service_checks(ref)
+        if not result["services"] or "unverified" in result["services"].values():
+            raise GoogleConnectionError("Google did not authorize the requested app.")
+    return result
 
 
 async def finish(session, settings, state, account):
@@ -391,7 +446,7 @@ async def persist_verified_connection(session, settings, grant, wid, subject, pr
     if tool and ((tool.config or {}).get("managed_by") != "composio"
                  or (tool.enabled and (tool.config or {}).get("user") != ref["user"])):
         raise GoogleConnectionError("The existing connection belongs to another account.")
-    if tool and tool.enabled and provider == WORKSPACE and tool.external_account_id != verification["identity"]["sub"]:
+    if tool and tool.enabled and provider != ADS and tool.external_account_id != verification["identity"]["sub"]:
         raise GoogleConnectionError("Select the original account to reconnect.")
     if not tool:
         if not (getattr(settings, "composio_new_connections_enabled", False)
@@ -402,7 +457,7 @@ async def persist_verified_connection(session, settings, grant, wid, subject, pr
         session.add(tool)
     from .native_connectors import native_manifest, native_operations
     grant.consumed = True
-    tool.config = {"managed_by": "composio", "user": ref["user"]}
+    tool.config = {"managed_by": "composio", "user": ref["user"], "canonical_provider": canonical_provider(provider)}
     tool.external_connection_id = "composio:" + account
     tool.external_account_id = verification.get("identity", {}).get("sub") or account
     tool.encrypted_credentials = CredentialVault().encrypt({"composio_google": ref})
