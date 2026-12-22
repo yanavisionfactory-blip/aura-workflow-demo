@@ -295,6 +295,10 @@ async def startup() -> None:
         # A release canary must never migrate or dispatch customer work.
         return
     await migrate_database()
+    if settings.composio_api_key.get_secret_value().strip():
+        from .composio_connect import monitor_project
+        app.state.composio = {"status": "checking"}
+        app.state.composio_task = asyncio.create_task(monitor_project(app.state, settings))
     if settings.salesforce_workspace_domains:
         app.state.salesforce_preset_task = asyncio.create_task(_prepare_salesforce_presets())
     from .internal_diagnostics import log_recent_managed_failures_safely, log_recent_stops_safely
@@ -352,6 +356,7 @@ async def shutdown_recovery() -> None:
         getattr(app.state, "recovery_task", None),
         getattr(app.state, "connector_engineer_task", None),
         getattr(app.state, "salesforce_preset_task", None),
+        getattr(app.state, "composio_task", None),
     ]
     for task in (item for item in tasks if item):
         task.cancel()
@@ -532,6 +537,7 @@ async def readiness() -> dict:
         "status": "ready",
         "release_sha": release_sha(),
         "canary": settings.canary_mode,
+        "composio": getattr(app.state, "composio", {"status": "disabled"}),
         "checks": checks,
         "recovery_scheduler": scheduler_details,
         "connector_engineer": connector_engineer_details,
