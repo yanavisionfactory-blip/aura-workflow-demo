@@ -74,3 +74,13 @@ test("a saved fallback Gmail account does not hide the new Composio Connect acti
   assert.equal(rows[1].provider, "gmail");
   assert.equal(rows[1].isConnected, true);
 });
+
+
+test("YouTube Data alias resolves to Composio, not the old Pipedream card", () => {
+  const legacy = {provider: "youtube_data", display_name: "YouTube Data", connection_backend: "pipedream", connectable: true};
+  const direct = {provider: "youtube-composio", display_name: "YouTube", canonical_provider: "youtube", connection_backend: "composio", connectable: true};
+  replaceToolCatalog({marketplace: [legacy, direct]});
+  assert.equal(marketplaceConnectionRoute("YouTube Data").route.provider, "youtube-composio");
+  assert.equal(marketplaceConnectionRoute("YouTube").route.provider, "youtube-composio");
+  assert.equal(marketplaceConnectionRoute("YouTube").entry.routes.some(r => r.provider === "youtube_data"), true);
+});
