@@ -135,6 +135,60 @@ def _catalog_plan_format(inventory: list[dict]) -> type[CompactWorkflowPlan]:
     )
 
 
+class SelectedAppRepair(BaseModel):
+    """One mandatory primary action per distinct selection, plus supporting calls."""
+
+    model_config = ConfigDict(extra="forbid")
+    name: str
+    interpretation: str
+
+    def ordered_plan(self) -> CompactWorkflowPlan:
+        steps = [getattr(self, field) for field in type(self).model_fields
+                 if field.startswith("selected_app_")] + self.other_steps
+        by_key = {step.key: step for step in steps}
+        if (len(by_key) != len(steps) or len(self.step_order) != len(steps)
+                or set(self.step_order) != set(by_key)):
+            raise ValueError("Repair must order every unique step key exactly once")
+        return CompactWorkflowPlan(name=self.name, interpretation=self.interpretation,
+                                   steps=[by_key[key] for key in self.step_order])
+
+
+def _selected_repair_format(inventory: list[dict], names):
+    """Constrain generation to exact pairs from the final budgeted catalog."""
+    from .selected_tools import selected_tool_targets
+
+    targets = selected_tool_targets(names, inventory)
+    fields = {}
+    covered = set()
+    # Prefer the narrower route. Overlapping aliases must never force duplicate
+    # calls. The compiler still verifies every original selection independently.
+    for name, pairs in sorted(targets.items(), key=lambda item: (len(item[1]), item[0])):
+        if pairs & covered:
+            continue
+        covered.update(pairs)
+        choices = {}
+        for slug, operation in sorted(pairs):
+            choices.setdefault(slug, []).append(operation)
+        field = f"selected_app_{len(fields) + 1}"
+        alternatives = [
+            create_model(
+                f"RequiredStep{len(fields)}Route{index}", __base__=CompactPlanStep,
+                tool_slug=(Literal[slug], ...), operation=(Literal[tuple(operations)], ...),
+            )
+            for index, (slug, operations) in enumerate(choices.items())
+        ]
+        fields[field] = (reduce(or_, alternatives), Field(description=f"Required action for {name}"))
+    if len(fields) > MAX_WORKFLOW_STEPS:
+        raise ValueError("Selected apps exceed the workflow step limit")
+    catalog = _catalog_plan_format(inventory)
+    return create_model(
+        "SelectedAppWorkflow", __base__=SelectedAppRepair, **fields,
+        other_steps=(catalog.model_fields["steps"].annotation,
+                     Field(max_length=MAX_WORKFLOW_STEPS - len(fields))),
+        step_order=(list[str], Field(min_length=len(fields), max_length=MAX_WORKFLOW_STEPS)),
+    )
+
+
 class JSONValue(BaseModel):
     """Closed recursive JSON data; the model never serializes a second JSON layer."""
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
@@ -676,13 +730,25 @@ async def create_llm_plan(
         "before exporting its real design id; canva.design.create creates a blank shell. "
         "For revisions, honor the latest change and remove replaced providers."
     )
+    # Keep both model transports on the exact same visible catalog and schema.
+    if reference_repair and reference_repair.get("missing_selected_apps"):
+        output_format = _selected_repair_format(planning_data["operations"], sorted(requested_tool_names))
+        instructions += (
+            " Rebuild the rejected workflow around the original objective. Each selected_app_N "
+            "field is one required, relevant provider call for the app named in its description. "
+            "Keep useful valid steps. Put all remaining calls, including any additional actions "
+            "for those apps, in other_steps. Never duplicate a call or invent a write for coverage. "
+            "List all step keys exactly once in step_order, dependencies first. Return a proposal only."
+        )
+    else:
+        output_format = _catalog_plan_format(planning_data["operations"])
     async with AsyncOpenAI(api_key=settings.openai_api_key, max_retries=0) as client:
         from .managed_agents import active as managed_agents_active
         from .managed_agents import run_structured
         managed = managed_agents_active()
         if managed:
             response = await run_structured("AURA Workflow Planner", instructions, payload,
-                                            _catalog_plan_format(planning_data['operations']))
+                                            output_format)
             parsed = response.final_output
         else:
             response = await bounded_model_call(
@@ -694,7 +760,7 @@ async def create_llm_plan(
                     input=payload,
                     # Constrain to the packed catalog actually visible in input,
                     # not every action from all selected connected resources.
-                    text_format=_catalog_plan_format(planning_data['operations']),
+                    text_format=output_format,
                     store=False,
                 ),
                 settings.model_call_timeout_seconds,
@@ -703,6 +769,8 @@ async def create_llm_plan(
         model_ms = round((perf_counter() - started) * 1000)
         if parsed is None:
             raise ValueError("The model did not return a usable workflow plan")
+        if isinstance(parsed, SelectedAppRepair):
+            parsed = parsed.ordered_plan()
         compact, repaired_keys, repair_ms = await _repair_argument_json(
             client, parsed, relevant, settings,
         )

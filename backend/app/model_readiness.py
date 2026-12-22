@@ -65,6 +65,10 @@ async def probe_direct_model() -> dict:
             from .reports import ReportRequest
             from .workflow_controller import select_key
 
+            stage = "selected_app_recovery"
+            await probe_selected_app_recovery()
+            result["selected_app_recovery"] = True
+
             stage = "controller_routing"
             key = await select_key({
                 "phase": "next_read", "objective": "Find the missing competitor pricing.",
@@ -114,3 +118,40 @@ async def probe_direct_model() -> dict:
         return {"ready": False, "model": settings.workflow_model, "probe_stage": stage, "trace": trace[-5:], **fixture_feedback,
                 "error_type": type(exc).__name__, "status_code": getattr(exc, "status_code", None),
                 "quota_exhausted": is_model_quota_error(exc)}
+
+
+async def probe_selected_app_recovery() -> None:
+    """Exercise a rejected proposal through real model repair and preflight, without dispatch."""
+    from .llm_planner import create_llm_plan, reference_repair_context
+    from .native_connectors import native_manifest
+    from .plan_preflight import preflight_plan
+    from .schemas import PlanStep, WorkflowPlan
+    from .selected_tools import missing_selected_tools, selected_tool_targets, validate_selected_tools
+
+    routes = {
+        "google": ("Google Sheets", "sheets.read"),
+        "canva": ("Canva", "canva.designs.list"),
+        "slack": ("Slack", "slack.channels.list"),
+    }
+    manifests = {slug: native_manifest(slug) for slug in routes}
+    inventory = [
+        {"slug": slug, "name": name, "connected": False, "allowed_operations": [operation],
+         "operation_contracts": [module for module in manifests[slug]["capabilities"]
+                                 if module["name"] == operation]}
+        for slug, (name, operation) in routes.items()
+    ]
+    names = [name for name, _ in routes.values()]
+    targets = selected_tool_targets(names, inventory)
+    prompt = ("Read Google Sheets spreadsheet ID synthetic_sheet_123 range A1:B3, "
+              "list Canva designs and list public Slack channels. One read per app, no writes.")
+    rejected = WorkflowPlan(name="Inventory", interpretation=prompt, steps=[PlanStep(
+        key="channels", agent="Slack", tool_slug="slack", operation="slack.channels.list",
+        arguments={}, reason="List public Slack channels", expected_output="Channel list",
+    )])
+    repair = reference_repair_context(rejected, set(), validation_error="Missing required app actions")
+    repair["missing_selected_apps"] = missing_selected_tools(rejected, targets)
+    plan = await create_llm_plan(prompt, inventory, set(), names, reference_repair=repair)
+    validate_selected_tools(plan, targets)
+    checked = preflight_plan(plan, inventory, manifests, set())
+    if checked.fixes or len(plan.steps) != 3 or not checked.contracts:
+        raise ValueError("Selected app recovery failed synthetic preflight")

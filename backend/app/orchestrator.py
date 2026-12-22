@@ -1237,11 +1237,12 @@ async def _create_compiled_plan(
             "Do not add gmail.send or any provider write to transmit an email."
         )
     # A candidate is never executable until the full deterministic preflight
-    # passes. Give malformed candidates one bounded correction before review;
-    # this does not execute tools, change grants or bypass approval.
+    # passes. Reserve one extra correction for selected-app recovery.
+    # This does not execute tools, change grants or bypass approval.
     direct_planning = get_settings().planner_mode == "llm"
     reference_repair = None
-    for attempt in range(2):
+    missing_apps = []
+    for attempt in range(3):
         plan = None
         try:
             if direct_planning:
@@ -1330,7 +1331,9 @@ async def _create_compiled_plan(
 
             if plan is None and not (direct_planning and isinstance(exc, PlanGraphValidationError)):
                 raise
-            if attempt == 1:
+            if direct_planning and plan is not None and selected_targets:
+                missing_apps = missing_selected_tools(plan, selected_targets) or missing_apps
+            if attempt >= (2 if missing_apps else 1):
                 raise
             if direct_planning:
                 from .llm_planner import reference_repair_context
@@ -1339,6 +1342,8 @@ async def _create_compiled_plan(
                     exc.candidate if isinstance(exc, PlanGraphValidationError) else plan,
                     available_input_names, validation_error=str(exc),
                 )
+                if missing_apps:
+                    reference_repair["missing_selected_apps"] = missing_apps
             repair_requirements.append(str(exc))
             reason = str(exc)
             failure_category = (
