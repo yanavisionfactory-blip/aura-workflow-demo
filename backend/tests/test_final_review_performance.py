@@ -28,10 +28,15 @@ async def test_large_final_review_reads_once_and_reuses_only_unchanged_evidence(
     assert readers > 1 and not hit
     synthesis = await agent_runtime.synthesize_result("Summarize all milestones", artifacts, evidence)
     verdict = await agent_runtime.verify_outcome("Summarize all milestones", {}, artifacts, synthesis.model_dump(), evidence)
-    assert len(calls) == readers + 2
+    # An inconclusive verdict gets one more review, without another source read or synthesis.
+    assert calls[readers:] == [
+        "Unified Response Synthesizer Agent", "Workflow Outcome Verifier", "Workflow Outcome Verifier",
+    ]
+    assert calls.count("Evidence Reader") == readers
+    calls_before_cache_hit = calls.copy()
     assert verdict.status == "unverified"  # Reuse never turns evidence into a cached approval.
     _, _, hit = await agent_runtime.prepare_final_review("Summarize all milestones", {}, artifacts, cache)
-    assert hit and len(calls) == readers + 2
+    assert hit and calls == calls_before_cache_hit
     artifacts[0]["provider_result"]["last_fact"] = "Changed milestone"
     _, _, hit = await agent_runtime.prepare_final_review("Summarize all milestones", {}, artifacts, cache)
     assert not hit and calls.count("Evidence Reader") > readers
