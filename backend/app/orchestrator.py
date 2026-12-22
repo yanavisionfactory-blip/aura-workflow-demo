@@ -2880,9 +2880,9 @@ async def _execute_run(run_id: str, workspace_id: str) -> None:
             await session.commit()
             return
         from .presentation_sources import (
-            standalone_canva_research,
             source_presentation_blocker,
             source_presentation_requested,
+            standalone_canva_research,
             validate_source_presentation_plan,
         )
 

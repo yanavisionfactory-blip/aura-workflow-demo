@@ -10,7 +10,6 @@ from app.presentation_sources import (
 )
 from app.schemas import PlanStep, WorkflowPlan
 
-
 BRIEF = "Create one Canva slide about how to build a design collection."
 RESEARCH = BRIEF + " Search the internet for guidance."
 

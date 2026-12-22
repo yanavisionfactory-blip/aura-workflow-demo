@@ -120,7 +120,7 @@ def standalone_canva_research(prompt: str) -> bool:
 
     request = user_request_text(prompt)
     if not canva_destination_requested(request) or not re.search(
-        r"\b(?:slides?|decks?|presentations?)\b", request, re.I
+        r"\b(?:slides?|decks?|presentations?)\b", request, re.IGNORECASE
     ):
         return False
     if source_presentation_requested(request):
@@ -175,10 +175,10 @@ def source_presentation_operation_pairs(prompt: str, inventory: list[dict]) -> s
 def source_presentation_requirements(prompt: str) -> list[str]:
     if standalone_canva_research(prompt):
         return [
-            "Before Canva creation, use web.search with public topic terms only, then web.page.read "
+            ("Before Canva creation, use web.search with public topic terms only, then web.page.read "
             "on a returned URL. Bind both page text and URL in report.compose sources with "
             "presentation=true. Bind Canva phases to {{steps.compose.presentation.phases}}. "
-            "Require each dependency. Never substitute an unresearched slide for requested research."
+            "Require each dependency. Never substitute an unresearched slide for requested research.")
         ]
     if not source_presentation_requested(prompt):
         return []
