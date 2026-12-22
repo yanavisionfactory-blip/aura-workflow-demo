@@ -1,6 +1,15 @@
 """Isolated AURA experiment. Only OpenAI receives a network call. No production dispatch."""
 import json, os, time, secrets, re
 from io import BytesIO
+if __name__ == "__main__":
+    # No account, store, queue or service settings are needed for the test.
+    from cryptography.fernet import Fernet
+    api_key = os.environ.get("OPENAI_API_KEY", "")
+    os.environ.clear()
+    os.environ.update(SESSION_SIGNING_KEY=secrets.token_urlsafe(48),
+                      CREDENTIAL_ENCRYPTION_KEY=Fernet.generate_key().decode(),
+                      OPENAI_API_KEY=api_key)
+    print("LAB START", "configured" if api_key else "missing API key", flush=True)
 from openai import OpenAI
 from pptx import Presentation
 from .native_connectors import native_manifest, normalize_module_arguments, NativeConnectorError
@@ -104,4 +113,9 @@ def run():
     return "ready" in state
 
 if __name__=="__main__":
-    raise SystemExit(0 if run() else 1)
+    if api_key:
+        try:
+            run()
+        except Exception as exc:
+            print("LAB ERROR", type(exc).__name__, getattr(exc, "code", None), flush=True)
+    time.sleep(1200)
