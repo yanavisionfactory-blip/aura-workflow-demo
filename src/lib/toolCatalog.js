@@ -101,7 +101,7 @@ function normalize(item) {
   const provider = String(item.provider || "").trim().toLowerCase();
   if (!provider) return null;
   // Only canonical, server-verified Composio routes are accepted, not stale standalone cards.
-  if (["google-composio", "google-ads-composio", "gmail-composio", "google-drive-composio", "google-calendar-composio", "google-docs-composio", "google-sheets-composio", "google-slides-composio", "google-analytics-composio"].includes(provider)
+  if (provider.endsWith("-composio")
       && (item.connection_backend !== "composio" || !item.connectable
         || item.canonical_provider !== (provider === "google-composio" ? "google" : provider.replace(/-composio$/, "")))) return null;
   const canonical = canonicalProvider(item.canonical_provider || item.canonicalProvider || provider);
@@ -333,7 +333,8 @@ export function providerForTool(toolName) {
 export function marketplaceConnectionRoute(toolName) {
   const entry = catalogEntryFor(toolName, { allowAliases: false });
   if (!entry?.connectable || entry.name.toLowerCase() !== String(toolName || "").trim().toLowerCase()) return null;
-  const narrowGoogle = ["gmail", "google-drive", "google-docs", "google-sheets", "google-calendar", "google-analytics", "google-slides"].includes(canonicalProvider(toolName));
+  const canonical = canonicalProvider(toolName);
+  const narrowGoogle = canonical === "gmail" || canonical === "youtube" || canonical.startsWith("google-") && canonical !== "google-workspace";
   const routes = (entry.routes || []).filter(route => route.connectable &&
     !(narrowGoogle && ["google", "google-composio"].includes(route.provider)));
   const route = routes.find(candidate => candidate.provider === entry.provider)
