@@ -82,9 +82,9 @@ async def request(settings, method, path, body=None, timeout=25):
                 return {}
             result = response.json()
             if not isinstance(result, dict):
-                raise ValueError
+                raise TypeError
             return result
-    except (httpx.HTTPError, ValueError):
+    except (httpx.HTTPError, ValueError, TypeError):
         raise GoogleConnectionError("Composio could not complete the Google request.") from None
 
 
