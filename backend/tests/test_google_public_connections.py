@@ -54,6 +54,8 @@ def google_runtime(request, monkeypatch):
 
 async def test_new_google_customers_get_isolated_production_sessions(database, google_runtime):
     provider, definition, config, client, managed = google_runtime
+    # Pipedream remains the exact-app fallback when no certified Nango route exists.
+    main.released_connector.return_value = None
     results = []
     async with database() as session:
         session.add_all([Workspace(id="first", name="First"), Workspace(id="second", name="Second")])
@@ -81,6 +83,23 @@ async def test_new_google_customers_get_isolated_production_sessions(database, g
     managed.assert_not_awaited()
 
 
+async def test_new_google_customers_prefer_certified_nango_over_pipedream(database, google_runtime):
+    provider, definition, config, client, managed = google_runtime
+    async with database() as session:
+        session.add_all([Workspace(id="first", name="First"), Workspace(id="second", name="Second")])
+        await certify_app(session, client, definition, config)
+        await session.commit()
+        for workspace in ("first", "second"):
+            context = main.TenantContext(workspace, f"customer-{workspace}", "owner")
+            result = await main.create_connector_broker_session(provider, context=context, session=session)
+            assert result["backend"] == "nango"
+            assert result["provider"] == provider
+            assert managed.await_args.kwargs["context"] == context
+            assert managed.await_args.kwargs["connection_id"] is None
+    assert managed.await_count == 2
+    client.create_connect_token.assert_not_awaited()
+
+
 async def test_google_catalog_and_search_prefer_only_signed_managed_routes(monkeypatch, database, google_runtime):
     provider, definition, config, client, _ = google_runtime
     legacy = SimpleNamespace(provider_slug=provider)
@@ -97,8 +116,9 @@ async def test_google_catalog_and_search_prefer_only_signed_managed_routes(monke
                                                        context=context, session=session)
         for catalog in (status["marketplace"], search["apps"]):
             entry = next(item for item in catalog if item["provider"] == provider)
-            assert entry["connection_backend"] == "pipedream"
-            assert entry["preferred_connection"] is True
+            assert entry["connection_backend"] == "nango"
+            assert entry["connectable"] is True
+            assert any(route["connection_backend"] == "nango" for route in entry["routes"])
             assert entry["connectable"] is True
         pack.signature = "tampered"
         await session.commit()
