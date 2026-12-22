@@ -36,9 +36,18 @@ def test_project_isolation(settings):
     assert cg.binding("first", "ca_test") != cg.binding("first", "ca_other")
     with pytest.raises(cg.GoogleConnectionError):
         cg.trusted_ref({"composio_google": {**ref, "account": "ca_other"}})
-    assert len(cg.catalog(settings)) == 2
+    assert all(cg.configured(settings, slug) for slug in cg.PROVIDERS)
     settings.composio_api_key = SecretStr("")
-    assert cg.catalog(settings) == []
+    assert not any(cg.configured(settings, slug) for slug in cg.PROVIDERS)
+
+
+@pytest.mark.parametrize("slug", [cg.WORKSPACE, cg.ADS])
+async def test_no_standalone_composio_sign_in(settings, monkeypatch, slug):
+    send = AsyncMock()
+    monkeypatch.setattr(cg, "request", send)
+    with pytest.raises(cg.GoogleConnectionError, match="Only existing"):
+        await cg.start(None, None, slug, settings)
+    send.assert_not_awaited()
 
 
 async def test_fixed_transport_and_native_contract(settings, monkeypatch):

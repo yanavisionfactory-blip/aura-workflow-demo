@@ -47,17 +47,6 @@ def configured(settings, provider):
                 and getattr(settings, PROVIDERS[provider][2]).strip())
 
 
-def catalog(settings):
-    return [
-        {"provider": slug, "display_name": label, "connection_backend": "composio",
-         "source": "composio", "connection_strategy": "oauth", "connectable": True,
-         "availability": "available", "auth_mode": "OAUTH2", "setup_hint": hint,
-         "aliases": [s.strip() for s in hint.split(",")] + (["Google Slides", "Google Analytics",
-                     "Google Sheets", "Google Docs", "Google Drive", "Google Calendar"] if slug == WORKSPACE else [])}
-        for slug, (_, label, _, hint) in PROVIDERS.items() if configured(settings, slug)
-    ]
-
-
 def user_id(settings, workspace_id, subject):
     return "aura_" + hmac.new(settings.session_signing_key.encode(),
         f"composio:{workspace_id}:{subject}".encode(), hashlib.sha256).hexdigest()
@@ -95,8 +84,8 @@ def binding(state, account):
 async def start(session, context, provider, settings, tool=None):
     if not configured(settings, provider):
         raise GoogleConnectionError("Google sign-in is not configured.")
-    if tool and (tool.config or {}).get("managed_by") != "composio":
-        raise GoogleConnectionError("This account uses another provider.")
+    if not tool or (tool.config or {}).get("managed_by") != "composio":
+        raise GoogleConnectionError("Only existing Google connections can reconnect here.")
     state = create_oauth_state(context.workspace_id, provider, context.subject)
     callback = settings.public_url.rstrip("/") + "/v1/composio/google/callback?" + urlencode({"s": state})
     result = await request(settings, "POST", "/connected_accounts/link", {

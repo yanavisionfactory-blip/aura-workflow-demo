@@ -4,8 +4,6 @@
 
 const ICONS = {
   google: "✨",
-  "google-composio": "🔗",
-  "google-ads-composio": "📊",
   planswift: "📐",
   "excel-desktop": "📊",
   "microsoft-excel": "📊",
@@ -31,7 +29,7 @@ const ICONS = {
 const socialAliases = { "tiktok-zernio": "tiktok", "x-zernio": "x", "tiktok-ads": "tiktok-ads-manager", twitter: "x", "twitter-v1": "x", "twitter-v2": "x", "twitter-oauth2": "x", "x-twitter": "x" };
 const socialNames = { "tiktok-ads-manager": "TikTok Ads", x: "X (Twitter)" };
 const socialSearchAliases = { "tiktok-ads-manager": ["TikTok Ads", "TikTok Ads Manager"], x: ["X", "Twitter", "X (Twitter)"] };
-const featuredSocial = ["google-composio", "google-ads-composio", "tiktok", "tiktok-ads-manager", "x", "google-ads", "reddit-ads"];
+const featuredSocial = ["tiktok", "tiktok-ads-manager", "x", "google-ads", "reddit-ads"];
 
 const providerSlug = (value) => String(value || "")
   .trim()
@@ -101,7 +99,8 @@ function description(item) {
 
 function normalize(item) {
   const provider = String(item.provider || "").trim().toLowerCase();
-  if (!provider) return null;
+  // Ignore standalone entries from cached marketplace and search responses.
+  if (!provider || provider === "google-composio" || provider === "google-ads-composio") return null;
   const canonical = canonicalProvider(item.canonical_provider || item.canonicalProvider || provider);
   const rawRoutes = Array.isArray(item.routes) && item.routes.length
     ? item.routes

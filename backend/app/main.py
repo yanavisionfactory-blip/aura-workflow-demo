@@ -1664,7 +1664,6 @@ async def managed_connector_status(
     native_catalog.extend(managed_mcp_catalog(hubspot_enabled=settings.hubspot_connection_mode == "mcp"))
     native_catalog.extend(await wordpress_plugins.catalog(session, context.workspace_id))
     native_catalog.extend(zernio_connect.catalog(settings))
-    native_catalog.extend(composio_google.catalog(settings))
     dynamic_catalog = [
         {
             **release_descriptor(release),
@@ -1866,7 +1865,7 @@ async def search_connector_broker_apps(
         if matches(item):
             entries[item["provider"]] = item
 
-    for item in zernio_connect.catalog(settings) + composio_google.catalog(settings):
+    for item in zernio_connect.catalog(settings):
         if matches(item):
             entries[item["provider"]] = item
 
@@ -2908,6 +2907,8 @@ async def create_connector_broker_session(
         )
     selected_backend = (selected_tool.config or {}).get("managed_by") if selected_tool else None
     if provider in composio_google.PROVIDERS:
+        if not selected_tool:
+            raise HTTPException(404, "Use the Google app in the marketplace.")
         try:
             return await composio_google.start(session, context, provider, settings, selected_tool)
         except composio_google.GoogleConnectionError as exc:
