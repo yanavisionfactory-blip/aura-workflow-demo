@@ -17,6 +17,7 @@ import re
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
+from time import monotonic
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -173,11 +174,35 @@ def _safe_failure_code(exc: Exception) -> str | None:
     )
 
 
+# A missing action flag does not rule out an independent MCP tool registry.
+# Bound exact-name probes so polling never starts a new scan every two seconds.
+_last_tool_probe: dict[str, float] = {}
+
+
+def request_tool_probe(app: dict[str, Any], query: str) -> dict[str, Any]:
+    if pipedream_has_executable_strategy(app) or pipedream_connection_strategy(app) == "unsupported":
+        return app
+    key = "".join(query.casefold().split())
+    if not key or key not in {
+        "".join(str(app.get(field) or "").casefold().split())
+        for field in ("name", "name_slug")
+    }:
+        return app
+    return {**app, "_probe_tools": True}
+
+
 def queue_pipedream_certification(app: dict[str, Any]) -> bool:
     """Wake the backstage certifier without doing schema discovery in a user request."""
     provider = _slug(app.get("name_slug") or app.get("name"))
-    if not provider or not pipedream_has_executable_strategy(app):
+    if not provider or pipedream_connection_strategy(app) == "unsupported":
         return False
+    if not pipedream_has_executable_strategy(app):
+        if not app.get("_probe_tools"):
+            return False
+        now = monotonic()
+        if now - _last_tool_probe.get(provider, -300) < 300:
+            return False
+        _last_tool_probe[provider] = now
     already_pending = provider in _pending_pipedream_certifications
     _pending_pipedream_certifications[provider] = json.loads(json.dumps(app))
     _pipedream_certification_wakeup.set()
@@ -1167,7 +1192,10 @@ async def engineer_pipedream_catalog(
         item
         for item in apps
         if pipedream_connection_strategy(item) != "unsupported"
-        and pipedream_has_executable_strategy(item)
+        and (
+            pipedream_has_executable_strategy(item)
+            or (item.get("_probe_tools") and _slug(item.get("name_slug") or item.get("name")) in pending)
+        )
         and (
             _slug(item.get("name_slug") or item.get("name")) not in PROVIDERS
             or PROVIDERS[_slug(item.get("name_slug") or item.get("name"))].pipedream_only
@@ -1193,6 +1221,8 @@ async def engineer_pipedream_catalog(
     ]
     batch = requested[:maximum]
     for app_definition in requested[maximum:]:
+        if app_definition.get("_probe_tools"):
+            _last_tool_probe.pop(_slug(app_definition.get("name_slug") or app_definition.get("name")), None)
         queue_pipedream_certification(app_definition)
     if popular and len(batch) < maximum:
         # Persist progress across processes and restarts, as on the Nango plane.

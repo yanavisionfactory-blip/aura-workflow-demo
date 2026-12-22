@@ -1456,3 +1456,30 @@ async def test_company_sign_in_uses_a_project_owned_domain_preset(field, expecte
 def test_company_login_configuration_requires_an_exact_salesforce_host(host):
     with pytest.raises(ValueError):
         settings(salesforce_workspace_domains={"workspace": host})
+
+
+async def test_exact_search_probes_unadvertised_tools_before_enabling(database, monkeypatch):
+    app = {**app_definition("keys"), "name_slug": "probe_app", "name": "Probe App",
+           "has_actions": False, "action_count": 0}
+    monkeypatch.setattr(engineer_module, "_last_tool_probe", {})
+    monkeypatch.setattr(engineer_module, "_pending_pipedream_certifications", {})
+    assert not queue_pipedream_certification(engineer_module.request_tool_probe(app, "probe"))
+    probe = engineer_module.request_tool_probe(app, "Probe App")
+    assert queue_pipedream_certification(probe)
+    assert not queue_pipedream_certification(probe)
+    assert not marketplace_entry(app, connectable=False)["connectable"]
+    client = FakePipedream()
+    client.list_apps = AsyncMock(return_value=[])
+    client.list_actions = AsyncMock(return_value=[])
+    client.list_mcp_tools = AsyncMock(return_value=[{
+        "name": "list_items", "annotations": {"readOnlyHint": True},
+        "inputSchema": {"type": "object"},
+    }])
+    async with database() as session:
+        await engineer_pipedream_catalog(session, client=client, settings=settings())
+        pack = await released_pack(session, "probe-app", settings())
+        assert pack is not None
+        assert pack.definition["execution_strategy"] == "mcp"
+        assert not marketplace_entry(app, connectable=True)["connectable"]
+        assert marketplace_entry(app, connectable=True, released_strategy="mcp")["connectable"]
+    client.list_mcp_tools.assert_awaited_once_with("probe_app")

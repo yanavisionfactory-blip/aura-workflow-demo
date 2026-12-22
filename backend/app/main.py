@@ -54,6 +54,7 @@ from .connector_engineer import (
     discovered_marketplace,
     discovered_pipedream_marketplace,
     queue_pipedream_certification,
+    request_tool_probe,
     release_descriptor,
     released_connector,
     released_connectors,
@@ -2031,20 +2032,22 @@ async def search_connector_broker_apps(
                     # Never replace AURA's Ads sign-in with developer-key forms.
                     continue
                 pack = await released_pipedream_pack(session, provider_slug)
+                verified = bool(pack and pipedream_pack_signature_valid(pack))
                 item = pipedream_marketplace_entry(
                     app_definition,
-                    connectable=bool(pack and pipedream_pack_signature_valid(pack)),
+                    connectable=verified,
+                    released_strategy=pack.definition.get("execution_strategy") if verified else None,
                 )
                 if query == "x" and not matches(item):
                     continue
                 item["preferred_connection"] = _prefers_pipedream_connection(item["provider"])
-                if pack and pipedream_pack_signature_valid(pack):
+                if verified:
                     item.update(
                         capability_count=len(pack.definition.get("capabilities") or []),
                         execution_backend=f"pipedream_{pack.definition.get('execution_strategy')}",
                     )
                 elif item.get("availability") != "requestable":
-                    queued = queue_pipedream_certification(app_definition)
+                    queued = queue_pipedream_certification(request_tool_probe(app_definition, query))
                     item.update(
                         certification_status="queued" if queued else "in_progress",
                         setup_hint=connection_setup_label(app_definition),

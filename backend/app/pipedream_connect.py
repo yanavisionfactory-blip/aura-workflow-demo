@@ -358,7 +358,9 @@ def app_has_executable_strategy(app: dict[str, Any]) -> bool:
     return _has_actions(app) or _is_mcp_app(app) or _has_certified_proxy(app)
 
 
-def marketplace_entry(app: dict[str, Any], *, connectable: bool) -> dict[str, Any]:
+def marketplace_entry(
+    app: dict[str, Any], *, connectable: bool, released_strategy: str | None = None
+) -> dict[str, Any]:
     provider = _slug(app.get("name_slug") or app.get("name"))
     vendor_app = _vendor_app(app)
     canonical_provider = canonical_provider_slug(vendor_app or provider)
@@ -366,7 +368,9 @@ def marketplace_entry(app: dict[str, Any], *, connectable: bool) -> dict[str, An
     oauth = app_uses_managed_oauth(app)
     strategy = connection_strategy(app)
     executable = app_has_executable_strategy(app)
-    available = bool(connectable and executable)
+    # A verified release can contain tools absent from the app search index.
+    released = connectable and released_strategy in {"action", "mcp", "proxy"}
+    available = bool(connectable and strategy != "unsupported" and (executable or released))
     requestable = strategy == "unsupported"
     execution_backend = (
         "pipedream_mcp"
@@ -377,6 +381,8 @@ def marketplace_entry(app: dict[str, Any], *, connectable: bool) -> dict[str, An
         if _has_certified_proxy(app)
         else None
     )
+    if released:
+        execution_backend = f"pipedream_{released_strategy}"
     display_name = canonical_display_name(app.get("name") or provider.replace("-", " ").title())
     route = {
         "provider": provider,
