@@ -4,7 +4,7 @@ import { defineRailway, project, service } from "railway/iac";
 export default defineRailway(() => {
   const lab = service("aura-workflow-demo", {
     root: "backend",
-    startCommand: "python -u -m app.astra_lab",
+    startCommand: "python -u -m app.direct_planner_lab",
   });
   return project("aura-workflow-demo", {resources: [lab]});
 });
