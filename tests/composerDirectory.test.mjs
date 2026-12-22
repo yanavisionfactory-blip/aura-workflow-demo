@@ -7,6 +7,8 @@ import { createServer } from "vite";
 
 test("composer searches remote aliases, verifies consent and keeps local tools on outages", async (t) => {
   const dom = new JSDOM("<div id='root'></div>", { url: "https://example.test/" });
+  const needsNavigator = typeof globalThis.navigator === "undefined";
+  if (needsNavigator) globalThis.navigator = dom.window.navigator;
   globalThis.window = dom.window;
   globalThis.document = dom.window.document;
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -60,6 +62,7 @@ test("composer searches remote aliases, verifies consent and keeps local tools o
     await act(async () => root.unmount());
     await server.close();
     dom.window.close();
+    if (needsNavigator) delete globalThis.navigator;
     delete globalThis.window;
     delete globalThis.document;
     delete globalThis.IS_REACT_ACT_ENVIRONMENT;
