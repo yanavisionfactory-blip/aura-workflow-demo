@@ -1,0 +1,17 @@
+name: Astra solo lab
+on:
+  push:
+    branches: [experiment/astra-solo-20261222]
+    paths: [.github/workflows/astra-solo-lab.yml]
+permissions: {}
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Check lab access
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          if [ -z "$OPENAI_API_KEY" ]; then echo "::error::OPENAI_API_KEY unavailable to this branch"; exit 1; fi
+          echo "API credential available"
