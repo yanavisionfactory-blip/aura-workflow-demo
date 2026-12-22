@@ -135,6 +135,7 @@ class Settings(BaseSettings):
     composio_sheets_auth_config: str = ""
     composio_slides_auth_config: str = ""
     composio_analytics_auth_config: str = ""
+    composio_google_extra_auth_configs: dict[str, str] = Field(default_factory=dict)
     mailchimp_client_id: str = ""
     mailchimp_client_secret: str = ""
     canva_client_id: str = ""
