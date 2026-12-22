@@ -1833,3 +1833,54 @@ def test_materializer_fits_generated_text_without_another_model_retry(monkeypatc
     assert len(calls) == 1
     assert len(result["title"]) <= 50
     assert result["title"].endswith("…")
+
+
+@pytest.mark.parametrize("repaired", [True, False])
+async def test_rejected_synthesis_rechecks_saved_evidence_once(monkeypatch, repaired):
+    receipts = [{"step_id": "read", "operation": "canva.import.get",
+                 "provider_result": {"title": "Design collection"}}]
+    calls = []
+
+    async def review(_agent, payload, **_kwargs):
+        calls.append(payload)
+        passed = repaired and len(calls) == 2
+        return {"summary": "Design collection", "deliverable": "Saved design",
+                "validation_passed": passed, "required_fixes": [] if passed else ["Check title"]}
+
+    monkeypatch.setattr(agent_runtime, "_run", review)
+    result = await synthesize_result("Show the title", receipts)
+    assert result.validation_passed is repaired
+    assert len(calls) == 2
+    assert "review_feedback" not in calls[0]
+    assert calls[1]["review_feedback"]["previous_concerns"] == ["Check title"]
+    assert calls[1]["accepted_artifacts"] == calls[0]["accepted_artifacts"]
+    assert calls[1]["original_request"] == calls[0]["original_request"]
+
+
+@pytest.mark.parametrize(("initial", "second", "expected", "count"), [
+    ("unverified", "verified", "verified", 2),
+    ("unverified", "unverified", "unverified", 2),
+    ("failed", "verified", "failed", 1),
+    ("unverified", "invalid_id", "unverified", 2),
+    ("unverified", "corrections", "unverified", 2),
+])
+async def test_final_recheck_preserves_receipt_requirements(monkeypatch, initial, second, expected, count):
+    calls = []
+
+    async def review(_agent, payload):
+        calls.append(payload)
+        status = initial if len(calls) == 1 else second
+        return {"status": "verified" if status in {"invalid_id", "corrections"} else status,
+                "reasons": ["Check title"],
+                "required_fixes": ["Missing title"] if status == "corrections" else [],
+                "evidence_step_ids": ["unknown" if status == "invalid_id" else "read"]}
+
+    monkeypatch.setattr(agent_runtime, "_run", review)
+    receipts = [{"step_id": "read", "operation": "canva.import.get", "critic": {"action": "accept"},
+                 "provider_result": {"title": "Design collection"}}]
+    result = await agent_runtime.verify_outcome("Show the title", {"steps": []}, receipts)
+    assert result.status == expected
+    assert len(calls) == count
+    if count == 2:
+        assert calls[1]["review_feedback"]["previous_concerns"] == ["Check title"]
+        assert calls[1]["accepted_evidence_index"] == calls[0]["accepted_evidence_index"]

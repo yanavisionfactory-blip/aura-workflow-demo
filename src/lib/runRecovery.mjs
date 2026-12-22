@@ -248,6 +248,12 @@ export function recoveryForRun(run = {}) {
       && ["website.content.prepare", "report.compose"].includes(contentStep?.operation)
       && contentStep.consequential === false && contentStep.status === "failed";
     const savedContentResult = contentPreparationRetry && Boolean(contentStep.output?.provider_result);
+    const savedCanva = blocker.code === "final_result_unverified"
+      && completedCanvaDesigns(run).length > 0;
+    const missingResearch = savedCanva && !finalReviewRetry
+      && Array.isArray(run.result?.verification?.required_fixes)
+      && run.result.verification.required_fixes.some((fix) =>
+        /\b(?:internet research|web research|online sources|web sources|citations)\b/i.test(fix));
     const incompleteCustomerRead = blocker.code === "final_result_unverified"
       && steps.length > 0
       && steps.every((step) => !step.consequential)
@@ -262,9 +268,14 @@ export function recoveryForRun(run = {}) {
       connectionId: blocker.connection_id || null,
       resourceName: blocker.resource_name || null,
       connectedAccount: blocker.connected_account || null,
-      what: labels[blocker.code] || "AURA stopped at a required human decision.",
-      why: blocker.message || "AURA cannot safely continue this run without this decision.",
-      fix: blocker.code === "video_audio_retry_required"
+      what: savedCanva ? "Your Canva design is saved. The final check is incomplete."
+        : labels[blocker.code] || "AURA stopped at a required human decision.",
+      why: missingResearch
+        ? "AURA could not confirm the online sources for the design."
+        : blocker.message || "AURA cannot safely continue this run without this decision.",
+      fix: missingResearch
+        ? "Open the saved design to use it as a draft. If you need citations, add source links to your request and ask AURA to update the existing design."
+        : blocker.code === "video_audio_retry_required"
         ? "Retry the saved video review. AURA will analyze the video and audio again using the same approved request."
         : blocker.code === "claude_backup_failed"
         ? blocker.retryable
@@ -281,7 +292,7 @@ export function recoveryForRun(run = {}) {
         : finalReviewRetry
         ? fixes.retry_final_review
         : blocker.code === "final_result_unverified"
-        ? "Review the saved results, then provide the missing source details in a revised request. The completed steps will not run again automatically."
+        ? "Open the saved results to see what finished. You can revise the request without repeating completed actions."
         : fixes[blocker.action] || "Resolve the exact blocker shown above, then return to this saved run.",
       canRestartReadPlan: incompleteCustomerRead,
       canRetry: connectionAction || retryAction || savedReadback || finalReviewRetry || contentPreparationRetry || preparationRetry,
