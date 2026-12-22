@@ -1,0 +1,4 @@
+# Experimental branch, sandbox only. No queue, database or dispatch.
+[deploy]
+startCommand = "python -u -m app.astra_lab"
+restartPolicyType = "NEVER"
