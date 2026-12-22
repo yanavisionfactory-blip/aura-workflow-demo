@@ -1445,8 +1445,24 @@ def _marketplace_route(item: dict) -> dict:
     }
 
 
+PUBLIC_GOOGLE_CONNECTORS = frozenset({
+    "gmail", "google-drive", "google-ads", "google-analytics", "google-docs", "google-sheets",
+})
+
+
 def _prefers_pipedream_connection(provider: str) -> bool:
-    return bool(provider in PROVIDERS and PROVIDERS[provider].pipedream_only)
+    return canonical_provider_slug(provider) in PUBLIC_GOOGLE_CONNECTORS or bool(
+        provider in PROVIDERS and PROVIDERS[provider].pipedream_only
+    )
+
+
+def _marketplace_backend_rank(item: dict) -> int:
+    """Rank equivalent managed routes, keeping explicitly registered specialist sign-ins."""
+    backend = item.get("connection_backend")
+    if backend in {"native", "managed_mcp"} and item.get("preferred_connection"):
+        return -1
+    return {"composio": -3, "zernio": -2, "nango": 0, "native": 2,
+            "managed_mcp": 2, "pipedream": 3}.get(backend, 8)
 
 
 def _canonical_marketplace_entries(items: list[dict]) -> list[dict]:
@@ -1478,7 +1494,6 @@ def _canonical_marketplace_entries(items: list[dict]) -> list[dict]:
         }
         grouped.setdefault(canonical_provider_slug(display_name), []).append(item)
 
-    backend_priority = {"composio": -2, "zernio": -1, "nango": 0, "native": 1, "managed_mcp": 1, "pipedream": 2, None: 9}
     execution_priority = {
         "pipedream_action": 0,
         "pipedream_proxy": 1,
@@ -1491,7 +1506,7 @@ def _canonical_marketplace_entries(items: list[dict]) -> list[dict]:
             candidates,
             key=lambda item: (
                 not bool(item.get("connectable")),
-                backend_priority.get(item.get("connection_backend"), 8),
+                _marketplace_backend_rank(item),
                 not bool(item.get("preferred_connection")),
                 execution_priority.get(item.get("execution_backend"), 3),
                 str(item.get("provider") or ""),
@@ -1715,11 +1730,13 @@ async def managed_connector_status(
         if pipedream_pack_signature_valid(pack) and pack.provider_slug != "reddit-ads"
     ]
     long_tail_catalog = [_connection_availability(item) for item in long_tail_catalog]
-    available_by_provider = {
-        item["provider"]: item
-        for item in long_tail_catalog + dynamic_catalog + native_catalog
-        if item.get("connectable")
-    }
+    available_by_provider = {}
+    for item in native_catalog + dynamic_catalog + long_tail_catalog:
+        if not item.get("connectable"):
+            continue
+        current = available_by_provider.get(item["provider"])
+        if current is None or _marketplace_backend_rank(item) < _marketplace_backend_rank(current):
+            available_by_provider[item["provider"]] = item
     marketplace_by_provider = {
         item["provider"]: {
             **item,
@@ -2052,8 +2069,7 @@ async def search_connector_broker_apps(
                 item = _connection_availability(item)
                 current = entries.get(item["provider"])
                 if (current is None or not current.get("connectable")
-                    or (item.get("connectable") and item.get("preferred_connection")
-                        and current.get("connection_backend") not in {"composio", "nango"})):
+                    or (item.get("connectable") and _marketplace_backend_rank(item) < _marketplace_backend_rank(current))):
                     entries[item["provider"]] = item
 
     ordered = sorted(
@@ -2934,8 +2950,9 @@ async def create_connector_broker_session(
     if salesforce_host and (not company_signin or selected_backend == "pipedream"):
         raise HTTPException(409, "Company sign-in is unavailable for this connection")
     preferred_pipedream = bool(
-        not selected_tool and not company_signin and pipedream_only
-        and not (_broker_setup_blocked() and nango.configured and nango_release)
+        not selected_tool and not company_signin
+        and (pipedream_only or provider in PUBLIC_GOOGLE_CONNECTORS or is_salesforce_app(provider))
+        and not (nango.configured and nango_release and not pipedream_only)
         and pipedream_client().configured
         and await released_pipedream_pack(session, provider)
     )
