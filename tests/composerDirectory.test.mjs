@@ -11,6 +11,8 @@ test("composer searches remote aliases, verifies consent and keeps local tools o
   if (needsNavigator) globalThis.navigator = dom.window.navigator;
   globalThis.window = dom.window;
   globalThis.document = dom.window.document;
+  globalThis.SVGElement = dom.window.SVGElement;
+  globalThis.HTMLElement = dom.window.HTMLElement;
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const { createRoot } = await import("react-dom/client");
   const { Simulate, act } = await import("react-dom/test-utils");
@@ -39,7 +41,7 @@ test("composer searches remote aliases, verifies consent and keeps local tools o
     `,
     "./DocumentUpload": "export default () => null",
     "./AgentConnectionForm": "export default () => null",
-    "framer-motion": `
+    "virtual:mock-motion": `
       export const AnimatePresence = ({children}) => children;
       export const motion = {div: ({children}) => children};
     `,
@@ -50,6 +52,11 @@ test("composer searches remote aliases, verifies consent and keeps local tools o
     plugins: [{
       name: "composer-test",
       enforce: "pre",
+      transform(code, id) {
+        if (id.endsWith("/ResourceComposer.jsx")) {
+          return code.replace('from "framer-motion"', 'from "virtual:mock-motion"');
+        }
+      },
       resolveId(id) {
         if (id === "@/lib/toolCatalog") return resolve("src/lib/toolCatalog.js");
         if (Object.hasOwn(mocks, id)) return "\0stub:" + id;
@@ -65,6 +72,8 @@ test("composer searches remote aliases, verifies consent and keeps local tools o
     if (needsNavigator) delete globalThis.navigator;
     delete globalThis.window;
     delete globalThis.document;
+    delete globalThis.SVGElement;
+    delete globalThis.HTMLElement;
     delete globalThis.IS_REACT_ACT_ENVIRONMENT;
   });
   const { default: Composer } = await server.ssrLoadModule("/src/components/aura/ResourceComposer.jsx");
