@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
 from . import (
+    composio_google,
     frameio,
     google_ads_accounts,
     meta_ads,
@@ -1663,6 +1664,7 @@ async def managed_connector_status(
     native_catalog.extend(managed_mcp_catalog(hubspot_enabled=settings.hubspot_connection_mode == "mcp"))
     native_catalog.extend(await wordpress_plugins.catalog(session, context.workspace_id))
     native_catalog.extend(zernio_connect.catalog(settings))
+    native_catalog.extend(composio_google.catalog(settings))
     dynamic_catalog = [
         {
             **release_descriptor(release),
@@ -1864,7 +1866,7 @@ async def search_connector_broker_apps(
         if matches(item):
             entries[item["provider"]] = item
 
-    for item in zernio_connect.catalog(settings):
+    for item in zernio_connect.catalog(settings) + composio_google.catalog(settings):
         if matches(item):
             entries[item["provider"]] = item
 
@@ -2905,6 +2907,11 @@ async def create_connector_broker_session(
             )
         )
     selected_backend = (selected_tool.config or {}).get("managed_by") if selected_tool else None
+    if provider in composio_google.PROVIDERS:
+        try:
+            return await composio_google.start(session, context, provider, settings, selected_tool)
+        except composio_google.GoogleConnectionError as exc:
+            raise HTTPException(503, str(exc)) from None
     if not selected_tool and provider in {"x", "tiktok"} and zernio_connect.ZernioClient(settings).configured:
         provider += "-zernio"
     if provider in zernio_connect.PROVIDERS:
@@ -4519,6 +4526,7 @@ async def test_connection(
     connection_id: str,
     context: TenantContext = Depends(tenant_context),
     session: AsyncSession = Depends(tenant_session),
+    check_services: bool = False,
 ) -> dict:
     tool = await session.get(ToolConnection, connection_id)
     if not tool or tool.workspace_id != context.workspace_id:
@@ -4543,6 +4551,21 @@ async def test_connection(
             manifest.manifest = desktop.manifest(tool.slug, tool.external_account_id)
             tool.allowed_operations = [item["name"] for item in manifest.manifest["capabilities"]]
             tool.enabled = True
+        await session.commit()
+        return {"id": tool.id, "status": manifest.status, "verification": result}
+    if tool.config.get("managed_by") == "composio":
+        try:
+            ref = composio_google.stored_ref(tool)
+            result = await composio_google.verify(settings, ref)
+            if tool.slug == composio_google.WORKSPACE and check_services is True:
+                result["services"] = await composio_google.service_checks(ref)
+            elif (manifest.verification or {}).get("services"):
+                result["services"] = manifest.verification["services"]
+        except (ValueError, httpx.HTTPError):
+            result = {"ok": False, "reason": "authorization_required"}
+        manifest.status = "verified" if result["ok"] else "degraded"
+        manifest.verification = result
+        manifest.verified_at = datetime.now(UTC)
         await session.commit()
         return {"id": tool.id, "status": manifest.status, "verification": result}
     if tool.config.get("managed_by") == "zernio":
@@ -4784,6 +4807,15 @@ async def disconnect_connection(
     tool = await session.get(ToolConnection, connection_id)
     if not tool or tool.workspace_id != context.workspace_id:
         raise HTTPException(404, "Connection not found")
+    if tool.config.get("managed_by") == "composio":
+        try:
+            await composio_google.disconnect(session, settings, tool)
+        except composio_google.GoogleConnectionError as exc:
+            raise HTTPException(503, str(exc)) from None
+        session.add(AuditEvent(workspace_id=context.workspace_id, actor=context.subject,
+                               event_type="connector.revoked", payload={"tool_id": tool.id, "backend": "composio"}))
+        await session.commit()
+        return {"id": tool.id, "status": "revoked", "provider_revocation": {"attempted": True, "ok": True}}
     if tool.config.get("managed_by") == "zernio":
         client = zernio_connect.ZernioClient(settings)
         try:
@@ -4966,7 +4998,7 @@ async def reconnect_connection(
             "This connector is re-verified with Test; replace its credentials to reauthorize it",
         )
     previous_updated_at = tool.updated_at.isoformat() if tool.updated_at else None
-    if tool.config.get("managed_by") in {"pipedream", "zernio"}:
+    if tool.config.get("managed_by") in {"pipedream", "zernio", "composio"}:
         result = await create_connector_broker_session(
             provider=tool.slug,
             connection_id=tool.id,
@@ -5155,6 +5187,35 @@ async def update_tool_trust(
     )
     await session.commit()
     return {"tool_slug": tool.slug, "score": trust.score}
+
+
+@app.get("/v1/composio/google/callback")
+async def composio_google_callback(
+    s: str, connected_account_id: str = "", status: str = "",
+    session: AsyncSession = Depends(session_dependency),
+):
+    headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+    try:
+        if status.lower() != "success":
+            raise ValueError("Google sign-in cancelled")
+        tool, subject = await composio_google.finish(session, settings, s, connected_account_id)
+        context = TenantContext(tool.workspace_id, subject, "member")
+        resumed = await _satisfy_matching_connection_requirements(session, context, tool)
+        session.add(AuditEvent(workspace_id=tool.workspace_id, actor=subject,
+                               event_type="connector.authorized", payload={"tool_id": tool.id, "backend": "composio"}))
+        provider = tool.slug
+        await session.commit()
+    except (ValueError, httpx.HTTPError, IntegrityError):
+        await session.rollback()
+        return RedirectResponse(frontend_url + "?" + urlencode({
+            "oauth_provider": "installation", "oauth_status": "error",
+            "oauth_message": "Google access could not be verified. Your previous connection was kept.",
+        }), headers=headers)
+    if resumed:
+        await dispatch_pending(context.workspace_id)
+    return RedirectResponse(frontend_url + "?" + urlencode({
+        "oauth_provider": provider, "oauth_status": "success", "tool_connected": provider,
+    }), headers=headers)
 
 
 @app.get("/v1/z/c")

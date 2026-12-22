@@ -786,6 +786,14 @@ class ProviderExecutor:
             "http.request": self._http_request,
             "mcp.call": self._mcp_call,
         }
+        if "composio_google" in self.credentials:
+            from .composio_google import extra_operation, trusted_ref
+            from .native_connectors import native_operations
+            ref = trusted_ref(self.credentials)
+            if operation not in native_operations(ref["provider"]):
+                raise ValueError("This operation is not enabled for this Google connection.")
+            if operation.startswith(("analytics.", "slides.", "google-ads-composio.")):
+                return await extra_operation(ref, operation, arguments)
         if operation not in handlers:
             result = await self._execute_capability(operation, arguments)
         else:
@@ -1117,6 +1125,9 @@ class ProviderExecutor:
         }
 
     async def _request(self, method: str, url: str, **kwargs: Any) -> dict:
+        if "composio_google" in self.credentials:
+            from .composio_google import proxy, trusted_ref
+            return await proxy(trusted_ref(self.credentials), method, url, timeout=self.timeout_seconds, **kwargs)
         headers = self._headers()
         headers.update(kwargs.pop("headers", {}) or {})
         async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
@@ -1128,6 +1139,10 @@ class ProviderExecutor:
 
     async def _request_text(self, url: str, *, params: dict[str, str]) -> str:
         """Read a bounded UTF-8 export from a provider without parsing it as JSON."""
+        if "composio_google" in self.credentials:
+            from .composio_google import proxy, trusted_ref
+            return await proxy(trusted_ref(self.credentials), "GET", url, params=params,
+                               timeout=self.timeout_seconds, text=True)
         async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
             response = await client.get(
                 url, headers={**self._headers(), "Accept": "text/plain"}, params=params

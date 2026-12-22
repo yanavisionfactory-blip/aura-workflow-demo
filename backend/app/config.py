@@ -122,6 +122,9 @@ class Settings(BaseSettings):
     reddit_ads_user_agent: str = "web:aura-workflow:v1.0"
     # AURA's server account; customers never sign in to Zernio.
     zernio_api_key: SecretStr = SecretStr("")
+    composio_api_key: SecretStr = SecretStr("")
+    composio_google_auth_config: str = ""
+    composio_ads_auth_config: str = ""
     mailchimp_client_id: str = ""
     mailchimp_client_secret: str = ""
     canva_client_id: str = ""

@@ -715,8 +715,34 @@ for _slug, _name in (("tiktok-zernio", "TikTok"), ("x-zernio", "X (Twitter)")):
     }
 
 
+def _composio_manifest(slug: str) -> dict[str, Any]:
+    from .composio_google import ADS, PROVIDERS
+    customer = {"type": "string", "pattern": "^[0-9]{10}$"}
+    if slug == ADS:
+        modules = [
+            _module("google-ads-composio.accounts.list", "search", "List accessible Google Ads accounts.", permission_scope="read"),
+            _module("google-ads-composio.campaigns.list", "search",
+                    "Read Google Ads campaign performance for the last 30 days, up to 100 campaigns.",
+                    required=("customer_id",), properties={"customer_id": customer, "login_customer_id": customer},
+                    permission_scope="read"),
+        ]
+    else:
+        modules = deepcopy(NATIVE_CONNECTORS["google"]["modules"]) + [
+            _module("slides.presentation.get", "search", "Read a Google Slides presentation.",
+                    required=("presentation_id",), properties={"presentation_id": _TEXT}, permission_scope="read"),
+            _module("analytics.properties.list", "search", "List Google Analytics accounts and GA4 properties.",
+                    permission_scope="read"),
+            _module("analytics.traffic.report", "search", "Read GA4 daily sessions and active users for the last 30 days.",
+                    required=("property_id",), properties={"property_id": _TEXT}, permission_scope="read"),
+        ]
+    return {"schema_version": "1.1", "catalog_version": 1, "provider_type": "composio",
+            "identity": {"provider": slug}, "name": PROVIDERS[slug][1],
+            "description": PROVIDERS[slug][3], "base_url": "provider-managed", "modules": modules}
+
+
 def native_manifest(slug: str) -> dict[str, Any]:
-    definition = NATIVE_CONNECTORS.get(slug)
+    definition = (_composio_manifest(slug) if slug in {"google-composio", "google-ads-composio"}
+                  else NATIVE_CONNECTORS.get(slug))
     if not definition:
         raise NativeConnectorError(f"Unknown native connector: {slug}")
     manifest = deepcopy(definition)

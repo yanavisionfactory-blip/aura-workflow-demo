@@ -225,7 +225,7 @@ export async function testToolConnection(toolName, connectionId = null) {
   if (!pythonRuntimeEnabled) throw new Error("Connection testing requires the secure control plane.");
   const tool = await getToolConnection(toolName, connectionId);
   if (!tool) throw new Error(`${toolName} is not connected.`);
-  return testPythonConnection(tool.id);
+  return testPythonConnection(tool.id, { checkServices: tool.slug === "google-composio" });
 }
 
 export async function disconnectTool(toolName, connectionId = null) {

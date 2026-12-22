@@ -573,6 +573,23 @@ export default function ConnectionsPill() {
                   <div><p className={`text-xs font-medium ${connectionIsReady(managedConnection) ? "text-emerald-400" : "text-amber-300"}`}>{connectionIsReady(managedConnection) ? "Connected and verified" : managedConnection.enabled === false ? "Connection disabled" : "Connection needs checking"}</p><p className="mt-0.5 text-[11px] text-muted-foreground">AURA checks permissions for each plan before Start.</p></div>
                 </div>
                 {isMetaConnection(managedConnection) && <p className="mt-3 text-xs text-muted-foreground">This connection has its own authorization. Testing, reconnecting or removing it leaves your other Meta Ads connections unchanged.</p>}
+                {managedConnection.slug === "google-composio" && (
+                  <section className="mt-3 space-y-1 text-xs" aria-live="polite">
+                    <p className="text-muted-foreground">Test checks read access without changing your files or sending mail.</p>
+                    {Object.entries(managedConnection.verification?.services || {}).map(([service, status]) => (
+                      <div key={service} className="flex justify-between gap-2">
+                        <span>{{ gmail: "Gmail", drive: "Drive", calendar: "Calendar", sheets: "Sheets", docs: "Docs", slides: "Slides", analytics: "Analytics" }[service] || service}</span>
+                        <span className={status === "verified" ? "text-emerald-400" : "text-amber-300"}>
+                          {{ verified: "Read verified", no_sample_file: "No file to test", no_visible_properties: "No visible properties" }[status] || "Unverified"}
+                        </span>
+                      </div>
+                    ))}
+                  </section>
+                )}
+                {managedConnection.slug === "google-ads-composio" && (
+                  <p className="mt-2 text-xs text-muted-foreground">{managedConnection.verification?.customers_listed
+                    ? "Google Ads account listing verified" : "Sign-in verified. No accessible customer confirmed."}</p>
+                )}
                 {managedConnection.identity?.domain && <p className="mt-2 text-sm">Verified store: <span className="font-medium">{managedConnection.identity.domain}</span></p>}
                 {((managedConnection.slug === "google-ads" && managedConnection.connection_backend === "pipedream") ||
                   (managedConnection.slug === "reddit-ads" && managedConnection.connection_backend === "native")) && (

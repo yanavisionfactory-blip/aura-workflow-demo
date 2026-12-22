@@ -630,7 +630,7 @@ export async function authorizeConnectorBroker(
   if (session.backend === "nango") {
     return authorizeManagedConnector(provider, timeoutMs ?? 120000, reservedWindow, session, { signal, onProgress });
   }
-  if (session.backend === "native" || session.backend === "zernio") {
+  if (session.backend === "native" || session.backend === "zernio" || session.backend === "composio") {
     if (sameTab) {
       if (reservedWindow && !reservedWindow.closed) reservedWindow.close();
       return redirectConnectorAuthorization(session);
@@ -643,8 +643,9 @@ export async function authorizeConnectorBroker(
 
 export async function testPythonConnection(connectionId, options = {}) {
   await ensureWorkspace();
-  return request(`/v1/connections/${connectionId}/test`, {
-    method: "POST", timeoutMs: CONNECTION_REQUEST_TIMEOUT_MS, ...options,
+  const { checkServices, ...controls } = options;
+  return request(`/v1/connections/${connectionId}/test${checkServices ? "?check_services=true" : ""}`, {
+    method: "POST", timeoutMs: checkServices ? 45000 : CONNECTION_REQUEST_TIMEOUT_MS, ...controls,
   });
 }
 
