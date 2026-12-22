@@ -716,7 +716,7 @@ for _slug, _name in (("tiktok-zernio", "TikTok"), ("x-zernio", "X (Twitter)")):
 
 
 def _composio_manifest(slug: str) -> dict[str, Any]:
-    from .composio_google import ADS, PROVIDERS
+    from .composio_google import ADS, INDIVIDUAL, PROVIDERS
     customer = {"type": "string", "pattern": "^[0-9]{10}$"}
     if slug == ADS:
         modules = [
@@ -735,14 +735,22 @@ def _composio_manifest(slug: str) -> dict[str, Any]:
             _module("analytics.traffic.report", "search", "Read GA4 daily sessions and active users for the last 30 days.",
                     required=("property_id",), properties={"property_id": _TEXT}, permission_scope="read"),
         ]
+    if slug in INDIVIDUAL:
+        prefix = PROVIDERS[slug][2].removeprefix("composio_").removesuffix("_auth_config") + "."
+        modules = [module for module in modules if module["name"].startswith(prefix)
+                   or module["name"] == "google.identity.get"
+                   or (slug == "google-sheets-composio" and module["name"] == "drive.spreadsheet.resolve")]
     return {"schema_version": "1.1", "catalog_version": 1, "provider_type": "composio",
             "identity": {"provider": slug}, "name": PROVIDERS[slug][1],
             "description": PROVIDERS[slug][3], "base_url": "provider-managed", "modules": modules}
 
 
 def native_manifest(slug: str) -> dict[str, Any]:
-    definition = (_composio_manifest(slug) if slug in {"google-composio", "google-ads-composio"}
-                  else NATIVE_CONNECTORS.get(slug))
+    definition = NATIVE_CONNECTORS.get(slug)
+    if slug.endswith("-composio"):
+        from .composio_google import PROVIDERS
+        if slug in PROVIDERS:
+            definition = _composio_manifest(slug)
     if not definition:
         raise NativeConnectorError(f"Unknown native connector: {slug}")
     manifest = deepcopy(definition)
