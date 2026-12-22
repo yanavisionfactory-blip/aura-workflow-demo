@@ -8,6 +8,8 @@ import { BrowserRouter as Router, Navigate, Route, Routes } from "react-router-d
 
 import { Toaster } from "@/components/ui/toaster";
 import { AuthProvider, useAuth } from "@/lib/AuthContext";
+import ComposioVerification from "@/lib/ComposioVerification";
+import { takeComposioSession } from "@/lib/composioCallback.mjs";
 import PageNotFound from "@/lib/PageNotFound";
 import { queryClientInstance } from "@/lib/query-client";
 import Demo from "@/pages/Demo";
@@ -18,6 +20,8 @@ import SavedWorkflow from "@/pages/SavedWorkflow";
 import SeoAuditDemo from "@/pages/SeoAuditDemo";
 import SimulatedCMSTool from "@/pages/SimulatedCMSTool";
 import MarketingToolsWorkflow from "@/pages/MarketingToolsWorkflow";
+
+const composioSession = typeof window !== "undefined" ? takeComposioSession(window) : null;
 
 function UpdateNotice() {
   const [available, setAvailable] = useState(false);
@@ -126,7 +130,7 @@ export default function App() {
       <Router basename={import.meta.env.BASE_URL}>
         <Routes>
           <Route path="/support/runs/:grantId" element={<RunSupport />} />
-          <Route path="*" element={<><Show when="signed-out"><AuthLanding /></Show><Show when="signed-in"><AuthProvider><ProductRoutes /></AuthProvider></Show></>} />
+          <Route path="*" element={<><Show when="signed-out"><AuthLanding /></Show><Show when="signed-in"><AuthProvider>{composioSession ? <ComposioVerification sessionUri={composioSession} /> : <ProductRoutes />}</AuthProvider></Show></>} />
         </Routes>
       </Router>
       <UpdateNotice />

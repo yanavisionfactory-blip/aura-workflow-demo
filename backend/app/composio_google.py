@@ -67,7 +67,8 @@ async def auth_config_ready(settings, provider):
 
 async def catalog(settings):
     """Publish only supported Google contracts with verified project configuration."""
-    if not getattr(settings, "composio_new_connections_enabled", False):
+    if not (getattr(settings, "composio_new_connections_enabled", False)
+            and getattr(settings, "composio_callback_verification_enabled", False)):
         return []
     from .native_connectors import native_operations
     entries = []
@@ -122,6 +123,11 @@ def binding(state, account):
     return hashlib.sha256(f"{state}:{account_id(account)}".encode()).hexdigest()
 
 
+def verified_binding(account):
+    """Separate verified grants from legacy signed-state callback grants."""
+    return hashlib.sha256(f"composio-verified:{account_id(account)}".encode()).hexdigest()
+
+
 async def start(session, context, provider, settings, tool=None):
     if not configured(settings, provider):
         raise GoogleConnectionError("Google sign-in is not configured.")
@@ -130,20 +136,24 @@ async def start(session, context, provider, settings, tool=None):
     if not tool:
         if not getattr(settings, "composio_new_connections_enabled", False):
             raise GoogleConnectionError("Only existing Google connections can reconnect here.")
+        if not getattr(settings, "composio_callback_verification_enabled", False):
+            raise GoogleConnectionError("Google sign-in identity verification is not configured.")
         if not await auth_config_ready(settings, provider):
             raise GoogleConnectionError("Google sign-in configuration could not be verified.")
-    state = create_oauth_state(context.workspace_id, provider, context.subject)
-    callback = settings.public_url.rstrip("/") + "/v1/composio/google/callback?" + urlencode({"s": state})
-    result = await request(settings, "POST", "/connected_accounts/link", {
-        "auth_config_id": getattr(settings, PROVIDERS[provider][2]),
-        "user_id": user_id(settings, context.workspace_id, context.subject),
-        "callback_url": callback,
-    })
+    verified = getattr(settings, "composio_callback_verification_enabled", False)
+    state = None if verified else create_oauth_state(context.workspace_id, provider, context.subject)
+    payload = {"auth_config_id": getattr(settings, PROVIDERS[provider][2]),
+               "user_id": user_id(settings, context.workspace_id, context.subject)}
+    if state:
+        payload["callback_url"] = (settings.public_url.rstrip("/")
+                                   + "/v1/composio/google/callback?" + urlencode({"s": state}))
+    result = await request(settings, "POST", "/connected_accounts/link", payload)
     url = result.get("redirect_url") or ""
     parsed = urlsplit(url)
     if parsed.scheme != "https" or parsed.netloc != "connect.composio.dev" or not parsed.path.startswith("/link/"):
         raise GoogleConnectionError("Composio did not return a recognized authorization link.")
-    grant_id = binding(state, result.get("connected_account_id"))
+    account = result.get("connected_account_id")
+    grant_id = verified_binding(account) if verified else binding(state, account)
     await session.execute(update(NativeOAuthAuthorization).where(
         NativeOAuthAuthorization.workspace_id == context.workspace_id,
         NativeOAuthAuthorization.subject == context.subject,
@@ -313,6 +323,8 @@ async def verify(settings, ref):
 
 
 async def finish(session, settings, state, account):
+    if getattr(settings, "composio_callback_verification_enabled", False):
+        raise GoogleConnectionError("Restart Google sign-in to verify your identity.")
     try:
         claims = decode_oauth_state(state)
     except jwt.InvalidTokenError:
@@ -332,6 +344,45 @@ async def finish(session, settings, state, account):
         TenantMembership.active.is_(True),
     )):
         raise GoogleConnectionError("Google authorization expired. Please start again.")
+    return await persist_verified_connection(session, settings, grant, wid, subject, provider, account)
+
+
+async def finish_verified(session, settings, context, session_uri):
+    """Complete a deferred OAuth session using the authenticated tenant only."""
+    if not getattr(settings, "composio_callback_verification_enabled", False):
+        raise GoogleConnectionError("Google sign-in identity verification is not configured.")
+    if (not isinstance(session_uri, str) or not 1 <= len(session_uri) <= 4096
+            or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in session_uri)):
+        raise GoogleConnectionError("Invalid Google authorization session.")
+    wid, subject = context.workspace_id, context.subject
+    if not wid or not subject or not await session.scalar(select(TenantMembership).where(
+        TenantMembership.workspace_id == wid, TenantMembership.subject == subject,
+        TenantMembership.active.is_(True),
+    )):
+        raise GoogleConnectionError("Google authorization expired. Please start again.")
+    # Lock this user's grants before consuming the vendor's single-use session.
+    pending = (await session.scalars(select(NativeOAuthAuthorization).where(
+        NativeOAuthAuthorization.workspace_id == wid, NativeOAuthAuthorization.subject == subject,
+        NativeOAuthAuthorization.provider.in_(tuple(PROVIDERS)),
+        NativeOAuthAuthorization.consumed.is_(False),
+        NativeOAuthAuthorization.expires_at > datetime.now(UTC),
+    ).order_by(NativeOAuthAuthorization.id).with_for_update())).all()
+    if not pending:
+        raise GoogleConnectionError("No pending Google authorization in this workspace.")
+    result = await request(settings, "POST", "/connected_accounts/complete_auth", {
+        "user_id": user_id(settings, wid, subject), "session_uri": session_uri,
+    })
+    account = account_id(result.get("connected_account_id"))
+    provider = next((slug for slug, config in PROVIDERS.items()
+                     if config[0] == result.get("toolkit_slug")), None)
+    grant = next((item for item in pending if item.id == verified_binding(account)
+                  and item.provider == provider), None)
+    if not grant:
+        raise GoogleConnectionError("Google authorization did not match the pending connection.")
+    return await persist_verified_connection(session, settings, grant, wid, subject, provider, account)
+
+
+async def persist_verified_connection(session, settings, grant, wid, subject, provider, account):
     ref = {"provider": provider, "account": account, "user": user_id(settings, wid, subject)}
     verification = await verify(settings, ref)
     ref["signature"] = sign_reference(settings, ref)
@@ -343,6 +394,9 @@ async def finish(session, settings, state, account):
     if tool and tool.enabled and provider == WORKSPACE and tool.external_account_id != verification["identity"]["sub"]:
         raise GoogleConnectionError("Select the original account to reconnect.")
     if not tool:
+        if not (getattr(settings, "composio_new_connections_enabled", False)
+                and getattr(settings, "composio_callback_verification_enabled", False)):
+            raise GoogleConnectionError("New Google connections are unavailable.")
         tool = ToolConnection(workspace_id=wid, slug=provider, display_name=PROVIDERS[provider][1],
                               kind=ToolKind.oauth)
         session.add(tool)

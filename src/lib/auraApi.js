@@ -635,7 +635,7 @@ export async function authorizeConnectorBroker(
       if (reservedWindow && !reservedWindow.closed) reservedWindow.close();
       return redirectConnectorAuthorization(session);
     }
-    return authorizeOAuth(session.provider || provider, timeoutMs ?? 120000, reservedWindow, session, { signal, onProgress });
+    return authorizeOAuth(session.provider || provider, timeoutMs ?? (session.backend === "composio" ? 10 * 60 * 1000 : 120000), reservedWindow, session, { signal, onProgress });
   }
   if (reservedWindow && !reservedWindow.closed) reservedWindow.close();
   throw new Error("AURA could not select a secure connection route for this app.");

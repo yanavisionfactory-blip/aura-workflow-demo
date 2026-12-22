@@ -2922,7 +2922,7 @@ async def create_connector_broker_session(
     selected_backend = (selected_tool.config or {}).get("managed_by") if selected_tool else None
     if provider in composio_google.PROVIDERS:
         if not selected_tool:
-            if not settings.composio_new_connections_enabled:
+            if not (settings.composio_new_connections_enabled and settings.composio_callback_verification_enabled):
                 raise HTTPException(404, "Use the Google app in the marketplace.")
             # A stale card can outlive a configuration change. Fall back only
             # before creating any authorization grant, and only to the same app.
@@ -5211,6 +5211,36 @@ async def update_tool_trust(
     )
     await session.commit()
     return {"tool_slug": tool.slug, "score": trust.score}
+
+
+@app.post("/v1/composio/google/complete")
+async def composio_google_complete(
+    request: Request,
+    identity: dict = Depends(clerk_identity),
+    context: TenantContext = Depends(tenant_context),
+    session: AsyncSession = Depends(tenant_session),
+):
+    """Redeem a deferred OAuth session only with a verified AURA login."""
+    if identity.get("sub") != context.subject:
+        raise HTTPException(403, "Sign in to the original AURA account.")
+    try:
+        payload = await request.json()
+        if not isinstance(payload, dict) or set(payload) != {"session_uri"}:
+            raise ValueError("Invalid authorization session")
+        tool, subject = await composio_google.finish_verified(
+            session, settings, context, payload.get("session_uri"))
+        resumed = await _satisfy_matching_connection_requirements(session, context, tool)
+        session.add(AuditEvent(workspace_id=tool.workspace_id, actor=subject,
+                               event_type="connector.authorized", payload={"tool_id": tool.id, "backend": "composio"}))
+        provider = tool.slug
+        await session.commit()
+    except (ValueError, httpx.HTTPError, IntegrityError):
+        await session.rollback()
+        raise HTTPException(409, "Google access could not be verified. Your previous connection was kept. Start again in the original workspace.") from None
+    if resumed:
+        await dispatch_pending(context.workspace_id)
+    return JSONResponse({"provider": provider, "status": "success"},
+                        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
 
 @app.get("/v1/composio/google/callback")

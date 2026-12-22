@@ -65,6 +65,7 @@ async def test_composio_config_preflight_is_read_only(settings, monkeypatch):
 
 async def test_new_composio_signin_fails_closed_on_unverified_config(settings, monkeypatch):
     settings.composio_new_connections_enabled = True
+    settings.composio_callback_verification_enabled = True
     monkeypatch.setattr(cg, "auth_config_ready", AsyncMock(return_value=False))
     send = AsyncMock()
     monkeypatch.setattr(cg, "request", send)
@@ -109,3 +110,82 @@ async def test_ads_reads_only(settings, monkeypatch):
     assert send.await_args.args[2].endswith("GOOGLEADS_LIST_ACCESSIBLE_CUSTOMERS")
     with pytest.raises(cg.GoogleConnectionError):
         await cg.ads_tool(reference(settings), "google-ads-composio.accounts.list", {})
+
+
+async def test_new_signin_requires_identity_verification(settings, monkeypatch):
+    settings.composio_new_connections_enabled = True
+    send = AsyncMock()
+    monkeypatch.setattr(cg, "request", send)
+    assert await cg.catalog(settings) == []
+    with pytest.raises(cg.GoogleConnectionError, match="identity verification"):
+        await cg.start(None, None, cg.WORKSPACE, settings)
+    send.assert_not_awaited()
+
+
+async def test_verified_start_uses_a_separate_grant(settings, monkeypatch):
+    settings.composio_new_connections_enabled = True
+    settings.composio_callback_verification_enabled = True
+    context = SimpleNamespace(workspace_id="w", subject="member")
+    session = SimpleNamespace(execute=AsyncMock(), commit=AsyncMock(), add=lambda grant: grants.append(grant))
+    grants = []
+    monkeypatch.setattr(cg, "auth_config_ready", AsyncMock(return_value=True))
+    send = AsyncMock(return_value={"redirect_url": "https://connect.composio.dev/link/example",
+                                  "connected_account_id": "ca_test"})
+    monkeypatch.setattr(cg, "request", send)
+    result = await cg.start(session, context, cg.WORKSPACE, settings)
+    assert result["backend"] == "composio"
+    send.assert_awaited_once_with(settings, "POST", "/connected_accounts/link", {
+        "auth_config_id": "ac_test", "user_id": cg.user_id(settings, "w", "member"),
+    })
+    assert grants[0].id == cg.verified_binding("ca_test")
+    assert grants[0].id != cg.binding("state", "ca_test")
+    with pytest.raises(cg.GoogleConnectionError, match="Restart"):
+        await cg.finish(session, settings, "legacy-state", "ca_test")
+
+
+@pytest.mark.parametrize("slug", [cg.WORKSPACE, cg.ADS])
+async def test_verified_completion_binds_signed_in_tenant_and_grant(settings, monkeypatch, slug):
+    settings.composio_callback_verification_enabled = True
+    context = SimpleNamespace(workspace_id="w", subject="member")
+    grant = SimpleNamespace(id=cg.verified_binding("ca_test"), provider=slug)
+    session = SimpleNamespace(scalar=AsyncMock(return_value=True),
+                              scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: [grant])))
+    send = AsyncMock(return_value={"connected_account_id": "ca_test", "toolkit_slug": cg.PROVIDERS[slug][0]})
+    persist = AsyncMock(return_value=("tool", "member"))
+    monkeypatch.setattr(cg, "request", send)
+    monkeypatch.setattr(cg, "persist_verified_connection", persist)
+    assert await cg.finish_verified(session, settings, context, "opaque-session") == ("tool", "member")
+    send.assert_awaited_once_with(settings, "POST", "/connected_accounts/complete_auth", {
+        "user_id": cg.user_id(settings, "w", "member"), "session_uri": "opaque-session",
+    })
+    persist.assert_awaited_once_with(session, settings, grant, "w", "member", slug, "ca_test")
+
+
+@pytest.mark.parametrize("pending, member, uri", [
+    ([], True, "valid"), ([], False, "valid"), ([], True, "invalid\nuri"),
+])
+async def test_verified_completion_without_pending_grant_never_redeems(settings, monkeypatch, pending, member, uri):
+    settings.composio_callback_verification_enabled = True
+    session = SimpleNamespace(scalar=AsyncMock(return_value=member),
+                              scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: pending)))
+    send = AsyncMock()
+    monkeypatch.setattr(cg, "request", send)
+    with pytest.raises(cg.GoogleConnectionError):
+        await cg.finish_verified(session, settings, SimpleNamespace(workspace_id="w", subject="member"), uri)
+    send.assert_not_awaited()
+
+
+@pytest.mark.parametrize("account, toolkit", [("ca_other", "googlesuper"), ("ca_test", "googleads"), ("ca_test", "github")])
+async def test_verified_completion_rejects_mismatched_account_or_toolkit(settings, monkeypatch, account, toolkit):
+    settings.composio_callback_verification_enabled = True
+    grant = SimpleNamespace(id=cg.verified_binding("ca_test"), provider=cg.WORKSPACE)
+    session = SimpleNamespace(scalar=AsyncMock(return_value=True),
+                              scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: [grant])))
+    monkeypatch.setattr(cg, "request", AsyncMock(return_value={
+        "connected_account_id": account, "toolkit_slug": toolkit,
+    }))
+    persist = AsyncMock()
+    monkeypatch.setattr(cg, "persist_verified_connection", persist)
+    with pytest.raises(cg.GoogleConnectionError, match="did not match"):
+        await cg.finish_verified(session, settings, SimpleNamespace(workspace_id="w", subject="member"), "opaque")
+    persist.assert_not_awaited()
