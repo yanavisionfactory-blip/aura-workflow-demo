@@ -45,6 +45,7 @@ PROVIDERS.update(INDIVIDUAL)
 # Exact read-only contracts; unconfigured entries are not advertised.
 EXTENDED = {
     "google-business-profile-composio": ("google_business_profile", "Google Business Profile", "https://mybusinessaccountmanagement.googleapis.com/v1/accounts", "google-business-profile.accounts.list", {"pageSize": 20}, "accounts"),
+    "youtube-analytics-composio": ("youtube_analytics", "YouTube Analytics", "https://youtubeanalytics.googleapis.com/v2/reports", "youtube-analytics.reports.query", {"ids":"channel==MINE","metrics":"views,estimatedMinutesWatched,subscribersGained","dimensions":"day","sort":"day"}, "rows"),
     "youtube-composio": ("youtube", "YouTube", "https://youtube.googleapis.com/youtube/v3/channels", "youtube.channels.list", {"part":"snippet,statistics,contentDetails","mine":"true","maxResults":50}, "items"),
     "google-search-console-composio": ("google_search_console", "Google Search Console", "https://www.googleapis.com/webmasters/v3/sites", "search-console.sites.list", {}, "siteEntry"),
     "google-tasks-composio": ("googletasks", "Google Tasks", "https://tasks.googleapis.com/tasks/v1/users/@me/lists", "google-tasks.tasklists.list", {"maxResults":100}, "items"),
@@ -336,6 +337,10 @@ async def extra_operation(ref, operation, args):
                                      "dimensions": ["date"], "rowLimit": 100})
         if operation != allowed:
             raise GoogleConnectionError("Unsupported Google operation.")
+        if ref["provider"] == "youtube-analytics-composio":
+            today = datetime.now(UTC).date()
+            params = {**params, "startDate": str(today - timedelta(days=30)),
+                      "endDate": str(today - timedelta(days=1))}
         return await proxy(ref, "GET", url, params=params)
     if operation.startswith("google-ads-composio."):
         return await ads_tool(ref, operation, args)
