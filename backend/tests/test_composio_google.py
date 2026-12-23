@@ -86,6 +86,7 @@ async def test_fixed_transport_and_native_contract(settings, monkeypatch):
     assert await executor.execute("gmail.list", {"limit": 1}) == {"messages": []}
     payload = send.await_args.args[3]
     assert payload["connected_account_id"] == "ca_test"
+    assert payload["user_id"] == ref["user"]
     assert payload["endpoint"].startswith("https://gmail.googleapis.com/")
     assert set(native_operations("google")) <= set(native_operations(cg.WORKSPACE))
     assert "analytics.traffic.report" in native_operations(cg.WORKSPACE)
