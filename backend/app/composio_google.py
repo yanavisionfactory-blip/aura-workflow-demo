@@ -273,7 +273,11 @@ async def proxy(ref, method, url, *, timeout=35, text=False, **kwargs):
     params = kwargs.get("params")
     if params:
         url += ("&" if parsed.query else "?") + str(httpx.QueryParams(params))
-    payload = {"connected_account_id": account_id(ref.get("account")), "method": method, "endpoint": url}
+    # Composio enforces the acting user for private connections on 2FA-enabled projects.
+    if not isinstance(ref.get("user"), str) or not ref["user"]:
+        raise GoogleConnectionError("Unverified Google connection.")
+    payload = {"connected_account_id": account_id(ref.get("account")), "user_id": ref["user"],
+               "method": method, "endpoint": url}
     if "json" in kwargs:
         payload["body"] = kwargs["json"]
     if "content" in kwargs:
