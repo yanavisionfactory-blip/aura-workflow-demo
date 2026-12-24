@@ -2926,9 +2926,9 @@ async def create_connector_broker_session(
     # legacy accounts retain their original provider and credentials.
     google_target = composio_google.connection_provider(provider)
     if (google_target and google_target != provider and not connection_id
-            and not (selected_tool and selected_tool.enabled)
             and settings.composio_new_connections_enabled
-            and settings.composio_callback_verification_enabled):
+            and settings.composio_callback_verification_enabled
+            and not (selected_tool and getattr(selected_tool, "enabled", True))):
         return await create_connector_broker_session(
             provider=google_target, context=context, session=session
         )
