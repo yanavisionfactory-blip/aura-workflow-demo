@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { takeComposioSession } from "../src/lib/composioCallback.mjs";
+import { takeComposioSession, isComposioCallbackProvider } from "../src/lib/composioCallback.mjs";
 
 function browser(url) {
   const changes = [];
@@ -23,4 +23,14 @@ test("normal AURA navigation is untouched", () => {
   const b = browser("https://aura.example/app/?connect=meta-ads");
   assert.equal(takeComposioSession(b), null);
   assert.equal(b.changes.length, 0);
+});
+
+import { readFileSync } from "node:fs";
+test("callback accepts every exact Google provider registered by the backend", () => {
+  const python = readFileSync(new URL("../backend/app/composio_google.py", import.meta.url), "utf8").split("def auth_config_id")[0];
+  const providers = [...python.matchAll(/"([a-z0-9-]+-composio)"/g)].map((match) => match[1]);
+  assert.ok(providers.includes("gmail-composio"));
+  assert.ok(providers.includes("youtube-analytics-composio"));
+  for (const provider of providers) assert.equal(isComposioCallbackProvider(provider), true, provider);
+  for (const provider of ["gmail", "google", "unknown-composio", "google-composio/other", null, {}]) assert.equal(isComposioCallbackProvider(provider), false);
 });
