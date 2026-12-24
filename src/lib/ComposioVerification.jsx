@@ -2,7 +2,7 @@ import { useState, useRef } from "react";
 import { useAuth } from "@/lib/AuthContext";
 import { auraRequest } from "@/lib/auraApi";
 
-const providers = new Set(["google-composio", "google-ads-composio"]);
+import { isComposioCallbackProvider } from "@/lib/composioCallback.mjs";
 
 export default function ComposioVerification({ sessionUri }) {
   const { workspace, workspaces, chooseWorkspace, isLoadingWorkspace } = useAuth();
@@ -28,7 +28,7 @@ export default function ComposioVerification({ sessionUri }) {
         method: "POST", workspaceId: workspace.workspace_id, timeoutMs: 90000,
         body: JSON.stringify({ session_uri: sessionUri }),
       });
-      if (result.status !== "success" || !providers.has(result.provider)) throw new Error();
+      if (result.status !== "success" || !isComposioCallbackProvider(result.provider)) throw new Error();
       returnToAura(result.provider, "success");
     } catch {
       // Completion can consume the one-time session even if AURA fails afterward.
