@@ -282,3 +282,38 @@ async def test_youtube_analytics_report_is_bounded_and_read_only(settings, monke
     assert await cg.extra_operation(ref, "youtube-analytics.reports.query", {}) == {"rows": []}
     assert not cg.individual_endpoint_allowed("youtube-analytics-composio", "POST", "youtubeanalytics.googleapis.com", "/v2/reports")
     assert not cg.individual_endpoint_allowed("youtube-analytics-composio", "GET", "youtube.googleapis.com", "/youtube/v3/channels")
+
+
+@pytest.mark.parametrize("slug", tuple(cg.PROVIDERS))
+def test_google_provider_aliases_use_exact_composio_route(slug):
+    toolkit, label, _, _ = cg.PROVIDERS[slug]
+    assert cg.connection_provider(slug) == slug
+    assert cg.connection_provider(cg.canonical_provider(slug)) == slug
+    assert cg.connection_provider(toolkit) == slug
+    assert cg.connection_provider(label) == slug
+    assert cg.connection_provider("github") is None
+
+
+@pytest.mark.parametrize("slug", tuple(cg.PROVIDERS))
+async def test_google_new_canonical_route_never_falls_back(settings, monkeypatch, slug):
+    from fastapi import HTTPException
+    from app import main
+    settings.composio_new_connections_enabled = True
+    settings.composio_callback_verification_enabled = True
+    settings.hubspot_connection_mode = "native"
+    monkeypatch.setattr(main, "settings", settings)
+    monkeypatch.setattr(main, "managed_connector_client", lambda: SimpleNamespace(configured=True))
+    monkeypatch.setattr(cg, "auth_config_ready", AsyncMock(return_value=True))
+    start = AsyncMock(return_value={"backend": "composio", "provider": slug})
+    monkeypatch.setattr(cg, "start", start)
+    context = main.TenantContext("w", "member", "owner")
+    session = SimpleNamespace(scalar=AsyncMock(return_value=None))
+    result = await main.create_connector_broker_session(cg.canonical_provider(slug), context=context, session=session)
+    assert result == {"backend": "composio", "provider": slug}
+    start.assert_awaited_once_with(session, context, slug, settings, None)
+    start.reset_mock()
+    cg.auth_config_ready.return_value = False
+    with pytest.raises(HTTPException) as error:
+        await main.create_connector_broker_session(cg.canonical_provider(slug), context=context, session=session)
+    assert error.value.status_code == 503
+    start.assert_not_awaited()
