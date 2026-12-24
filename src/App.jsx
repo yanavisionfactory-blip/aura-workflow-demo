@@ -2,7 +2,7 @@ import PlatformUsage from "@/pages/PlatformUsage";
 import RunSupport from "@/pages/RunSupport";
 import FrameioBrowserBridge from "@/lib/FrameioBrowserBridge";
 import { useEffect, useState } from "react";
-import { Show, SignIn, SignUp } from "@clerk/react";
+import { useAuth as useClerkAuth, SignIn, SignUp } from "@clerk/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter as Router, Navigate, Route, Routes } from "react-router-dom";
 
@@ -124,13 +124,28 @@ function ProductRoutes() {
   );
 }
 
+function AccountRoutes() {
+  const { isLoaded, isSignedIn } = useClerkAuth();
+  if (!isLoaded) return (
+    <main className="min-h-screen bg-[#080d1b] text-white grid place-items-center p-6">
+      <section className="max-w-md space-y-3 text-center" role="status">
+        <h1 className="text-xl font-semibold">{composioSession ? "Finishing Google sign-in" : "Opening AURA"}</h1>
+        <p className="text-sm text-slate-300">Waiting for your secure workspace session.</p>
+        <a className="text-sm text-violet-300 underline" href={import.meta.env.BASE_URL}>Return to AURA and start again</a>
+      </section>
+    </main>
+  );
+  if (!isSignedIn) return <AuthLanding />;
+  return <AuthProvider>{composioSession ? <ComposioVerification sessionUri={composioSession} /> : <ProductRoutes />}</AuthProvider>;
+}
+
 export default function App() {
   return (
     <QueryClientProvider client={queryClientInstance}>
       <Router basename={import.meta.env.BASE_URL}>
         <Routes>
           <Route path="/support/runs/:grantId" element={<RunSupport />} />
-          <Route path="*" element={<><Show when="signed-out"><AuthLanding /></Show><Show when="signed-in"><AuthProvider>{composioSession ? <ComposioVerification sessionUri={composioSession} /> : <ProductRoutes />}</AuthProvider></Show></>} />
+          <Route path="*" element={<AccountRoutes />} />
         </Routes>
       </Router>
       <UpdateNotice />
