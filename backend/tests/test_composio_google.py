@@ -297,6 +297,7 @@ def test_google_provider_aliases_use_exact_composio_route(slug):
 @pytest.mark.parametrize("slug", tuple(cg.PROVIDERS))
 async def test_google_new_canonical_route_never_falls_back(settings, monkeypatch, slug):
     from fastapi import HTTPException
+
     from app import main
     settings.composio_new_connections_enabled = True
     settings.composio_callback_verification_enabled = True
