@@ -2922,18 +2922,25 @@ async def create_connector_broker_session(
                 ToolConnection.slug == provider,
             )
         )
+    # New Google accounts must use Composio. Explicit reconnects and active
+    # legacy accounts retain their original provider and credentials.
+    google_target = composio_google.connection_provider(provider)
+    if (google_target and google_target != provider and not connection_id
+            and settings.composio_new_connections_enabled
+            and settings.composio_callback_verification_enabled
+            and not (selected_tool and getattr(selected_tool, "enabled", True))):
+        return await create_connector_broker_session(
+            provider=google_target, context=context, session=session
+        )
     selected_backend = (selected_tool.config or {}).get("managed_by") if selected_tool else None
     if provider in composio_google.PROVIDERS:
         if not selected_tool:
             if not (settings.composio_new_connections_enabled and settings.composio_callback_verification_enabled):
                 raise HTTPException(404, "Use the Google app in the marketplace.")
-            # A stale card can outlive a configuration change. Fall back only
-            # before creating any authorization grant, and only to the same app.
+            # Google consent stays on its dedicated Composio route. Never mint
+            # a grant on another backend when a config is stale or unavailable.
             if not await composio_google.auth_config_ready(settings, provider):
-                fallback = composio_google.canonical_provider(provider)
-                return await create_connector_broker_session(
-                    provider=fallback, context=context, session=session
-                )
+                raise HTTPException(503, "Google sign-in configuration could not be verified. Existing access was kept.")
         try:
             return await composio_google.start(session, context, provider, settings, selected_tool)
         except composio_google.GoogleConnectionError as exc:

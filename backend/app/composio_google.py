@@ -78,6 +78,24 @@ def canonical_provider(provider):
     return "google" if provider == WORKSPACE else provider.removesuffix("-composio")
 
 
+def connection_provider(provider):
+    """Map exact Google app identifiers to their dedicated Composio configuration."""
+    key = re.sub(r"[^a-z0-9]+", "-", str(provider).lower()).strip("-")
+    for slug, (toolkit, label, _, _) in PROVIDERS.items():
+        aliases = {slug, canonical_provider(slug),
+                   re.sub(r"[^a-z0-9]+", "-", toolkit.lower()).strip("-"),
+                   re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-").removesuffix("-composio")}
+        if slug == WORKSPACE:
+            aliases.update({"google-workspace", "google-workspace-composio"})
+        if slug == "youtube-composio":
+            aliases.add("youtube-data")
+        if slug == "google-data-studio-composio":
+            aliases.add("looker-studio")
+        if key in aliases:
+            return slug
+    return None
+
+
 HOSTS = {
     "www.googleapis.com", "gmail.googleapis.com", "openidconnect.googleapis.com",
     "docs.googleapis.com", "sheets.googleapis.com", "slides.googleapis.com",
