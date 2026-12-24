@@ -8,3 +8,40 @@ export function takeComposioSession(browser) {
   if (values.length !== 1 || !values[0] || values[0].length > 4096 || /\s|[\x00-\x1f\x7f]/.test(values[0])) return null;
   return values[0];
 }
+
+// Keep in sync with the backend's exact Google provider registry. The server
+// verifies account ownership, pending grant, auth config and identity before
+// reporting success. Never accept arbitrary provider or redirect values.
+const GOOGLE_CALLBACK_PROVIDERS = new Set([
+  "google-composio",
+  "google-ads-composio",
+  "gmail-composio",
+  "google-drive-composio",
+  "google-calendar-composio",
+  "google-docs-composio",
+  "google-sheets-composio",
+  "google-slides-composio",
+  "google-analytics-composio",
+  "google-business-profile-composio",
+  "youtube-analytics-composio",
+  "youtube-composio",
+  "google-search-console-composio",
+  "google-tasks-composio",
+  "google-meet-composio",
+  "google-chat-composio",
+  "google-classroom-composio",
+  "google-bigquery-composio",
+  "google-photos-composio",
+  "google-contacts-composio",
+  "google-adsense-composio",
+  "google-tag-manager-composio",
+  "google-admin-composio",
+  "google-keep-composio",
+  "google-data-studio-composio",
+  "google-cloud-console-composio",
+  "google-forms-composio",
+  "google-apps-script-composio"
+]);
+export function isComposioCallbackProvider(provider) {
+  return typeof provider === "string" && GOOGLE_CALLBACK_PROVIDERS.has(provider);
+}
