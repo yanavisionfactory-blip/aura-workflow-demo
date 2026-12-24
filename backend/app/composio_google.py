@@ -86,7 +86,7 @@ def connection_provider(provider):
                    re.sub(r"[^a-z0-9]+", "-", toolkit.lower()).strip("-"),
                    re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-").removesuffix("-composio")}
         if slug == WORKSPACE:
-            aliases.add("google-workspace")
+            aliases.update({"google-workspace", "google-workspace-composio"})
         if slug == "youtube-composio":
             aliases.add("youtube-data")
         if slug == "google-data-studio-composio":
