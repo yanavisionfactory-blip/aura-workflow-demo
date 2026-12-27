@@ -59,7 +59,7 @@ EXTENDED = {
     "google-tag-manager-composio": ("google_tag_manager", "Google Tag Manager", "https://tagmanager.googleapis.com/tagmanager/v2/accounts", "google-tag-manager.accounts.list", {}, "account"),
     "google-admin-composio": ("google_admin", "Google Admin", "https://admin.googleapis.com/admin/directory/v1/users", "google-admin.users.list", {"customer":"my_customer","maxResults":50}, "users"),
     "google-keep-composio": ("googlekeep", "Google Keep", "https://keep.googleapis.com/v1/notes", "google-keep.notes.list", {"pageSize":50}, "notes"),
-    "google-data-studio-composio": ("google_data_studio", "Google Data Studio", "https://datastudio.googleapis.com/v1/assets:search", "google-data-studio.assets.search", {"pageSize":50}, "assets"),
+    "google-data-studio-composio": ("google_data_studio", "Google Data Studio", "https://datastudio.googleapis.com/v1/assets:search", "google-data-studio.assets.search", {"assetTypes":"REPORT","pageSize":50}, "assets"),
     "google-cloud-console-composio": ("google_cloud_console", "Google Cloud Console", "https://cloudresourcemanager.googleapis.com/v1/projects", "google-cloud-console.projects.list", {"pageSize":50}, "projects"),
     "google-forms-composio": ("googleforms", "Google Forms", "https://www.googleapis.com/drive/v3/files", "google-forms.forms.list", {"q":"trashed=false and mimeType='application/vnd.google-apps.form'","fields":"nextPageToken,files(id,name)","pageSize":50}, "files"),
     "google-apps-script-composio": ("google_apps_script", "Google Apps Script", "https://www.googleapis.com/drive/v3/files", "google-apps-script.projects.list", {"q":"trashed=false and mimeType='application/vnd.google-apps.script'","fields":"nextPageToken,files(id,name)","pageSize":50}, "files"),
