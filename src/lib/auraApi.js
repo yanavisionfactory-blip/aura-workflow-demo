@@ -215,6 +215,7 @@ export async function createConnectorBrokerSession(provider, connectionId = null
   const params = new URLSearchParams();
   if (connectionId) params.set("connection_id", connectionId);
   if (options.salesforceSandbox) params.set("salesforce_sandbox", "true");
+  if (options.marketplaceSelection) params.set("marketplace_selection", "true");
   if (options.salesforceHost) params.set("salesforce_host", options.salesforceHost);
   const query = params.size ? `?${params.toString()}` : "";
   const session = await request(`/v1/connector-broker/${encodeURIComponent(provider)}/session${query}`, {
@@ -222,7 +223,7 @@ export async function createConnectorBrokerSession(provider, connectionId = null
     ...(provider === "salesforce" && signedInEmail && !connectionId
       ? { body: JSON.stringify({ login_hint: signedInEmail }) } : {}),
     signal: options.signal,
-    timeoutMs: CONNECTION_REQUEST_TIMEOUT_MS,
+    timeoutMs: provider.startsWith("composio-app-") ? 90000 : CONNECTION_REQUEST_TIMEOUT_MS,
   });
   const googleApps = {
     "google-sheets": "google_sheets", "google-docs": "google_docs",
@@ -554,7 +555,7 @@ async function authorizePipedreamConnector(provider, session, timeoutMs, control
 
 export async function authorizeConnectorBroker(
   provider,
-  { connection = null, timeoutMs = null, reservedWindow = null, sameTab = false, signal, onProgress, salesforceSandbox = false, salesforceHost } = {},
+  { connection = null, timeoutMs = null, reservedWindow = null, sameTab = false, signal, onProgress, salesforceSandbox = false, salesforceHost, marketplaceSelection = false } = {},
 ) {
   if (signal?.aborted) throw signal.reason;
   onProgress?.({ phase: "preparing" });
@@ -566,7 +567,7 @@ export async function authorizeConnectorBroker(
     for (let attempt = 0; ; attempt += 1) {
       if (rememberedWorkspaceId() !== workspace) throw new Error("Workspace changed. Start the connection again.");
       try {
-        session = await createConnectorBrokerSession(provider, connection?.id || null, { signal, salesforceSandbox, salesforceHost });
+        session = await createConnectorBrokerSession(provider, connection?.id || null, { signal, salesforceSandbox, salesforceHost, marketplaceSelection });
         break;
       } catch (error) {
         if (connection?.id || error.status !== 409 || error.details?.detail?.code !== "connector_certification_in_progress") throw error;
@@ -581,11 +582,12 @@ export async function authorizeConnectorBroker(
     if (reservedWindow && !reservedWindow.closed) reservedWindow.close();
     throw error;
   }
+  const resolvedProvider = session.provider || provider;
   if (session.backend === "nango" && session.mode === "reuse"
       && session.already_connected && session.external_connection_id && !session.connection_id) {
     if (reservedWindow && !reservedWindow.closed) reservedWindow.close();
     onProgress?.({ phase: "verifying" });
-    const saved = await syncManagedConnector(provider, { externalConnectionId: session.external_connection_id }, { signal });
+    const saved = await syncManagedConnector(resolvedProvider, { externalConnectionId: session.external_connection_id }, { signal });
     if (!saved.connected || !saved.tool_id) throw new Error("AURA could not yet verify the selected account.");
     session = { ...session, connection_id: saved.tool_id };
   }
@@ -601,7 +603,7 @@ export async function authorizeConnectorBroker(
     if (reservedWindow && !reservedWindow.closed) reservedWindow.close();
     // Match the broker grant's default lifetime: account sign-in and multiple
     // verification factors routinely take longer than the old two-minute wait.
-    return authorizePipedreamConnector(provider, session, timeoutMs ?? 15 * 60 * 1000, { signal, onProgress, salesforceSandbox });
+    return authorizePipedreamConnector(resolvedProvider, session, timeoutMs ?? 15 * 60 * 1000, { signal, onProgress, salesforceSandbox });
   }
   if (session.backend === "shopify_client_credentials") {
     if (reservedWindow && !reservedWindow.closed) reservedWindow.close();
@@ -628,7 +630,7 @@ export async function authorizeConnectorBroker(
     return { connected: true, managed: true, backend: session.backend, tool };
   }
   if (session.backend === "nango") {
-    return authorizeManagedConnector(provider, timeoutMs ?? 120000, reservedWindow, session, { signal, onProgress });
+    return authorizeManagedConnector(resolvedProvider, timeoutMs ?? 120000, reservedWindow, session, { signal, onProgress });
   }
   if (session.backend === "native" || session.backend === "zernio" || session.backend === "composio") {
     if (sameTab) {
