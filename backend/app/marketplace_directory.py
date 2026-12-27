@@ -6,6 +6,7 @@ from urllib.parse import urlencode
 from sqlalchemy import select
 
 from . import composio_google
+from .composio_generic import eligible_toolkit
 from .models import ManagedConnectorCatalog
 from .pipedream_connect import PipedreamClient, canonical_provider_slug, marketplace_entry
 
@@ -44,6 +45,9 @@ def composio_entry(item):
         "aliases": [slug, name],
         "categories": [value for value in categories if value],
         "source": "composio_directory",
+        "vendor_toolkit": slug,
+        "composio_managed_oauth": eligible_toolkit(item),
+        "tool_count_hint": meta.get("tools_count") if isinstance(meta.get("tools_count"), int) else 0,
         "connection_backend": "composio",
         "availability": "coming_soon",
         "connectable": False,
@@ -124,7 +128,8 @@ async def refresh_directory(session, source, settings):
         refreshed = row.refreshed_at
         if refreshed.tzinfo is None:
             refreshed = refreshed.replace(tzinfo=UTC)
-        if now - refreshed < REFRESH_INTERVAL:
+        metadata_ready = source != "composio" or all("vendor_toolkit" in entry for entry in (row.providers or []))
+        if now - refreshed < REFRESH_INTERVAL and metadata_ready:
             return None
     if source == "composio":
         if not settings.composio_api_key.get_secret_value().strip():

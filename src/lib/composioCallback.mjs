@@ -43,7 +43,8 @@ const GOOGLE_CALLBACK_PROVIDERS = new Set([
   "google-apps-script-composio"
 ]);
 export function isComposioCallbackProvider(provider) {
-  return typeof provider === "string" && GOOGLE_CALLBACK_PROVIDERS.has(provider);
+  return typeof provider === "string" && (GOOGLE_CALLBACK_PROVIDERS.has(provider)
+    || /^composio-app-[a-z0-9][a-z0-9-]{0,99}$/.test(provider));
 }
 
 // A failed callback may remain open; immediately release the waiting marketplace.
@@ -52,7 +53,7 @@ export function notifyComposioFailure(browser) {
   try {
     if (!browser.opener || browser.opener.closed) return false;
     browser.opener.postMessage({ source: "aura-oauth", provider: "installation", status: "error",
-      message: "Google access could not be verified. Your previous connection was kept. You can connect another app." }, browser.location.origin);
+      message: "App access could not be verified. Your previous connection was kept. You can connect another app." }, browser.location.origin);
     return true;
   } catch {
     // Browser isolation can remove the opener; the user can still return or cancel.
