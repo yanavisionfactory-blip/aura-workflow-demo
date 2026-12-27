@@ -155,7 +155,10 @@ for (const scenario of ["missing readback", "different route", "disabled", "unve
       })));
       assert.deepEqual(recovered, []);
       assert.equal(consent, 0);
-      assert.match(container.textContent, /AURA connection checklist/);
+      const prompt = container.querySelector('[aria-label="App access"]');
+      assert.match(prompt.textContent, /Connect Google Sheets to continue/);
+      assert.doesNotMatch(container.textContent, /AURA connection checklist/);
+      assert.equal(prompt.querySelector("details").open, false);
       assert.ok(![...container.querySelectorAll("button")].some((button) => button.textContent === "Start"));
     } finally {
       await act(async () => root.unmount());
@@ -198,7 +201,7 @@ test("an older blocked plan offers its existing Sheets account without another c
     })));
     const reuse = [...container.querySelectorAll("button")].find((button) => button.textContent === "Use connected Google Sheets");
     assert.ok(reuse);
-    assert.match(container.textContent, /Google Sheets is already connected/);
+    assert.match(container.textContent, /Update your plan to use Google Sheets/);
     assert.doesNotMatch(container.textContent, /More access needed/);
     assert.equal(revisions.length, 0, "viewing a saved plan never changes it automatically");
     await act(async () => Simulate.click(reuse));
@@ -213,7 +216,7 @@ test("an older blocked plan offers its existing Sheets account without another c
   }
 });
 
-test("the checklist cancels preparation, retries with a focusable sign-in window, and preserves the plan", async () => {
+test("the access prompt cancels preparation, retries with a focusable sign-in window, and preserves the plan", async () => {
   localStorage.setItem("aura_python_workspace_id", "test-workspace");
   localStorage.setItem("aura_active_python_run_id", "saved-run");
   const popups = [], signals = [], recovered = [], skipped = [];
@@ -254,30 +257,31 @@ test("the checklist cancels preparation, retries with a focusable sign-in window
     await act(async () => root.render(React.createElement(PlanView, {
       plan, onConnectionRecovered: (value) => recovered.push(value), onSkipTool: (value) => skipped.push(value),
     })));
-    assert.equal(button("Update Google Sheets access").disabled, false);
-    await act(async () => Simulate.click(button("Update Google Sheets access")));
+    assert.equal(button("Allow access").disabled, false);
+    await act(async () => Simulate.click(button("Allow access")));
     assert.match(container.textContent, /Preparing Google Sheets sign-in/);
-    assert.equal(button("Run without Google Sheets").disabled, true);
+    assert.equal(button("Remove Google Sheets from plan"), undefined);
     assert.equal(button("Cancel connection").disabled, false);
     await act(async () => Simulate.click(button("Cancel connection")));
     assert.equal(signals[0].aborted, true);
     assert.equal(popups[0].closed, true);
     assert.match(container.textContent, /Connection cancelled\. Your plan is unchanged/);
-    assert.equal(button("Update Google Sheets access").disabled, false);
-    assert.equal(button("Run without Google Sheets").disabled, false);
+    assert.equal(button("Allow access").disabled, false);
+    assert.equal(button("Remove Google Sheets from plan").disabled, false);
 
     await act(async () => finishFirstSession(Response.json(session)));
     assert.equal(popups.length, 1, "late session cannot reopen a cancelled window");
     assert.equal(popups[0].location.href, undefined);
-    await act(async () => Simulate.click(button("Update Google Sheets access")));
+    await act(async () => Simulate.click(button("Allow access")));
     assert.match(container.textContent, /Waiting for Google Sheets sign-in/);
-    assert.match(container.textContent, /Finish signing in and approving access in the window/);
+    assert.match(container.textContent, /Approve access in the sign-in window/);
     assert.equal(popups[1].location.href, session.connect_link);
     await act(async () => Simulate.click(button("Open sign-in window")));
     assert.equal(popups[1].focusCount, 1);
     await act(async () => Simulate.click(button("Cancel connection")));
     assert.equal(popups[1].closed, true);
-    await act(async () => Simulate.click(button("Run without Google Sheets")));
+    container.querySelector('[aria-label="App access"] summary').click();
+    await act(async () => Simulate.click(button("Remove Google Sheets from plan")));
     assert.deepEqual(skipped, ["Google Sheets"]);
     assert.deepEqual(recovered, [], "cancellation never resumes the workflow");
     assert.equal(JSON.stringify(plan), originalPlan);
@@ -324,14 +328,14 @@ test("a restored blocked plan discovers its dedicated Sheets route and recompile
       onRevisePlan: (...args) => { revisions.push(args); return new Promise((resolve) => { finishRevision = resolve; }); },
     })));
     assert.deepEqual(catalogQueries, ["Google Sheets"], "load only the app required by the plan");
+    container.querySelector('[aria-label="App access"] summary').click();
     assert.equal(button("Use dedicated Google Sheets connection").disabled, false);
     await act(async () => Simulate.click(button("Use dedicated Google Sheets connection")));
     assert.equal(revisions.length, 1);
     assert.deepEqual(revisions[0][1], { connectionRoutes: { docs: "google-docs", sheets: "google-sheets" } });
-    assert.match(container.textContent, /Updating your plan/);
-    assert.match(container.textContent, /Nothing will run before review/);
+    assert.match(container.textContent, /Updating your plan for review/);
     assert.equal(button("Cancel connection"), undefined, "plan rebuilding is not an OAuth attempt");
-    assert.equal(button("Use dedicated Google Sheets connection").disabled, true);
+    assert.equal(button("Use dedicated Google Sheets connection"), undefined);
     await act(async () => finishRevision({ ok: false, error: "The revised plan needs another review." }));
     assert.match(container.textContent, /The revised plan needs another review/);
     assert.equal(button("Use dedicated Google Sheets connection").disabled, false);
@@ -370,7 +374,8 @@ test("importing a PlanSwift export from a blocked plan requests a revision, neve
       onRevisePlan: (...args) => { revisions.push(args); return { ok: true }; },
       onConnectionRecovered: (...args) => resumed.push(args),
     })));
-    assert.ok([...container.querySelectorAll("button")].some(item => item.textContent === "Connect PlanSwift" && !item.disabled));
+    assert.ok([...container.querySelectorAll("button")].some(item => item.textContent === "Connect" && !item.disabled));
+    container.querySelector('[aria-label="App access"] summary').click();
     const button = [...container.querySelectorAll("button")].find(item => item.textContent === "Upload file" && !item.disabled);
     assert.ok(button);
     await act(async () => button.click());
