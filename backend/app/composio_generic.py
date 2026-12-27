@@ -17,7 +17,13 @@ from jsonschema.exceptions import SchemaError
 from sqlalchemy import select, update
 
 from . import composio_google
-from .models import BrokerCapabilityPack, CapabilityManifest, NativeOAuthAuthorization, ToolConnection, ToolKind
+from .models import (
+    BrokerCapabilityPack,
+    CapabilityManifest,
+    NativeOAuthAuthorization,
+    ToolConnection,
+    ToolKind,
+)
 from .pipedream_connect import _canonical, _pack_signature_payload, canonical_provider_slug, pack_signature_valid
 from .security import CredentialVault
 
@@ -43,9 +49,9 @@ class ComposioError(ValueError):
 
 def enabled(settings):
     return bool(settings.composio_api_key.get_secret_value().strip()
-                and settings.composio_new_connections_enabled
-                and settings.composio_callback_verification_enabled
-                and len(settings.connector_release_signing_key) >= 32)
+                and getattr(settings, "composio_new_connections_enabled", False)
+                and getattr(settings, "composio_callback_verification_enabled", False)
+                and len(getattr(settings, "connector_release_signing_key", "")) >= 32)
 
 
 def route_slug(toolkit):
@@ -60,7 +66,11 @@ def eligible_toolkit(toolkit):
     slug = toolkit.get("slug")
     if not isinstance(slug, str):
         return False
-    if slug in {definition[0] for definition in composio_google.PROVIDERS.values()}:
+    known_google = {"google", "youtubedata"}
+    for definition in composio_google.PROVIDERS.values():
+        known_google.update(re.sub(r"[^a-z0-9]", "", value.casefold()) for value in definition[:2])
+    if any(re.sub(r"[^a-z0-9]", "", value.casefold()) in known_google
+           for value in (slug, str(toolkit.get("name") or ""))):
         return False
     return (
         toolkit.get("type") == "native"
@@ -284,7 +294,7 @@ async def auth_config(settings, vendor, pack):
         if (item.get("is_composio_managed") is True and item.get("status") == "ENABLED"
                 and item.get("auth_scheme") == "OAUTH2" and (item.get("toolkit") or {}).get("slug") == vendor
                 and isinstance(config_id, str) and re.fullmatch(r"ac_[A-Za-z0-9_-]{1,140}", config_id)
-                and not item.get("proxy_config")
+                and not any((item.get("proxy_config") or {}).values())
                 and (not restricted or action_ids <= set(restricted))
                 and (not access or action_ids <= set(access))):
             return config_id
