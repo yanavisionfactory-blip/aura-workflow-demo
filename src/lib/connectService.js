@@ -135,6 +135,7 @@ async function connectToolAttempt(toolName, opts) {
       onProgress: opts.onProgress,
       salesforceSandbox: opts.salesforceSandbox,
       salesforceHost: opts.salesforceHost,
+      marketplaceSelection: marketplace,
     });
 
     if (result.redirecting) {
@@ -230,7 +231,7 @@ export async function testToolConnection(toolName, connectionId = null) {
   if (!pythonRuntimeEnabled) throw new Error("Connection testing requires the secure control plane.");
   const tool = await getToolConnection(toolName, connectionId);
   if (!tool) throw new Error(`${toolName} is not connected.`);
-  return testPythonConnection(tool.id, { checkServices: tool.slug === "google-composio" });
+  return testPythonConnection(tool.id, { checkServices: tool.slug === "google-composio" || tool.slug.startsWith("composio-app-") });
 }
 
 export async function disconnectTool(toolName, connectionId = null) {
