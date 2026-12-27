@@ -436,10 +436,10 @@ test("native authorization navigates a cross-origin popup and waits for the prov
   popup.location.href = "https://accounts.example.invalid/previous";
   let callbackSent = false;
   window.setTimeout = (callback) => {
-    window.listeners.get("message")({ source: {}, origin: window.location.origin,
-      data: { source: "aura-oauth", provider: "installation", status: "error" } });
     window.listeners.get("message")({ source: popup, origin: window.location.origin,
       data: { source: "aura-oauth", provider: "google", status: "success" } });
+    window.listeners.get("message")({ source: {}, origin: window.location.origin,
+      data: { source: "aura-oauth", provider: "installation", status: "error" } });
     callbackSent = true;
     callback();
   };
