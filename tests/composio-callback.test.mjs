@@ -56,7 +56,28 @@ test("marketplace can cancel a pending authorization and re-enable connector but
   const panel = readFileSync(new URL("../src/components/aura/ConnectionsPill.jsx", import.meta.url), "utf8");
   const callback = readFileSync(new URL("../src/lib/ComposioVerification.jsx", import.meta.url), "utf8");
   assert.match(panel, /signal: controller.signal/);
-  assert.match(panel, /connectAbortRef.current\?\.abort\(/);
-  assert.match(panel, /connectAbortRef.current = null;\s*setConnecting\(null\)/);
+  assert.match(panel, /connectAbortRef.current\?\.controller.abort\(/);
+  assert.match(panel, /finishMarketplaceAttempt\(connectAbortRef, attempt\)/);
+  assert.doesNotMatch(panel, /disabled=\{Boolean\(connecting\)/);
+  assert.match(panel, /Continue sign-in/);
   assert.match(callback, /notifyComposioFailure\(window\)/);
+});
+
+import { beginMarketplaceAttempt, finishMarketplaceAttempt } from "../src/lib/marketplaceConnectionAttempt.mjs";
+test("switching from Sheets to Docs cancels the former attempt without disabling the new one", () => {
+  const ref = { current: null };
+  const sheets = beginMarketplaceAttempt(ref, "google-sheets-composio");
+  assert.equal(beginMarketplaceAttempt(ref, sheets.key), null);
+  assert.equal(sheets.controller.signal.aborted, false);
+  const docs = beginMarketplaceAttempt(ref, "google-docs-composio");
+  assert.equal(sheets.controller.signal.aborted, true);
+  assert.equal(docs.controller.signal.aborted, false);
+  assert.equal(finishMarketplaceAttempt(ref, sheets), false);
+  assert.equal(ref.current, docs);
+  assert.equal(finishMarketplaceAttempt(ref, docs), true);
+  assert.equal(ref.current, null);
+});
+test("switching authentication does not accept an old popup's messages", () => {
+  const api = readFileSync(new URL("../src/lib/auraApi.js", import.meta.url), "utf8");
+  assert.match(api, /event.source !== popup \|\| event.origin !== window.location.origin/);
 });

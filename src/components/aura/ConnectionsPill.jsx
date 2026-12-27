@@ -1,4 +1,5 @@
 import { useRef, useCallback, useEffect, useMemo, useState } from "react";
+import { beginMarketplaceAttempt, finishMarketplaceAttempt } from "@/lib/marketplaceConnectionAttempt.mjs";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   ArrowLeft,
@@ -63,6 +64,8 @@ export default function ConnectionsPill() {
   const [catalogRevision, setCatalogRevision] = useState(0);
   const [connecting, setConnecting] = useState(null);
   const connectAbortRef = useRef(null);
+  const [connectionProgress, setConnectionProgress] = useState(null);
+  const [checking, setChecking] = useState(null);
   const [salesforceLink, setSalesforceLink] = useState(null);
   const [importNotice, setImportNotice] = useState("");
   const [requesting, setRequesting] = useState(null);
@@ -177,15 +180,14 @@ export default function ConnectionsPill() {
   useEffect(() => {
     setVisibleApps(120);
     setCheckNotice("");
+    setChecking(null);
     return () => { checkId.current++; };
   }, [connectOpen, tab, query]);
 
   const checkApp = async (tool) => {
-    if (connectAbortRef.current || connecting) return;
     const id = ++checkId.current;
     const active = () => checkId.current === id;
-    setConnecting(tool.rowKey || tool.name);
-    setError("");
+    setChecking(tool.rowKey || tool.name);
     setCheckNotice("");
     try {
       if (tool.certificationStatus === "setup_required") await refreshConnections({ force: true });
@@ -196,20 +198,28 @@ export default function ConnectionsPill() {
       if (active()) setError(`Could not check ${tool.name}. Please retry.`);
     } finally {
       setCatalogRevision(value => value + 1);
-      setConnecting(null);
+      if (active()) setChecking(null);
     }
   };
 
   const connect = async (tool, inputMode, { salesforceSandbox = false, salesforceHost } = {}) => {
-    if (connectAbortRef.current || connecting || (isMetaConnection(tool) && !connectionsLoaded) || !tool.connectable
+    if ((isMetaConnection(tool) && !connectionsLoaded) || !tool.connectable
       || (inputMode !== "upload" && (tool.connectionId || (tool.isConnected ?? connected[tool.name])))) return;
-    const controller = new AbortController();
-    connectAbortRef.current = controller;
-    setConnecting(tool.rowKey || tool.name);
+    const key = tool.rowKey || tool.name;
+    const attempt = beginMarketplaceAttempt(connectAbortRef, key);
+    if (!attempt) { connectionProgress?.focus?.(); return; }
+    const { controller } = attempt;
+    setConnecting(key);
+    setConnectionProgress({ phase: "preparing", name: tool.name });
     setError("");
     setCheckNotice("");
     try {
-      const result = await connectTool(tool.name, { provider: tool.provider, marketplaceSelection: !isMetaConnection(tool), inputMode, salesforceSandbox, salesforceHost, signal: controller.signal });
+      const result = await connectTool(tool.name, { provider: tool.provider, marketplaceSelection: !isMetaConnection(tool), inputMode, salesforceSandbox, salesforceHost, signal: controller.signal, onProgress: (progress) => {
+        if (connectAbortRef.current === attempt && !controller.signal.aborted) {
+          setConnectionProgress(previous => ({ ...previous, ...progress, focus: progress.focus || null, name: tool.name }));
+        }
+      } });
+      if (connectAbortRef.current !== attempt || controller.signal.aborted) return;
       if (result.inputAttached) {
         setImportNotice(`${result.document.name} is ready for your next workflow. This is an imported snapshot, not a live app connection.`);
         setTab("documents");
@@ -221,11 +231,11 @@ export default function ConnectionsPill() {
       }
       await refreshConnections();
     } catch (cause) {
-      setError(cause.message || `Could not connect ${tool.name}.`);
+      if (connectAbortRef.current === attempt) setError(cause.message || `Could not connect ${tool.name}.`);
     } finally {
-      if (connectAbortRef.current === controller) {
-        connectAbortRef.current = null;
+      if (finishMarketplaceAttempt(connectAbortRef, attempt)) {
         setConnecting(null);
+        setConnectionProgress(null);
       }
     }
   };
@@ -434,7 +444,14 @@ export default function ConnectionsPill() {
               </div>
 
               {error && <p className="mx-5 mt-3 rounded-lg border border-red-400/20 bg-red-400/5 p-2 text-xs text-red-400">{error}</p>}
-              {connecting && connectAbortRef.current && <div role="status" className="mx-5 mt-3 flex items-center justify-between gap-3 rounded-lg border border-white/10 p-2 text-xs text-muted-foreground"><span>Waiting for app connection.</span><button type="button" onClick={() => connectAbortRef.current?.abort(new Error("Connection cancelled. Your existing connections were kept."))} className="shrink-0 rounded-md px-2 py-1 font-medium text-primary hover:bg-primary/10">Cancel connection</button></div>}
+              {connecting && connectionProgress && <div role="status" className="mx-5 mt-3 rounded-lg border border-white/10 p-3 text-xs text-muted-foreground">
+                <p>{connectionProgress.phase === "preparing" ? `Preparing ${connectionProgress.name} sign-in…` : connectionProgress.phase === "verifying" ? `Verifying ${connectionProgress.name} access…` : `Complete ${connectionProgress.name} sign-in in its authorization window.`}</p>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  {connectionProgress.focus && <button type="button" onClick={() => connectionProgress.focus()} className="rounded-md px-2 py-1 font-medium text-primary hover:bg-primary/10">Return to sign-in</button>}
+                  <button type="button" onClick={() => connectAbortRef.current?.controller.abort(new Error("Connection cancelled. Your existing connections were kept."))} className="rounded-md px-2 py-1 font-medium text-primary hover:bg-primary/10">Cancel connection</button>
+                </div>
+                <p className="mt-1">Connecting another app cancels this attempt, not your existing connections.</p>
+              </div>}
               {checkNotice && <p role="status" className="mx-5 mt-3 text-xs text-muted-foreground">{checkNotice}</p>}
               {importNotice && documents.some((doc) => doc.source_app === "planswift") && <p role="status" className="mx-5 mt-3 rounded-lg border border-primary/20 bg-primary/5 p-3 text-sm">{importNotice}</p>}
               {appPreset && <p role="status" className="mx-5 mt-3 rounded-lg border border-primary/20 bg-primary/5 p-3 text-xs text-muted-foreground">{appPreset.message}</p>}
@@ -455,6 +472,9 @@ export default function ConnectionsPill() {
                   <div className="flex-1 space-y-1 overflow-y-auto px-3 pb-4">
                     {marketplace.slice(0, visibleApps).map((tool) => {
                       const isConnected = tool.isConnected ?? Boolean(connected[tool.name]);
+                      const rowKey = tool.rowKey || tool.name;
+                      const isConnecting = connecting === rowKey;
+                      const canResume = isConnecting && Boolean(connectionProgress?.focus);
                       return (
                         <div key={tool.rowKey || `${tool.provider}:${tool.name}`} data-connection-row={tool.rowKey} className={`flex items-center gap-3 rounded-xl p-2.5 transition-colors hover:bg-white/5 ${tool.provider === "planswift" ? "flex-wrap" : ""}`}>
                           <div className="flex h-9 w-9 items-center justify-center overflow-hidden rounded-lg border border-white/8 bg-secondary text-base">
@@ -469,9 +489,9 @@ export default function ConnectionsPill() {
                               {tool.connectionId || isConnected ? (
                                 <button type="button" onClick={() => openConnectionManager(tool)} className="flex items-center gap-1 rounded-lg border border-white/15 px-3 py-2 text-sm">{isConnected && <Check className="h-4 w-4 text-emerald-400" />}Manage</button>
                               ) : (
-                                <button type="button" onClick={() => connect(tool)} disabled={Boolean(connecting)} className="flex items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"><Link2 className="h-4 w-4" />Connect</button>
+                                <button type="button" onClick={() => connect(tool)} disabled={isConnecting && !canResume} className="flex items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"><Link2 className="h-4 w-4" />Connect</button>
                               )}
-                              <button type="button" onClick={() => connect(tool, "upload")} disabled={Boolean(connecting)} className="flex items-center gap-1.5 rounded-lg border border-white/20 px-3 py-2 text-sm hover:bg-white/5 disabled:opacity-50"><Paperclip className="h-4 w-4" />Upload file</button>
+                              <button type="button" onClick={() => connect(tool, "upload")} disabled={isConnecting && !canResume} className="flex items-center gap-1.5 rounded-lg border border-white/20 px-3 py-2 text-sm hover:bg-white/5 disabled:opacity-50"><Paperclip className="h-4 w-4" />Upload file</button>
                             </div>
                           ) : tool.connectionId || isConnected ? (
                             <div className="flex flex-wrap items-center gap-2">
@@ -485,18 +505,18 @@ export default function ConnectionsPill() {
                             </button>
                           ) : tool.connectable ? (
                             <div className="flex flex-col items-end">
-                              <button type="button" onClick={() => connect(tool)} disabled={Boolean(connecting) || (isMetaConnection(tool) && !connectionsLoaded)} className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary/10 disabled:opacity-50">
-                                {connecting === (tool.rowKey || tool.name) ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}{connecting === (tool.rowKey || tool.name) ? "Opening…" : "Connect"}
+                              <button type="button" onClick={() => connect(tool)} disabled={(isConnecting && !canResume) || (isMetaConnection(tool) && !connectionsLoaded)} className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary/10 disabled:opacity-50">
+                                {isConnecting && !canResume ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}{canResume ? "Continue sign-in" : isConnecting ? (connectionProgress?.phase === "verifying" ? "Verifying…" : "Opening…") : "Connect"}
                               </button>
                               {tool.connectionBackend === "pipedream" && /^salesforce(?:[-_]rest[-_]api)?(?:[-_]mcp)?$/.test(tool.provider) && (
-                                <button type="button" onClick={() => connect(tool, undefined, { salesforceSandbox: true })} disabled={Boolean(connecting)}
+                                <button type="button" onClick={() => connect(tool, undefined, { salesforceSandbox: true })} disabled={isConnecting && !canResume}
                                   className="rounded-lg px-2.5 py-1.5 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50">
                                   Use a test account
                                 </button>
                               )}
                               {tool.provider === "salesforce" && tool.connectionBackend === "nango" && (
                                 salesforceLink === null ? (
-                                  <button type="button" onClick={() => setSalesforceLink("")} disabled={Boolean(connecting)}
+                                  <button type="button" onClick={() => setSalesforceLink("")} disabled={isConnecting && !canResume}
                                     className="rounded-lg px-2.5 py-1.5 text-xs text-muted-foreground hover:text-foreground">Use company link</button>
                                 ) : (
                                   <form className="mt-1 flex flex-wrap items-center justify-end gap-1" onSubmit={(event) => {
@@ -509,7 +529,7 @@ export default function ConnectionsPill() {
                                     <input autoFocus aria-label="Salesforce company link" placeholder="Salesforce company link"
                                       value={salesforceLink} onChange={(event) => setSalesforceLink(event.target.value)}
                                       className="min-w-0 w-40 rounded-md border border-white/20 bg-background px-2 py-1 text-xs" />
-                                    <button type="submit" disabled={!salesforceLink.trim() || Boolean(connecting)}
+                                    <button type="submit" disabled={!salesforceLink.trim() || (isConnecting && !canResume)}
                                       className="px-2 py-1 text-xs text-primary disabled:opacity-50">Continue</button>
                                     <button type="button" onClick={() => setSalesforceLink(null)}
                                       className="px-2 py-1 text-xs text-muted-foreground">Cancel</button>
@@ -518,9 +538,9 @@ export default function ConnectionsPill() {
                               )}
                             </div>
                           ) : (
-                            <button type="button" onClick={() => checkApp(tool)} disabled={Boolean(connecting)}
+                            <button type="button" onClick={() => checkApp(tool)} disabled={checking === rowKey}
                               className="shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-medium text-primary hover:bg-primary/10 disabled:opacity-50">
-                              {connecting === (tool.rowKey || tool.name) ? "Checking…" : "Check availability"}
+                              {checking === rowKey ? "Checking…" : "Check availability"}
                             </button>
                           )}
                         </div>
