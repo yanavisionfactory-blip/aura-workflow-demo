@@ -216,7 +216,7 @@ export default function ConnectionsPill() {
     try {
       const result = await connectTool(tool.name, { provider: tool.provider, marketplaceSelection: !isMetaConnection(tool), inputMode, salesforceSandbox, salesforceHost, signal: controller.signal, onProgress: (progress) => {
         if (connectAbortRef.current === attempt && !controller.signal.aborted) {
-          setConnectionProgress(previous => ({ ...previous, ...progress, name: tool.name }));
+          setConnectionProgress(previous => ({ ...previous, ...progress, focus: progress.focus || null, name: tool.name }));
         }
       } });
       if (connectAbortRef.current !== attempt || controller.signal.aborted) return;
