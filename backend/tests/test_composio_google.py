@@ -268,6 +268,19 @@ async def test_extended_google_contracts(settings, monkeypatch, slug):
 
 
 @pytest.mark.asyncio
+async def test_data_studio_search_requires_exactly_one_asset_type(settings, monkeypatch):
+    ref = reference(settings, "google-data-studio-composio")
+    async def capture(received_ref, method, url, *, params):
+        assert received_ref == ref
+        assert method == "GET"
+        assert url == "https://datastudio.googleapis.com/v1/assets:search"
+        assert params == {"assetTypes": "REPORT", "pageSize": 50}
+        return {"assets": []}
+    monkeypatch.setattr(cg, "proxy", capture)
+    assert await cg.extra_operation(ref, "google-data-studio.assets.search", {}) == {"assets": []}
+
+
+@pytest.mark.asyncio
 async def test_youtube_analytics_report_is_bounded_and_read_only(settings, monkeypatch):
     from datetime import UTC, datetime, timedelta
     ref = reference(settings, "youtube-analytics-composio")
