@@ -1,7 +1,9 @@
 """Explicit connector choices change a draft, never an existing account grant."""
 
-from .connection_families import capability_family
+import re
 
+from .connection_families import capability_family
+from .request_contracts import user_request_text
 
 _BROKER_PRIORITY = {"composio": 0, "composio_generic": 0, "nango": 1, "pipedream": 2}
 
@@ -20,9 +22,6 @@ def _prefer_verified_broker_routes(prompt, inventory, connected_inventory, manif
     This is not permission to rewrite a reviewed step or retry a write on
     another connector. Explicit operations remain pinned.
     """
-    import re
-    from .request_contracts import user_request_text
-
     requested = user_request_text(prompt)
     grants = {item["slug"]: item for item in connected_inventory}
     groups = {}
