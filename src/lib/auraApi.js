@@ -216,6 +216,7 @@ export async function createConnectorBrokerSession(provider, connectionId = null
   if (connectionId) params.set("connection_id", connectionId);
   if (options.salesforceSandbox) params.set("salesforce_sandbox", "true");
   if (options.marketplaceSelection) params.set("marketplace_selection", "true");
+  if (options.marketplaceBackend) params.set("marketplace_backend", options.marketplaceBackend);
   if (options.salesforceHost) params.set("salesforce_host", options.salesforceHost);
   const query = params.size ? `?${params.toString()}` : "";
   const session = await request(`/v1/connector-broker/${encodeURIComponent(provider)}/session${query}`, {
@@ -555,7 +556,7 @@ async function authorizePipedreamConnector(provider, session, timeoutMs, control
 
 export async function authorizeConnectorBroker(
   provider,
-  { connection = null, timeoutMs = null, reservedWindow = null, sameTab = false, signal, onProgress, salesforceSandbox = false, salesforceHost, marketplaceSelection = false } = {},
+  { connection = null, timeoutMs = null, reservedWindow = null, sameTab = false, signal, onProgress, salesforceSandbox = false, salesforceHost, marketplaceSelection = false, marketplaceBackend } = {},
 ) {
   if (signal?.aborted) throw signal.reason;
   onProgress?.({ phase: "preparing" });
@@ -567,7 +568,7 @@ export async function authorizeConnectorBroker(
     for (let attempt = 0; ; attempt += 1) {
       if (rememberedWorkspaceId() !== workspace) throw new Error("Workspace changed. Start the connection again.");
       try {
-        session = await createConnectorBrokerSession(provider, connection?.id || null, { signal, salesforceSandbox, salesforceHost, marketplaceSelection });
+        session = await createConnectorBrokerSession(provider, connection?.id || null, { signal, salesforceSandbox, salesforceHost, marketplaceSelection, marketplaceBackend });
         break;
       } catch (error) {
         if (connection?.id || error.status !== 409 || error.details?.detail?.code !== "connector_certification_in_progress") throw error;

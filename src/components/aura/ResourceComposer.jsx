@@ -164,7 +164,7 @@ export default function ResourceComposer({ open, onClose, onAddTool, onAddAgent,
     setNotice("");
     setConnectionError("");
     try {
-      const result = await connectTool(name, { provider: tool.provider, inputMode });
+      const result = await connectTool(name, { provider: tool.provider, inputMode, marketplaceSelection: true });
       if (result.inputAttached) { onAddDocument?.(result.document); setTab("docs"); }
       return result;
     } catch (error) {

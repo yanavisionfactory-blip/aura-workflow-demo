@@ -182,12 +182,13 @@ function mergeCatalogEntry(left, right) {
   const primary = preferEntry(left, right);
   const routes = new Map();
   [...(left.routes || []), ...(right.routes || [])].forEach((route) => {
-    const current = routes.get(route.provider);
+    const routeKey = `${route.provider}:${route.connectionBackend}`;
+    const current = routes.get(routeKey);
     const primaryMatch = route.provider === primary.provider && route.connectionBackend === primary.connectionBackend;
     const currentPrimary = current?.provider === primary.provider && current?.connectionBackend === primary.connectionBackend;
     if (!current || (route.connectable && (!current.connectable || primaryMatch ||
       (!currentPrimary && (backendPriority[route.connectionBackend] ?? 8) < (backendPriority[current.connectionBackend] ?? 8))))) {
-      routes.set(route.provider, route);
+      routes.set(routeKey, route);
     }
   });
   const connectable = left.connectable || right.connectable;
@@ -341,7 +342,7 @@ export function marketplaceConnectionRoute(toolName) {
   const narrowGoogle = canonical === "gmail" || canonical === "youtube" || canonical.startsWith("google-") && canonical !== "google-workspace";
   const routes = (entry.routes || []).filter(route => route.connectable &&
     !(narrowGoogle && ["google", "google-composio"].includes(route.provider)));
-  const route = routes.find(candidate => candidate.provider === entry.provider)
+  const route = routes.find(candidate => candidate.provider === entry.provider && candidate.connectionBackend === entry.connectionBackend)
     || routes.sort((a, b) => (backendPriority[a.connectionBackend] ?? 8) - (backendPriority[b.connectionBackend] ?? 8))[0];
   return route ? { entry, route } : null;
 }
@@ -392,4 +393,18 @@ export async function checkMarketplaceApp(tool, discover, active, wait) {
     if (attempt < 10) await wait(2000);
   }
   return `AURA is still checking ${tool.name}. You can retry in a moment.`;
+}
+
+ // An alternate sign-in is always a separate user choice; never replay consent
+ // or fall back silently after a provider's authorization response.
+export function marketplaceFallbackRoutes(entry) {
+  if (!entry || !["composio", "nango"].includes(entry.connectionBackend)) return [];
+  const priority = entry.connectionBackend === "composio" ? ["nango", "pipedream"] : ["pipedream"];
+  const narrowGoogle = entry.canonicalProvider === "gmail" || entry.canonicalProvider === "youtube"
+    || entry.canonicalProvider?.startsWith("google-") && entry.canonicalProvider !== "google-workspace";
+  return priority.flatMap(backend => (entry.routes || []).filter(route =>
+    route.connectable && route.connectionBackend === backend
+    && (route.connectionStrategy === "oauth" || backend === "nango" && !route.connectionStrategy)
+    && !(narrowGoogle && ["google", "google-composio", "google-workspace"].includes(route.provider))
+  ).slice(0, 1));
 }

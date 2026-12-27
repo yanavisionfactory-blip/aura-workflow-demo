@@ -26,6 +26,7 @@ import {
   ensurePlanConnectionRoute,
   ensureMarketplaceConnectionRoute,
   marketplaceConnectionRoute,
+  marketplaceFallbackRoutes,
   providerForTool,
   replaceToolCatalog,
 } from "@/lib/toolCatalog";
@@ -84,10 +85,10 @@ async function connectToolAttempt(toolName, opts) {
     const marketplace = Boolean(opts.marketplaceSelection && !opts.connectionId);
     const current = marketplace ? marketplaceConnectionRoute(toolName) : null;
     const knownEntry = current?.entry || catalogEntryFor(toolName);
-    const knownRoute = current?.route || knownEntry?.routes?.find((route) => route.provider === requestedProvider);
+    const knownRoute = opts.marketplaceBackend ? marketplaceFallbackRoutes(knownEntry).find(route => route.provider === requestedProvider && route.connectionBackend === opts.marketplaceBackend) : current?.route || knownEntry?.routes?.find((route) => route.provider === requestedProvider);
     const knownAccount = opts.connectionId
       ? hydratedTools?.find((tool) => tool.id === opts.connectionId) : null;
-    const knownProvider = knownAccount?.slug || current?.route.provider || requestedProvider || knownEntry?.provider;
+    const knownProvider = knownAccount?.slug || knownRoute?.provider || requestedProvider || knownEntry?.provider;
     const knownBackend = knownAccount?.connection_backend || knownRoute?.connectionBackend || knownEntry?.connectionBackend;
     if (knownProvider === "planswift" && opts.inputMode === "upload" && !opts.connectionId) {
       const choice = await takeoffImportDialog(previewTakeoffImport, opts.signal);
@@ -107,10 +108,10 @@ async function connectToolAttempt(toolName, opts) {
       throw new Error(`${toolName} is not available as a verified one-click connector yet. ` +
         "Your work remains saved and no API key or MCP setup is required from you.");
     }
-    const requestedRoute = selected?.route || entry.routes?.find(
+    const requestedRoute = opts.marketplaceBackend ? marketplaceFallbackRoutes(entry).find(route => route.provider === requestedProvider && route.connectionBackend === opts.marketplaceBackend) : selected?.route || entry.routes?.find(
       (route) => route.provider === requestedProvider && route.connectable
     );
-    if (!marketplace && requestedProvider && !requestedRoute) {
+    if ((opts.marketplaceBackend || !marketplace) && requestedProvider && !requestedRoute) {
       throw new Error(`${toolName} needs its exact plan connection. This connector route is not available for one-click access yet.`);
     }
     const provider = requestedRoute?.provider || entry.provider;
@@ -122,6 +123,9 @@ async function connectToolAttempt(toolName, opts) {
       signal,
     }));
     if (opts.signal.aborted) throw opts.signal.reason;
+    if (opts.marketplaceBackend && existing && existing.connection_backend !== opts.marketplaceBackend) {
+      throw new Error("This saved account uses a different sign-in method. Existing access was kept.");
+    }
     const authorizationProvider = existing?.slug || provider;
     const backend = existing?.connection_backend || requestedRoute?.connectionBackend || entry.connectionBackend;
     const sameTab = usesSameTabAuthorization(authorizationProvider, existing);
@@ -136,6 +140,7 @@ async function connectToolAttempt(toolName, opts) {
       salesforceSandbox: opts.salesforceSandbox,
       salesforceHost: opts.salesforceHost,
       marketplaceSelection: marketplace,
+      marketplaceBackend: opts.marketplaceBackend,
     });
 
     if (result.redirecting) {

@@ -186,3 +186,47 @@ async def test_first_login_uses_signed_same_app_route_during_broker_failure(
         card = main._connection_availability({"connection_backend": "pipedream",
             "connectable": True, "routes": [{"provider": provider, "connectable": True}]})
         assert not card["connectable"] and not card["routes"][0]["connectable"]
+
+
+@pytest.mark.parametrize("provider", ["gmail-composio", "google-slides-composio", "google-drive-composio"])
+def test_marketplace_alternatives_are_exact_and_prioritized(provider):
+    app = provider.removesuffix("-composio")
+    routes = [
+        {"provider": app, "connection_backend": "pipedream", "connection_strategy": "oauth", "connectable": True},
+        {"provider": "google", "connection_backend": "nango", "connection_strategy": "oauth", "connectable": True},
+        {"provider": app, "connection_backend": "nango", "connection_strategy": "oauth", "connectable": True},
+        {"provider": app, "connection_backend": "pipedream", "connection_strategy": "secure_credentials", "connectable": True},
+        {"provider": app, "connection_backend": "nango", "connection_strategy": "oauth", "connectable": False},
+    ]
+    result = main._marketplace_oauth_alternatives({"routes": routes}, provider)
+    assert [(r["provider"], r["connection_backend"]) for r in result] == [(app, "nango"), (app, "pipedream")]
+
+
+async def test_marketplace_explicit_alternative_rejects_unavailable_route(monkeypatch, database):
+    monkeypatch.setattr(main, "managed_connector_status", AsyncMock(return_value={"catalog": []}))
+    async with database() as session:
+        with pytest.raises(HTTPException) as exc:
+            await main.create_connector_broker_session(
+                "gmail", context=main.TenantContext("workspace", "user", "owner"), session=session,
+                marketplace_selection=True, marketplace_backend="nango")
+        assert exc.value.status_code == 409
+
+
+async def test_marketplace_preflight_never_replaces_existing_and_can_use_distinct_pipedream_route(monkeypatch):
+    card = {"canonical_provider": "slack", "provider": "composio-app-slack", "routes": [
+        {"provider": "slack", "connection_backend": "nango", "connection_strategy": "oauth", "connectable": True},
+        {"provider": "slack-pipedream", "connection_backend": "pipedream", "connection_strategy": "oauth", "connectable": True},
+    ]}
+    monkeypatch.setattr(main, "managed_connector_status", AsyncMock(return_value={"catalog": [card]}))
+    start = AsyncMock(return_value={"backend": "pipedream"})
+    monkeypatch.setattr(main, "create_connector_broker_session", start)
+    session = SimpleNamespace(scalar=AsyncMock(side_effect=[SimpleNamespace(), None]))
+    context = main.TenantContext("workspace", "user", "owner")
+    assert await main._marketplace_preflight_fallback(context, session, "composio-app-slack", "slack") == {"backend": "pipedream"}
+    start.assert_awaited_once_with(provider="slack-pipedream", context=context, session=session,
+                                   marketplace_selection=True, marketplace_backend="pipedream")
+    start.reset_mock()
+    session.scalar = AsyncMock(return_value=None)
+    assert await main._marketplace_preflight_fallback(context, session, "slack", after_nango=True) == {"backend": "pipedream"}
+    start.assert_awaited_once_with(provider="slack-pipedream", context=context, session=session,
+                                   marketplace_selection=True, marketplace_backend="pipedream")
