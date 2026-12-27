@@ -29,6 +29,9 @@ def canonical_plan_hash(plan: dict) -> str:
 
 def operation_scope(operation: str) -> str:
     normalized = operation.lower()
+    parts = normalized.split(".", 2)
+    if len(parts) == 3 and parts[1] in {"composio-read", "composio-write", "composio-destructive"}:
+        return parts[1].removeprefix("composio-")
     # These released components execute GAQL SELECT queries. Their "create"
     # name describes the returned report, not a write to the ad account.
     if normalized in REPORT_RESOURCES:
