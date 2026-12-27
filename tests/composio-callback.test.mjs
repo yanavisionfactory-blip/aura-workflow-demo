@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { takeComposioSession, isComposioCallbackProvider } from "../src/lib/composioCallback.mjs";
+import { takeComposioSession, isComposioCallbackProvider, notifyComposioFailure } from "../src/lib/composioCallback.mjs";
 
 function browser(url) {
   const changes = [];
@@ -33,4 +33,30 @@ test("callback accepts every exact Google provider registered by the backend", (
   assert.ok(providers.includes("youtube-analytics-composio"));
   for (const provider of providers) assert.equal(isComposioCallbackProvider(provider), true, provider);
   for (const provider of ["gmail", "google", "unknown-composio", "google-composio/other", null, {}]) assert.equal(isComposioCallbackProvider(provider), false);
+});
+
+test("failed Google callback immediately releases the same-origin marketplace waiter", () => {
+  const messages = [];
+  const b = { location: { origin: "https://aura.example" }, opener: { closed: false, postMessage: (...args) => messages.push(args) } };
+  assert.equal(notifyComposioFailure(b), true);
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0][1], "https://aura.example");
+  assert.deepEqual(Object.keys(messages[0][0]).sort(), ["message", "provider", "source", "status"]);
+  assert.equal(messages[0][0].source, "aura-oauth");
+  assert.equal(messages[0][0].provider, "installation");
+  assert.equal(messages[0][0].status, "error");
+});
+test("failed callback is safe without a usable opener", () => {
+  const location = { origin: "https://aura.example" };
+  assert.equal(notifyComposioFailure({ location }), false);
+  assert.equal(notifyComposioFailure({ location, opener: { closed: true } }), false);
+  assert.equal(notifyComposioFailure({ location, opener: { closed: false, postMessage() { throw new Error("isolated"); } } }), false);
+});
+test("marketplace can cancel a pending authorization and re-enable connector buttons", () => {
+  const panel = readFileSync(new URL("../src/components/aura/ConnectionsPill.jsx", import.meta.url), "utf8");
+  const callback = readFileSync(new URL("../src/lib/ComposioVerification.jsx", import.meta.url), "utf8");
+  assert.match(panel, /signal: controller.signal/);
+  assert.match(panel, /connectAbortRef.current\?\.abort\(/);
+  assert.match(panel, /connectAbortRef.current = null;\s*setConnecting\(null\)/);
+  assert.match(callback, /notifyComposioFailure\(window\)/);
 });
