@@ -260,6 +260,21 @@ def descriptor(pack, entry):
             "setup_hint": "Sign in with Composio · Versioned actions", "execution_backend": "composio_tool"}
 
 
+async def catalog(session, settings, directory):
+    offers = [item for entry in directory if (item := offer(entry, settings))]
+    if not offers:
+        return []
+    packs = (await session.scalars(select(BrokerCapabilityPack).where(
+        BrokerCapabilityPack.backend == "composio", BrokerCapabilityPack.status == "released",
+    ).order_by(BrokerCapabilityPack.version.desc()))).all()
+    by_provider = {}
+    for pack in packs:
+        if pack.provider_slug not in by_provider and pack_signature_valid(pack, settings):
+            by_provider[pack.provider_slug] = pack
+    return [descriptor(by_provider[item["provider"]], item) if item["provider"] in by_provider else item
+            for item in offers]
+
+
 async def auth_config(settings, vendor, pack):
     action_ids = {item["transport"]["tool_slug"] for item in pack.definition["capabilities"]}
     async for item in _pages(settings, "/auth_configs", {"toolkit_slug": vendor, "is_composio_managed": "true", "limit": 100}):
