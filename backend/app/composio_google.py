@@ -9,7 +9,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
 import jwt
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 
 from .config import get_settings
 from .db import set_tenant_context
@@ -537,10 +537,12 @@ async def finish_verified(session, settings, context, session_uri):
         TenantMembership.active.is_(True),
     )):
         raise GoogleConnectionError("Google authorization expired. Please start again.")
+    from . import composio_generic
     # Lock this user's grants before consuming the vendor's single-use session.
     pending = (await session.scalars(select(NativeOAuthAuthorization).where(
         NativeOAuthAuthorization.workspace_id == wid, NativeOAuthAuthorization.subject == subject,
-        NativeOAuthAuthorization.provider.in_(tuple(PROVIDERS)),
+        or_(NativeOAuthAuthorization.provider.in_(tuple(PROVIDERS)),
+            NativeOAuthAuthorization.provider.startswith(composio_generic.PREFIX)),
         NativeOAuthAuthorization.consumed.is_(False),
         NativeOAuthAuthorization.expires_at > datetime.now(UTC),
     ).order_by(NativeOAuthAuthorization.id).with_for_update())).all()
@@ -552,6 +554,10 @@ async def finish_verified(session, settings, context, session_uri):
     account = account_id(result.get("connected_account_id"))
     provider = next((slug for slug, config in PROVIDERS.items()
                      if config[0] == result.get("toolkit_slug")), None)
+    if provider is None:
+        return await composio_generic.finish_pending(
+            session, settings, context, pending, account, result.get("toolkit_slug")
+        )
     grant = next((item for item in pending if item.id == verified_binding(account)
                   and item.provider == provider), None)
     if not grant:
