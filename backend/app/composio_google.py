@@ -26,9 +26,9 @@ ROOT = "https://backend.composio.dev/api/v3.1"
 WORKSPACE = "google-composio"
 ADS = "google-ads-composio"
 PROVIDERS = {
-    WORKSPACE: ("googlesuper", "Google Workspace (Composio)", "composio_google_auth_config",
+    WORKSPACE: ("googlesuper", "Google Workspace", "composio_google_auth_config",
                 "Gmail, Drive, Docs, Sheets, Calendar, Slides and read-only Google Analytics"),
-    ADS: ("googleads", "Google Ads (Composio)", "composio_ads_auth_config",
+    ADS: ("googleads", "Google Ads", "composio_ads_auth_config",
           "List accessible accounts and read campaign performance"),
 }
 INDIVIDUAL = {
@@ -124,10 +124,19 @@ async def auth_config_ready(settings, provider):
         config = await request(settings, "GET", "/auth_configs/" + config_id, timeout=5)
     except GoogleConnectionError:
         return False
+    if not isinstance(config.get("toolkit"), dict):
+        return False
     return bool(config.get("id") == config_id
                 and (config.get("toolkit") or {}).get("slug") == toolkit
                 and config.get("auth_scheme") == "OAUTH2"
                 and config.get("status") == "ENABLED")
+
+
+async def core_readiness(settings):
+    """Only project configuration, never a customer authorization or account probe."""
+    providers = (*INDIVIDUAL, ADS)
+    ready = await asyncio.gather(*(auth_config_ready(settings, slug) for slug in providers))
+    return {canonical_provider(slug): ok for slug, ok in zip(providers, ready)}
 
 
 async def catalog(settings):
@@ -406,15 +415,31 @@ async def service_checks(ref):
         try:
             result = await proxy(ref, "GET", url, params=params, timeout=10)
             if mime:
-                files = result.get("files") or []
+                files = result.get("files")
+                if not isinstance(files, list) or (files and not isinstance(files[0], dict)):
+                    return label, "unverified"
                 if not files:
                     return label, "no_sample_file"
                 key = files[0].get("id", "")
-                if not re.fullmatch(r"[a-zA-Z0-9_-]+", key):
+                if not isinstance(key, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", key):
                     return label, "unverified"
-                await proxy(ref, "GET", mime[0] + key, params={"fields": mime[1]}, timeout=10)
-            elif label == "analytics" and not result.get("accountSummaries"):
-                return label, "no_visible_properties"
+                sample = await proxy(ref, "GET", mime[0] + key, params={"fields": mime[1]}, timeout=10)
+                if sample.get(mime[1]) != key:
+                    return label, "unverified"
+            elif label == "gmail":
+                total = result.get("messagesTotal")
+                if isinstance(total, bool) or not isinstance(total, int) or total < 0:
+                    return label, "unverified"
+            elif label == "drive" and not isinstance(result.get("files"), list):
+                return label, "unverified"
+            elif label == "calendar" and result.get("kind") != "calendar#events":
+                return label, "unverified"
+            elif label == "analytics":
+                summaries = result.get("accountSummaries") or []
+                if not isinstance(summaries, list):
+                    return label, "unverified"
+                if not any(isinstance(a, dict) and a.get("propertySummaries") for a in summaries):
+                    return label, "no_visible_properties"
             return label, "verified"
         except (ValueError, httpx.HTTPError):
             return label, "unverified"
@@ -426,9 +451,9 @@ async def service_checks(ref):
         if wanted is None or wanted == label:
             jobs.append(probe(label, url, params, mime))
     add("gmail", "https://gmail.googleapis.com/gmail/v1/users/me/profile", {"fields": "messagesTotal"})
-    add("calendar", "https://www.googleapis.com/calendar/v3/calendars/primary/events", {"maxResults": 1, "fields": "items(id)"})
+    add("calendar", "https://www.googleapis.com/calendar/v3/calendars/primary/events", {"maxResults": 1, "fields": "kind"})
     add("drive", drive, {"pageSize": 1, "fields": "files(id)"})
-    add("analytics", "https://analyticsadmin.googleapis.com/v1beta/accountSummaries", {"pageSize": 1})
+    add("analytics", "https://analyticsadmin.googleapis.com/v1beta/accountSummaries", {"pageSize": 100, "fields": "accountSummaries(propertySummaries(property))"})
     for label, kind, base, field in [
         ("docs", "document", "https://docs.googleapis.com/v1/documents/", "documentId"),
         ("sheets", "spreadsheet", "https://sheets.googleapis.com/v4/spreadsheets/", "spreadsheetId"),
@@ -444,8 +469,8 @@ async def verify(settings, ref):
     validate_account(settings, ref, data)
     if ref["provider"] == ADS:
         accounts = await ads_tool(ref, "google-ads-composio.accounts.list", {})
-        return {"ok": True, "source": "composio", "customers_listed": bool(
-            accounts.get("resourceNames") or accounts.get("resource_names") or accounts.get("customers"))}
+        customers = accounts.get("resourceNames") or accounts.get("resource_names") or accounts.get("customers")
+        return {"ok": True, "source": "composio", "customers_listed": isinstance(customers, list) and bool(customers)}
     identity = await proxy(ref, "GET", "https://openidconnect.googleapis.com/v1/userinfo")
     if not identity.get("sub") or not identity.get("email") or identity.get("email_verified") is not True:
         raise GoogleConnectionError("Google did not verify the account identity.")

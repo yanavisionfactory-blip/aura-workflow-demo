@@ -573,7 +573,7 @@ export default function ConnectionsPill() {
                   <div><p className={`text-xs font-medium ${connectionIsReady(managedConnection) ? "text-emerald-400" : "text-amber-300"}`}>{connectionIsReady(managedConnection) ? "Connected and verified" : managedConnection.enabled === false ? "Connection disabled" : "Connection needs checking"}</p><p className="mt-0.5 text-[11px] text-muted-foreground">AURA checks permissions for each plan before Start.</p></div>
                 </div>
                 {isMetaConnection(managedConnection) && <p className="mt-3 text-xs text-muted-foreground">This connection has its own authorization. Testing, reconnecting or removing it leaves your other Meta Ads connections unchanged.</p>}
-                {managedConnection.slug === "google-composio" && (
+                {(managedConnection.slug === "google-composio" || /^(gmail|google-(drive|calendar|docs|sheets|slides|analytics))-composio$/.test(managedConnection.slug)) && (
                   <section className="mt-3 space-y-1 text-xs" aria-live="polite">
                     <p className="text-muted-foreground">Test checks read access without changing your files or sending mail.</p>
                     {Object.entries(managedConnection.verification?.services || {}).map(([service, status]) => (
@@ -586,7 +586,7 @@ export default function ConnectionsPill() {
                     ))}
                   </section>
                 )}
-                {managedConnection.slug === "google-ads-composio" && (
+                {managedConnection.slug === "google-ads-composio" && managedConnection.verification?.ok && (
                   <p className="mt-2 text-xs text-muted-foreground">{managedConnection.verification?.customers_listed
                     ? "Google Ads account listing verified" : "Sign-in verified. No accessible customer confirmed."}</p>
                 )}

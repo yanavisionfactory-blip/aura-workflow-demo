@@ -278,6 +278,14 @@ async def canary_read_only(request: Request, call_next):
     return await call_next(request)
 
 
+async def _log_google_config_readiness():
+    try:
+        readiness = await composio_google.core_readiness(settings)
+        logger.info("Google OAuth configuration checks %s", readiness)
+    except (ValueError, httpx.HTTPError, TimeoutError):
+        logger.warning("Google OAuth configuration check unavailable")
+
+
 @app.on_event("startup")
 async def startup() -> None:
     if getattr(settings, "managed_agents_enabled", False):
@@ -297,6 +305,9 @@ async def startup() -> None:
         # A release canary must never migrate or dispatch customer work.
         return
     await migrate_database()
+    if (getattr(settings, "composio_new_connections_enabled", False)
+            and getattr(settings, "composio_callback_verification_enabled", False)):
+        app.state.google_readiness_task = asyncio.create_task(_log_google_config_readiness())
     if settings.salesforce_workspace_domains:
         app.state.salesforce_preset_task = asyncio.create_task(_prepare_salesforce_presets())
     from .internal_diagnostics import log_recent_managed_failures_safely, log_recent_stops_safely
@@ -1794,7 +1805,7 @@ async def managed_connector_status(
     canonical_catalog = _canonical_marketplace_entries(catalog)
     canonical_marketplace = _canonical_marketplace_entries(list(marketplace_by_provider.values()))
     return {
-        "configured": bool(client.configured or native_ready or long_tail_ready),
+        "configured": bool(client.configured or native_ready or long_tail_ready or composio_catalog),
         # Only built-ins or signed/canaried releases are selectable. Discovery
         # alone may appear in search, but never creates a Connect action.
         "providers": sorted(
@@ -1826,7 +1837,7 @@ async def managed_connector_status(
             "last_scan_completed_at": connector_engineer_observation.get("last_scan_completed_at"),
         },
         "connector_broker": {
-            "configured": bool(client.configured or native_ready or long_tail_ready),
+            "configured": bool(client.configured or native_ready or long_tail_ready or composio_catalog),
             "selection_order": ["composio", "nango_certified", "pipedream"],
             "composio_verified_providers": [item["provider"] for item in composio_catalog],
             "nango_configured": client.configured,

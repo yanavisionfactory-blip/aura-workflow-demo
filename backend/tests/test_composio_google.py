@@ -227,6 +227,8 @@ async def test_gmail_grant_cannot_call_calendar_or_drive(settings, monkeypatch):
         with pytest.raises(cg.GoogleConnectionError):
             await cg.proxy(ref, "GET", url)
     send.assert_not_awaited()
+    assert await cg.service_checks(ref) == {"gmail": "unverified"}
+    send.return_value = {"status": 200, "data": {"messagesTotal": 0}}
     assert await cg.service_checks(ref) == {"gmail": "verified"}
     assert send.await_args.args[3]["endpoint"].startswith("https://gmail.googleapis.com/")
     send.return_value = {"status": 403, "data": {}}
@@ -318,3 +320,49 @@ async def test_google_new_canonical_route_never_falls_back(settings, monkeypatch
         await main.create_connector_broker_session(cg.canonical_provider(slug), context=context, session=session)
     assert error.value.status_code == 503
     start.assert_not_awaited()
+
+
+async def test_core_google_configuration_scope(settings, monkeypatch):
+    providers = (*cg.INDIVIDUAL, cg.ADS)
+    for slug in providers:
+        setattr(settings, cg.PROVIDERS[slug][2], "ac_" + slug)
+
+    async def fetch(cfg, method, path, **kwargs):
+        assert method == "GET" and path.startswith("/auth_configs/ac_")
+        slug = path.split("ac_", 1)[1]
+        return {"id": "ac_" + slug, "auth_scheme": "OAUTH2", "status": "ENABLED",
+                "toolkit": {"slug": cg.PROVIDERS[slug][0]}}
+
+    monkeypatch.setattr(cg, "request", fetch)
+    expected = {cg.canonical_provider(slug): True for slug in providers}
+    assert len(expected) == 8
+    assert await cg.core_readiness(settings) == expected
+    settings.composio_docs_auth_config = ""
+    assert await cg.core_readiness(settings) == {**expected, "google-docs": False}
+
+
+@pytest.mark.parametrize("slug", tuple(cg.INDIVIDUAL))
+async def test_exact_google_read_contract(settings, monkeypatch, slug):
+    label = cg.canonical_provider(slug).removeprefix("google-")
+    fields = {"docs": "documentId", "slides": "presentationId", "sheets": "spreadsheetId"}
+
+    async def fetch(cfg, method, path, body, timeout):
+        assert path == "/tools/execute/proxy" and body["method"] == "GET"
+        if label in fields:
+            data = {"files": [{"id": "sample"}]} if "/drive/v3/" in body["endpoint"] else {fields[label]: "sample"}
+        else:
+            data = {"gmail": {"messagesTotal": 1}, "calendar": {"kind": "calendar#events"},
+                    "drive": {"files": []}, "analytics": {"accountSummaries": [
+                        {"propertySummaries": [{"property": "properties/123"}]}]}}[label]
+        return {"status": 200, "data": data}
+
+    monkeypatch.setattr(cg, "request", fetch)
+    assert await cg.service_checks(reference(settings, slug)) == {label: "verified"}
+
+
+@pytest.mark.parametrize("slug", ["google-docs-composio", "google-sheets-composio", "google-slides-composio"])
+async def test_drive_listing_alone_does_not_verify_file_read(settings, monkeypatch, slug):
+    send = AsyncMock(side_effect=[{"status": 200, "data": {"files": [{"id": "sample"}]}},
+                                  {"status": 200, "data": {}}])
+    monkeypatch.setattr(cg, "request", send)
+    assert list((await cg.service_checks(reference(settings, slug))).values()) == ["unverified"]
