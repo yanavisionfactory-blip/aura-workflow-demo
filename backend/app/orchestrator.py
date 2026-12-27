@@ -230,7 +230,7 @@ def refresh_native_connection_contract(tool: ToolConnection) -> list[str]:
     loop. Provider credentials and approval policy remain independently enforced.
     """
     config = getattr(tool, "config", None) or {}
-    if config.get("managed_by") == "pipedream" or config.get("connector_release_id"):
+    if config.get("managed_by") in {"pipedream", "composio_generic"} or config.get("connector_release_id"):
         return list(tool.allowed_operations or [])
     try:
         operations = native_operations(tool.slug)
@@ -1717,8 +1717,16 @@ async def connection_requirement_inventory(
             known_families.add(family)
 
     snapshots = list((await session.scalars(select(ManagedConnectorCatalog))).all())
+    from .composio_generic import offer as composio_offer
+
     for snapshot in snapshots:
         for item in snapshot.providers or []:
+            if snapshot.source == "composio":
+                aliases = [item.get("display_name"), item.get("canonical_provider"), *(item.get("aliases") or [])]
+                if not any(re.search(rf"(?<!\w){re.escape(str(alias).casefold())}(?!\w)", requested_text)
+                           for alias in aliases if alias):
+                    continue
+                item = composio_offer(item, get_settings()) or item
             if not item.get("connectable"):
                 continue
             catalog_item = _catalog_entry_inventory(item, connected_families)
@@ -4292,6 +4300,21 @@ async def _execute_run(run_id: str, workspace_id: str) -> None:
                             await mark_provider_dispatched()
                             result = await asyncio.wait_for(
                                 execute_wordpress_plugin(session, active_tool, operation, arguments),
+                                timeout=execution_timeout,
+                            )
+                        elif active_tool.config.get("managed_by") == "composio_generic":
+                            from . import composio_generic
+
+                            ref, pack = await composio_generic.trusted_pack(session, get_settings(), active_tool)
+                            if operation not in (active_tool.allowed_operations or []):
+                                raise ValueError("App action is not allowed on this account")
+                            arguments, capability = _prepare_provider_arguments(pack.definition, operation, arguments)
+                            if capability.get("requires_approval") and not consequential:
+                                raise ValueError("App action requires a new approval")
+                            confirm_provider_arguments(arguments)
+                            await mark_provider_dispatched()
+                            result = await asyncio.wait_for(
+                                composio_generic.execute(get_settings(), ref, capability, arguments),
                                 timeout=execution_timeout,
                             )
                         elif (
