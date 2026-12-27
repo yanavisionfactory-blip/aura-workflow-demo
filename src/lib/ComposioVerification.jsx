@@ -15,7 +15,7 @@ export default function ComposioVerification({ sessionUri }) {
     url.searchParams.set("oauth_provider", provider);
     url.searchParams.set("oauth_status", status);
     if (status === "success") url.searchParams.set("tool_connected", provider);
-    else url.searchParams.set("oauth_message", "Google access could not be verified. Start again in the original workspace.");
+    else url.searchParams.set("oauth_message", "App access could not be verified. Start again in the original workspace.");
     window.location.replace(url.href);
   }
 
@@ -42,7 +42,7 @@ export default function ComposioVerification({ sessionUri }) {
   return (
     <main className="min-h-screen bg-[#080d1b] text-white grid place-items-center p-6">
       <section className="w-full max-w-md space-y-5 rounded-2xl border border-white/15 bg-[#111827] p-7">
-        <h1 className="text-2xl font-semibold">Confirm your Google connection</h1>
+        <h1 className="text-2xl font-semibold">Confirm your app connection</h1>
         <p className="text-sm text-slate-300">Complete the sign-in only in the AURA workspace where you started it. Your previous connection will be kept if verification fails.</p>
         {workspaces.length > 1 && !failed && (
           <label className="block text-sm">AURA workspace
