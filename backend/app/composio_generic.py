@@ -52,7 +52,23 @@ class ComposioError(ValueError):
     """Safe, credential-free error from the generic connector."""
 
 
+def marketplace_settings(settings):
+    """Use a separately scoped project key without replacing the Google key."""
+    key = getattr(settings, "composio_marketplace_api_key", None)
+    if key and key.get_secret_value().strip():
+        return settings.model_copy(update={"composio_api_key": key})
+    return settings
+
+
+async def request(settings, method, path, body=None, timeout=25):
+    effective = marketplace_settings(settings)
+    if body is None:
+        return await composio_google.request(effective, method, path, timeout=timeout)
+    return await composio_google.request(effective, method, path, body, timeout=timeout)
+
+
 def enabled(settings):
+    settings = marketplace_settings(settings)
     return bool(getattr(settings, "composio_api_key", None)
                 and settings.composio_api_key.get_secret_value().strip()
                 and getattr(settings, "composio_new_connections_enabled", False)
@@ -207,7 +223,7 @@ async def _pages(settings, endpoint, params, *, max_pages=5):
     seen = set()
     for _ in range(max_pages):
         query = {**params, **({"cursor": cursor} if cursor else {})}
-        page = await composio_google.request(settings, "GET", endpoint + "?" + urlencode(query), timeout=8)
+        page = await request(settings, "GET", endpoint + "?" + urlencode(query), timeout=8)
         items = page.get("items")
         if not isinstance(items, list):
             raise ComposioError("Provider directory returned an invalid response")
@@ -237,7 +253,7 @@ async def prepare_pack(session, settings, vendor):
     previous = await released_pack(session, provider, settings)
     if previous:
         return previous
-    toolkit = await composio_google.request(settings, "GET", "/toolkits/" + vendor, timeout=8)
+    toolkit = await request(settings, "GET", "/toolkits/" + vendor, timeout=8)
     if toolkit.get("slug") != vendor or not eligible_toolkit(toolkit):
         raise ComposioUnsupported("Composio managed sign-in is not available for this app")
     actions = [item async for item in _pages(settings, "/tools", {
@@ -306,7 +322,7 @@ async def auth_config(settings, vendor, pack):
             return config_id
     # Only a user-requested Connect creates a new managed config. Never alter an
     # existing config or its credentials/scopes. Provider may reject some apps.
-    created = await composio_google.request(settings, "POST", "/auth_configs", {
+    created = await request(settings, "POST", "/auth_configs", {
         "toolkit": {"slug": vendor},
         "auth_config": {"type": "use_composio_managed_auth", "restrict_to_following_tools": sorted(action_ids)},
     }, timeout=10)
@@ -366,7 +382,7 @@ async def trusted_pack(session, settings, tool):
 
 async def verify_saved(session, settings, tool, *, probe=False):
     ref, pack = await trusted_pack(session, settings, tool)
-    data = await composio_google.request(settings, "GET", "/connected_accounts/" + ref["account"], timeout=8)
+    data = await request(settings, "GET", "/connected_accounts/" + ref["account"], timeout=8)
     validate_account(ref, data)
     result = {"ok": True, "source": "composio_account", "identity": {"id": ref["account"]},
               "authorization_verified": True, "live_actions_tested": False}
@@ -384,7 +400,7 @@ async def start(session, context, settings, provider, entry, tool=None):
         if ref["user"] != user:
             raise ComposioError("Reconnect in the account that originally authorized the app")
         # Do not replace an existing account with a different provider identity.
-        data = await composio_google.request(settings, "GET", "/connected_accounts/" + ref["account"], timeout=8)
+        data = await request(settings, "GET", "/connected_accounts/" + ref["account"], timeout=8)
         validate_account(ref, data, require_active=False)
         if data.get("status") == "ACTIVE" and not data.get("is_disabled"):
             return {"backend": "composio", "provider": provider, "already_connected": True, "connection_id": tool.id}
@@ -402,7 +418,7 @@ async def start(session, context, settings, provider, entry, tool=None):
         # No authorization link has been minted. The marketplace may offer a
         # lower-priority route for this app, never for a pinned workflow.
         raise ComposioUnsupported("Composio could not configure managed sign-in") from exc
-    result = await composio_google.request(settings, "POST", "/connected_accounts/link", {
+    result = await request(settings, "POST", "/connected_accounts/link", {
         "auth_config_id": config_id, "user_id": user,
     }, timeout=8)
     url = result.get("redirect_url") or ""
@@ -435,7 +451,7 @@ async def finish_pending(session, settings, context, pending, account, vendor):
     if not pack or (pack.definition.get("identity") or {}).get("app") != vendor:
         raise ComposioError("The requested app action pack is unavailable")
     user = composio_google.user_id(settings, context.workspace_id, context.subject)
-    data = await composio_google.request(settings, "GET", "/connected_accounts/" + account, timeout=8)
+    data = await request(settings, "GET", "/connected_accounts/" + account, timeout=8)
     config_id = (data.get("auth_config") or {}).get("id")
     grant = next((grant for grant in pending if grant.provider == provider and grant.id == _binding(
         account, provider, config_id, pack.definition_hash)), None)
@@ -488,7 +504,7 @@ async def execute(settings, ref, capability, arguments):
         raise ComposioError("The requested action is not a trusted app operation")
     if not Draft202012Validator(capability["input_schema"]).is_valid(arguments):
         raise ComposioError("The app action inputs are invalid")
-    response = await composio_google.request(settings, "POST", "/tools/execute/" + slug, {
+    response = await request(settings, "POST", "/tools/execute/" + slug, {
         "connected_account_id": composio_google.account_id(ref["account"]),
         "user_id": ref["user"], "version": version, "arguments": arguments,
     }, timeout=30)
@@ -518,7 +534,7 @@ async def probe_identity(settings, ref, pack):
 async def disconnect(session, settings, tool):
     if tool.encrypted_credentials:
         ref = stored_ref(settings, tool)
-        await composio_google.request(settings, "DELETE", "/connected_accounts/" + ref["account"], timeout=8)
+        await request(settings, "DELETE", "/connected_accounts/" + ref["account"], timeout=8)
     await session.execute(update(NativeOAuthAuthorization).where(
         NativeOAuthAuthorization.workspace_id == tool.workspace_id,
         NativeOAuthAuthorization.provider == tool.slug,

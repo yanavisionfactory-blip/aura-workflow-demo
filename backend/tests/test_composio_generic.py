@@ -122,3 +122,17 @@ async def test_reuse_managed_auth_without_modifying_it(monkeypatch):
     assert await cg.auth_config(settings(), "github", pack) == "ac_fixture"
     assert request.await_count == 1
     assert request.await_args.args[1] == "GET"
+
+
+@pytest.mark.asyncio
+async def test_separate_marketplace_credential_preserves_google_key(monkeypatch):
+    cfg = settings()
+    cfg.composio_marketplace_api_key = SecretStr("marketplace-fixture")
+    scoped = SimpleNamespace(**{**vars(cfg), "composio_api_key": cfg.composio_marketplace_api_key})
+    cfg.model_copy = lambda *, update: scoped
+    request = AsyncMock(return_value={"items": []})
+    monkeypatch.setattr(cg.composio_google, "request", request)
+    await cg.request(cfg, "GET", "/toolkits", timeout=8)
+    request.assert_awaited_once_with(scoped, "GET", "/toolkits", timeout=8)
+    assert cfg.composio_api_key.get_secret_value() == "fixture"
+    assert cg.marketplace_settings(settings()).composio_api_key.get_secret_value() == "fixture"

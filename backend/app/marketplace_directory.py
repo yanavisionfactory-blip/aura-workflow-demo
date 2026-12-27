@@ -6,7 +6,7 @@ from urllib.parse import urlencode
 from sqlalchemy import select
 
 from . import composio_google
-from .composio_generic import eligible_toolkit
+from .composio_generic import eligible_toolkit, marketplace_settings
 from .models import ManagedConnectorCatalog
 from .pipedream_connect import PipedreamClient, canonical_provider_slug, marketplace_entry
 
@@ -59,6 +59,7 @@ def composio_entry(item):
 
 
 async def composio_directory(settings):
+    settings = marketplace_settings(settings)
     result = {}
     cursor = None
     seen = set()
@@ -132,7 +133,7 @@ async def refresh_directory(session, source, settings):
         if now - refreshed < REFRESH_INTERVAL and metadata_ready:
             return None
     if source == "composio":
-        if not settings.composio_api_key.get_secret_value().strip():
+        if not marketplace_settings(settings).composio_api_key.get_secret_value().strip():
             return None
         entries = await composio_directory(settings)
     elif source == "pipedream_directory":

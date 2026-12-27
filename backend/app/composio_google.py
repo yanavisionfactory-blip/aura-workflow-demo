@@ -548,7 +548,10 @@ async def finish_verified(session, settings, context, session_uri):
     ).order_by(NativeOAuthAuthorization.id).with_for_update())).all()
     if not pending:
         raise GoogleConnectionError("No pending Google authorization in this workspace.")
-    result = await request(settings, "POST", "/connected_accounts/complete_auth", {
+    callback_settings = (composio_generic.marketplace_settings(settings)
+                         if all(item.provider.startswith(composio_generic.PREFIX) for item in pending)
+                         else settings)
+    result = await request(callback_settings, "POST", "/connected_accounts/complete_auth", {
         "user_id": user_id(settings, wid, subject), "session_uri": session_uri,
     })
     account = account_id(result.get("connected_account_id"))
