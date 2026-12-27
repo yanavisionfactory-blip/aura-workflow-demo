@@ -210,3 +210,23 @@ async def test_marketplace_explicit_alternative_rejects_unavailable_route(monkey
                 "gmail", context=main.TenantContext("workspace", "user", "owner"), session=session,
                 marketplace_selection=True, marketplace_backend="nango")
         assert exc.value.status_code == 409
+
+
+async def test_marketplace_preflight_never_replaces_existing_and_can_use_distinct_pipedream_route(monkeypatch):
+    card = {"canonical_provider": "slack", "provider": "composio-app-slack", "routes": [
+        {"provider": "slack", "connection_backend": "nango", "connection_strategy": "oauth", "connectable": True},
+        {"provider": "slack-pipedream", "connection_backend": "pipedream", "connection_strategy": "oauth", "connectable": True},
+    ]}
+    monkeypatch.setattr(main, "managed_connector_status", AsyncMock(return_value={"catalog": [card]}))
+    start = AsyncMock(return_value={"backend": "pipedream"})
+    monkeypatch.setattr(main, "create_connector_broker_session", start)
+    session = SimpleNamespace(scalar=AsyncMock(side_effect=[SimpleNamespace(), None]))
+    context = main.TenantContext("workspace", "user", "owner")
+    assert await main._marketplace_preflight_fallback(context, session, "composio-app-slack", "slack") == {"backend": "pipedream"}
+    start.assert_awaited_once_with(provider="slack-pipedream", context=context, session=session,
+                                   marketplace_selection=True, marketplace_backend="pipedream")
+    start.reset_mock()
+    session.scalar = AsyncMock(return_value=None)
+    assert await main._marketplace_preflight_fallback(context, session, "slack", after_nango=True) == {"backend": "pipedream"}
+    start.assert_awaited_once_with(provider="slack-pipedream", context=context, session=session,
+                                   marketplace_selection=True, marketplace_backend="pipedream")

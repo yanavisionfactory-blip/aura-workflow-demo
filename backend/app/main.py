@@ -2891,12 +2891,18 @@ def _marketplace_oauth_alternatives(card: dict, primary: str) -> list[dict]:
     ))
 
 
-async def _marketplace_preflight_fallback(context, session, primary, canonical):
+async def _marketplace_preflight_fallback(context, session, primary, canonical=None, *, after_nango=False):
     status = await managed_connector_status(context=context, session=session)
-    cards = [card for card in status["catalog"] if card.get("canonical_provider") == canonical]
+    cards = [card for card in status["catalog"] if (
+        card.get("canonical_provider") == canonical if canonical is not None else
+        any(route.get("provider") == primary and route.get("connection_backend") == "nango"
+            for route in card.get("routes", []))
+    )]
     if len(cards) != 1:
         return None
     for route in _marketplace_oauth_alternatives(cards[0], primary):
+        if after_nango and route["connection_backend"] != "pipedream":
+            continue
         existing = await session.scalar(select(ToolConnection).where(
             ToolConnection.workspace_id == context.workspace_id,
             ToolConnection.slug == route["provider"],
@@ -3161,6 +3167,11 @@ async def create_connector_broker_session(
                                           "oauth_credentials_unavailable"}
                     or _broker_setup_blocked() or not pipedream_client().configured):
                 raise
+            if marketplace_selection:
+                fallback = await _marketplace_preflight_fallback(
+                    context, session, provider, after_nango=True)
+                if fallback:
+                    return fallback
             alternative = await released_pipedream_pack(session, provider)
             if (not alternative or alternative.definition.get("connection_strategy") != "oauth"
                     or canonical_provider_slug(_pipedream_pack_vendor_app(alternative))
