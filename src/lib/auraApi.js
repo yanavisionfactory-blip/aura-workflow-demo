@@ -227,12 +227,13 @@ export async function createConnectorBrokerSession(provider, connectionId = null
     timeoutMs: provider.startsWith("composio-app-") ? 90000 : CONNECTION_REQUEST_TIMEOUT_MS,
   });
   const googleApps = {
-    "google-sheets": "google_sheets", "google-docs": "google_docs",
+    "google-sheets": "google_sheets", "google-docs": "google_docs", "google-slides": "google_slides",
     "google-ads": "google_ads", "google-analytics": "google_analytics",
   };
   // These are distinct OAuth apps, even when they share a Google login.
   // Check refreshed sessions too, before the SDK can open another provider.
   if (googleApps[provider] && (session.provider !== provider
+    || (provider === "google-slides" && options.marketplaceBackend === "pipedream" && session.backend !== "pipedream")
     || (session.backend === "pipedream" && session.app !== googleApps[provider]))) {
     throw new Error("AURA received a connection for a different app. Please retry the app you selected.");
   }
@@ -481,6 +482,7 @@ async function authorizePipedreamConnector(provider, session, timeoutMs, control
       renewed = true;
       const refreshed = await createConnectorBrokerSession(provider, session.connection_id, {
         signal: controller.signal, salesforceSandbox: controls.salesforceSandbox,
+        marketplaceSelection: controls.marketplaceSelection, marketplaceBackend: controls.marketplaceBackend,
       });
       if (settled) return;
       // A new grant and its completion state travel together. Never switch the
@@ -604,7 +606,7 @@ export async function authorizeConnectorBroker(
     if (reservedWindow && !reservedWindow.closed) reservedWindow.close();
     // Match the broker grant's default lifetime: account sign-in and multiple
     // verification factors routinely take longer than the old two-minute wait.
-    return authorizePipedreamConnector(resolvedProvider, session, timeoutMs ?? 15 * 60 * 1000, { signal, onProgress, salesforceSandbox });
+    return authorizePipedreamConnector(resolvedProvider, session, timeoutMs ?? 15 * 60 * 1000, { signal, onProgress, salesforceSandbox, marketplaceSelection, marketplaceBackend });
   }
   if (session.backend === "shopify_client_credentials") {
     if (reservedWindow && !reservedWindow.closed) reservedWindow.close();
