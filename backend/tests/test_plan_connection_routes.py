@@ -341,3 +341,51 @@ async def test_failed_switch_does_not_manufacture_google_connection_requests(dat
         assert not run.plan_approved
         assert run.execution_context["__aura_blocker__"]["code"] != "connection_required"
         assert (await session.scalars(select(ConnectionRequirement))).all() == []
+
+
+def test_broker_preference_uses_verified_exact_app_and_keeps_other_workspace_operations():
+    def route(slug, backend, *, verified=True, operations=None, canonical="gmail"):
+        return {"slug": slug, "name": "Gmail", "canonical_provider": canonical,
+                "connection_backend": backend, "broker_verified": verified,
+                "allowed_operations": operations or ["gmail.list", "gmail.send"], "connected": verified}
+
+    cp = route("gmail-composio", "composio")
+    ng = route("gmail-nango", "nango")
+    pd = route("gmail", "pipedream")
+    broad = route("google", "composio", canonical="google",
+                  operations=["gmail.list", "drive.files.search"])
+    inventory = [cp, ng, pd, broad]
+    manifests = {item["slug"]: {"capabilities": [
+        {"name": op, "permission_scope": "write" if op == "gmail.send" else "read",
+         "description": "Send email" if op == "gmail.send" else "Read data"}
+        for op in item["allowed_operations"]]} for item in inventory}
+    original = deepcopy(inventory)
+    def pick(grants, prompt="Read Gmail messages", **kwargs):
+        return prefer_connected_app_routes(prompt, inventory, grants, manifests, **kwargs)
+    assert [x["slug"] for x in pick([pd, ng, cp])] == ["gmail-composio", "google"]
+    assert [x["slug"] for x in pick([pd, ng])] == ["gmail-nango", "google"]
+    assert [x["slug"] for x in pick([pd, {**cp, "broker_verified": False}])] == ["gmail", "google"]
+    assert pick([pd])[-1]["allowed_operations"] == ["drive.files.search"]
+    assert pick([broad]) == inventory
+    assert pick([pd], fixed_routes={"gmail": "gmail-composio"}) == inventory
+    assert inventory == original
+    limited = {**cp, "allowed_operations": ["gmail.list"]}
+    assert [x["slug"] for x in pick([limited, pd], "Send email through Gmail")] == ["gmail", "google"]
+
+
+def test_broker_preference_does_not_replace_a_named_operation_or_tie_between_accounts():
+    cp = {"slug": "composio-app-slack", "canonical_provider": "slack", "name": "Slack",
+          "connection_backend": "composio_generic", "broker_verified": True,
+          "allowed_operations": ["slack.composio-read.list"]}
+    pd = {"slug": "slack", "canonical_provider": "slack", "name": "Slack",
+          "connection_backend": "pipedream", "broker_verified": True,
+          "allowed_operations": ["slack.list-channels"]}
+    inventory = [cp, pd]
+    manifests = {item["slug"]: {"capabilities": [
+        {"name": op, "permission_scope": "read"} for op in item["allowed_operations"]]}
+        for item in inventory}
+    preferred = prefer_connected_app_routes("Read Slack", inventory, [pd, cp], manifests)
+    assert preferred == [cp]
+    explicit = prefer_connected_app_routes("Use slack.list-channels", inventory, [pd, cp], manifests)
+    assert explicit == [pd]
+    assert prefer_connected_app_routes("Use slack.list-channels", inventory, [cp], manifests) == inventory
