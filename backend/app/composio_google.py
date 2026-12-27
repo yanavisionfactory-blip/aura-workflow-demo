@@ -366,7 +366,7 @@ async def ads_tool(ref, operation, args):
 
 async def extra_operation(ref, operation, args):
     if ref.get("provider") in EXTENDED:
-        _, _, url, allowed, params, _ = EXTENDED[ref["provider"]]
+        _, _, url, allowed, params, collection = EXTENDED[ref["provider"]]
         if ref["provider"] == "youtube-composio" and operation == "youtube.playlists.list":
             return await proxy(ref, "GET", "https://youtube.googleapis.com/youtube/v3/playlists",
                                params={"part": "snippet,contentDetails", "mine": "true", "maxResults": 50})
@@ -384,7 +384,10 @@ async def extra_operation(ref, operation, args):
             today = datetime.now(UTC).date()
             params = {**params, "startDate": str(today - timedelta(days=30)),
                       "endDate": str(today - timedelta(days=1))}
-        return await proxy(ref, "GET", url, params=params)
+        result = await proxy(ref, "GET", url, params=params)
+        # Google omits empty repeated fields in successful JSON responses.
+        # Preserve a concrete collection for the workflow result verifier.
+        return result if result else {collection: []}
     if operation.startswith("google-ads-composio."):
         return await ads_tool(ref, operation, args)
     if operation == "slides.presentation.get":
@@ -393,8 +396,9 @@ async def extra_operation(ref, operation, args):
             raise GoogleConnectionError("Invalid presentation ID.")
         return await proxy(ref, "GET", "https://slides.googleapis.com/v1/presentations/" + pid)
     if operation == "analytics.properties.list":
-        return await proxy(ref, "GET", "https://analyticsadmin.googleapis.com/v1beta/accountSummaries",
-                           params={"pageSize": 100})
+        result = await proxy(ref, "GET", "https://analyticsadmin.googleapis.com/v1beta/accountSummaries",
+                             params={"pageSize": 100})
+        return result if result else {"accountSummaries": []}
     if operation == "analytics.traffic.report":
         pid = args["property_id"]
         if not re.fullmatch(r"[0-9]+", pid):
