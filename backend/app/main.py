@@ -74,6 +74,7 @@ from .managed_connectors import (
     managed_connection_reference,
     managed_connector_client,
 )
+from .marketplace_directory import read_directory
 from .mcp_oauth import (
     MCPClientConfigurationError,
     MCPRegistrationRejected,
@@ -1658,6 +1659,11 @@ async def managed_connector_status(
         if long_tail_ready
         else {"providers": [], "provider_count": 0, "refreshed_at": None}
     )
+    composio_directory = (
+        await read_directory(session, "composio")
+        if settings.composio_api_key.get_secret_value().strip()
+        else {"providers": [], "provider_count": 0, "refreshed_at": None}
+    )
     native_catalog = []
     for slug, definition in sorted(PROVIDERS.items()):
         backend = _builtin_connection_backend(definition, nango_configured=client.configured)
@@ -1765,6 +1771,8 @@ async def managed_connector_status(
         }
         for item in discovered["providers"]
     }
+    for item in composio_directory["providers"]:
+        marketplace_by_provider.setdefault(item["provider"], item)
     for raw_item in discovered_long_tail["providers"]:
         item = _connection_availability(raw_item)
         current = marketplace_by_provider.get(item["provider"])
@@ -1828,7 +1836,7 @@ async def managed_connector_status(
         if canonical_marketplace
         else [],
         "marketplace_refreshed_at": (
-            discovered_long_tail["refreshed_at"] or discovered["refreshed_at"]
+            composio_directory["refreshed_at"] or discovered_long_tail["refreshed_at"] or discovered["refreshed_at"]
         ),
         "auto_provision": bool(client.configured and settings.nango_auto_provision_integrations),
         "connector_engineer": {
@@ -1844,6 +1852,11 @@ async def managed_connector_status(
             "configured": bool(client.configured or native_ready or long_tail_ready or composio_catalog),
             "selection_order": ["composio", "nango_certified", "pipedream"],
             "composio_verified_providers": [item["provider"] for item in composio_catalog],
+            "directory_counts": {
+                "composio": composio_directory["provider_count"],
+                "nango": discovered["provider_count"],
+                "pipedream": discovered_long_tail["provider_count"],
+            },
             "nango_configured": client.configured,
             "pipedream_configured": long_tail_ready,
             "pipedream_authorization": connector_engineer_observation.get(
@@ -1895,6 +1908,12 @@ async def search_connector_broker_apps(
     for item in await wordpress_plugins.catalog(session, context.workspace_id):
         if matches(item):
             entries[item["provider"]] = item
+
+    if settings.composio_api_key.get_secret_value().strip():
+        directory = await read_directory(session, "composio")
+        for item in directory["providers"]:
+            if matches(item):
+                entries.setdefault(item["provider"], item)
 
     for item in zernio_connect.catalog(settings) + await composio_google.catalog(settings):
         if matches(item):
@@ -2045,6 +2064,10 @@ async def search_connector_broker_apps(
             entries[item["provider"]] = discovered_entry
 
     if long_tail_ready:
+        cached_directory = await read_directory(session, "pipedream_directory")
+        for item in cached_directory["providers"]:
+            if matches(item):
+                entries.setdefault(item["provider"], item)
         try:
             apps = await long_tail.list_apps("Twitter" if query == "x" else q, limit=limit)
         except PipedreamConnectError:
