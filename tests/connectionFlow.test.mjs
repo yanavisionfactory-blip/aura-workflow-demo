@@ -789,3 +789,32 @@ test("pending verification after a new managed login survives a closed window fo
   assert.equal(result.connected, true);
   assert.equal(polls, 4);
 });
+
+test("Slides creation requests the exact write connector even with a read-only account", async () => {
+  const requests = googleConnectionSelection([
+    { id: "reader", slug: "google-slides-composio", display_name: "Google Slides",
+      enabled: true, allowed_operations: ["slides.presentation.get"] },
+  ], { name: "Google Slides", provider: "google-slides" });
+  await assert.rejects(flow.connectTool("Google Slides", {
+    provider: "google-slides", requiredPermissions: ["google-slides.create-presentation", "google-slides.get-presentation"],
+  }), /Stop before consent/);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].pathname, "/v1/connector-broker/google-slides/session");
+  assert.equal(requests[0].searchParams.get("marketplace_backend"), "pipedream");
+  assert.equal(requests[0].searchParams.get("marketplace_selection"), "true");
+  assert.equal(requests[0].searchParams.has("connection_id"), false);
+});
+
+test("Slides creation rejects read-only redirects and mismatched OAuth apps before consent", async () => {
+  for (const session of [
+    { backend: "composio", provider: "google-slides-composio" },
+    { backend: "pipedream", provider: "google-slides", app: "google_drive" },
+    { backend: "nango", provider: "google-slides" },
+  ]) {
+    setup();
+    globalThis.fetch = async () => Response.json(session);
+    await assert.rejects(flow.createConnectorBrokerSession("google-slides", null, {
+      marketplaceSelection: true, marketplaceBackend: "pipedream",
+    }), /different app/);
+  }
+});
