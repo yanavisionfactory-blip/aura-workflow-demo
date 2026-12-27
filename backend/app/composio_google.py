@@ -555,6 +555,8 @@ async def finish_verified(session, settings, context, session_uri):
     provider = next((slug for slug, config in PROVIDERS.items()
                      if config[0] == result.get("toolkit_slug")), None)
     if provider is None:
+        if not any(item.provider.startswith(composio_generic.PREFIX) for item in pending):
+            raise GoogleConnectionError("Google authorization did not match the pending connection.")
         return await composio_generic.finish_pending(
             session, settings, context, pending, account, result.get("toolkit_slug")
         )
