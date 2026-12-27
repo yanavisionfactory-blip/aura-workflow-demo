@@ -1,10 +1,88 @@
 """Explicit connector choices change a draft, never an existing account grant."""
 
+import re
+
 from .connection_families import capability_family
+from .request_contracts import user_request_text
+
+_BROKER_PRIORITY = {"composio": 0, "composio_generic": 0, "nango": 1, "pipedream": 2}
+
+
+def _broker_family(item: dict) -> str:
+    slug = str(item.get("slug") or "")
+    canonical = str(item.get("canonical_provider") or slug)
+    canonical = canonical.removeprefix("composio-app-").removesuffix("-composio")
+    return capability_family(canonical)
+
+
+def _prefer_verified_broker_routes(prompt, inventory, connected_inventory, manifests, effects, fixed_routes):
+    """Choose only a verified, granted exact-app account for a NEW draft.
+
+    The planner compiles against the chosen route's own schema and grants.
+    This is not permission to rewrite a reviewed step or retry a write on
+    another connector. Explicit operations remain pinned.
+    """
+    requested = user_request_text(prompt)
+    grants = {item["slug"]: item for item in connected_inventory}
+    groups = {}
+    for item in inventory:
+        family = _broker_family(item)
+        if family and family not in {"google", "aura", "meta-ads"}:
+            groups.setdefault(family, []).append(item)
+    choices = {}
+    for family, items in groups.items():
+        if len(items) < 2 or family in fixed_routes:
+            continue
+        required = [effect for effect in effects if effect["effect"].startswith(family + " ")]
+        eligible = []
+        for item in items:
+            slug = item["slug"]
+            account = grants.get(slug)
+            if (not account or account.get("broker_verified") is not True
+                    or account.get("connection_backend") not in _BROKER_PRIORITY):
+                continue
+            granted = set(account.get("allowed_operations") or []) & set(item.get("allowed_operations") or [])
+            reads = {module.get("name") for module in manifests.get(slug, {}).get("capabilities", [])
+                     if module.get("permission_scope") == "read"}
+            if not granted.intersection(reads):
+                continue
+            if not all(any(target["tool_slug"] == slug and target["operation"] in granted
+                           for target in effect["targets"]) for effect in required):
+                continue
+            # When a user names an exact connector operation, only a route
+            # offering that granted operation can be selected automatically.
+            exact = {op for other in items for op in other.get("allowed_operations", [])
+                     if re.search(r"(?<![\w.-])" + re.escape(op) + r"(?![\w.-])", requested)}
+            if not exact <= granted:
+                continue
+            eligible.append((_BROKER_PRIORITY[account["connection_backend"]], slug))
+        eligible.sort()
+        if eligible and (len(eligible) == 1 or eligible[0][0] != eligible[1][0]):
+            choices[family] = eligible[0][1]
+    if not choices:
+        return inventory
+    result = []
+    for item in inventory:
+        family = _broker_family(item)
+        if family in choices and item["slug"] != choices[family]:
+            continue
+        # Shared Google Workspace is not an exact-app fallback. Keep the
+        # unrelated operations and remove only the selected app's namespace.
+        if family == "google":
+            operations = [op for op in item.get("allowed_operations", [])
+                          if capability_family(op.split(".", 1)[0]) not in choices]
+            if not operations:
+                continue
+            item = {**item, "allowed_operations": operations}
+            if "operation_contracts" in item:
+                item["operation_contracts"] = [contract for contract in item["operation_contracts"]
+                                               if contract.get("name") in operations]
+        result.append(item)
+    return result
 
 
 def prefer_connected_app_routes(prompt: str, inventory: list[dict], connected_inventory: list[dict],
-                                manifests: dict) -> list[dict]:
+                                manifests: dict, *, fixed_routes=None) -> list[dict]:
     """Choose an already granted app route before constructing a new draft.
 
     Display names and catalog availability never grant permission. Keep all
@@ -17,8 +95,12 @@ def prefer_connected_app_routes(prompt: str, inventory: list[dict], connected_in
 
     grants = {item["slug"]: set(item.get("allowed_operations") or []) for item in connected_inventory}
     effects = requested_effects(prompt, inventory, manifests)
+    fixed_routes = fixed_routes or {}
+    inventory = _prefer_verified_broker_routes(prompt, inventory, connected_inventory, manifests, effects, fixed_routes)
     routes = {}
     for family in ("sheets", "docs"):
+        if family in fixed_routes:
+            continue
         required = [effect for effect in effects if effect["effect"].startswith(family + " ")]
         ready = []
         for item in inventory:

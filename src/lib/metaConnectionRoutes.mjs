@@ -29,35 +29,54 @@ export function metaConnectionRows(entries, savedTools, { includeSaved = false }
     : entries;
   return source.flatMap((entry) => {
     if (!isMetaConnection(entry)) {
-      // A new preferred Google grant must remain connectable alongside an
-      // existing fallback grant. Never turn an old grant into the new route.
-      if (entry.connectionBackend !== "composio" || !entry.provider.endsWith("-composio")) return [entry];
-      const canonical = entry.canonicalProvider;
-      const matches = savedTools.filter(tool => tool.slug === entry.provider ||
-        tool.slug === canonical || tool.canonical_provider === canonical);
-      const primary = matches.filter(tool => tool.slug === entry.provider);
-      const fallbacks = matches.filter(tool => tool.slug !== entry.provider);
-      const rows = (primary.length ? primary : [null]).map(connection => ({
+      const brokerPriority = { composio: 0, nango: 1, pipedream: 2 };
+      const preferredGoogle = entry.connectionBackend === "composio" && entry.provider.endsWith("-composio");
+      const brokerRoutes = (entry.routes || []).filter(route =>
+        route.connectable && Object.hasOwn(brokerPriority, route.connectionBackend)
+        && !["google", "google-composio", "google-workspace"].includes(route.provider)
+      );
+      if (!preferredGoogle && (!Object.hasOwn(brokerPriority, entry.connectionBackend)
+          || new Set(brokerRoutes.map(route => route.connectionBackend)).size < 2)) return [entry];
+      const matchesRoute = (connection, route) => connection.slug === route.provider
+        && connection.connection_backend === route.connectionBackend;
+      const primaryRoute = { provider: entry.provider, connectionBackend: entry.connectionBackend };
+      const matches = savedTools.filter(connection => brokerRoutes.some(route => matchesRoute(connection, route))
+        || (preferredGoogle && (connection.slug === entry.provider
+          || connection.slug === entry.canonicalProvider || connection.canonical_provider === entry.canonicalProvider)
+          && !["google", "google-composio", "google-workspace"].includes(connection.slug)));
+      const primary = matches.filter(connection => matchesRoute(connection, primaryRoute));
+      const ready = matches.filter(connection => connectionIsReady(connection)
+        && brokerRoutes.some(route => matchesRoute(connection, route)));
+      ready.sort((a, b) => brokerPriority[a.connection_backend] - brokerPriority[b.connection_backend]);
+      // An ambiguous same-priority account is never silently selected.
+      const best = ready[0] && (ready.length === 1
+        || ready[0].connection_backend !== ready[1].connection_backend) ? ready[0] : null;
+      const active = best || (primary.length === 1 ? primary[0] : null);
+      const label = backend => ({composio: "Composio", nango: "Nango", pipedream: "Pipedream"}[backend] || "Existing authorization");
+      const row = (connection, preferred = false) => ({
         ...entry,
+        provider: connection?.slug || entry.provider,
+        connectionBackend: connection?.connection_backend || entry.connectionBackend,
+        displayName: preferred ? entry.name : `${entry.name} — ${label(connection?.connection_backend || entry.connectionBackend)}`,
         rowKey: connection ? `connection:${connection.id}` : `route:${entry.provider}`,
         connectionId: connection?.id,
         connection,
         isConnected: connectionIsReady(connection),
-        desc: connection ? entry.desc : `Sign in with Google · ${entry.desc}`,
-      }));
-      return [...rows, ...fallbacks.map(connection => ({
-        ...entry,
-        provider: connection.slug,
-        connectionBackend: connection.connection_backend || null,
-        displayName: `${entry.name} — existing connection`,
-        rowKey: `connection:${connection.id}`,
-        connectionId: connection.id,
-        connection,
-        isConnected: connectionIsReady(connection),
-        connectable: false,
+        connectable: Boolean(entry.connectable && (preferred || !connection)),
         requestable: false,
-        desc: "Existing authorization · Manage separately",
-      }))];
+        desc: connection
+          ? (preferred && connectionIsReady(connection)
+              ? `${entry.desc} · Connected via ${label(connection.connection_backend)}`
+              : `${label(connection.connection_backend)} · Manage separately`)
+          : entry.desc,
+      });
+      const rows = [row(active, true)];
+      for (const connection of matches) {
+        if (connection.id !== active?.id) rows.push(row(connection));
+      }
+      // Preserve the explicit upgrade path even while a fallback is healthy.
+      if (active && !matchesRoute(active, primaryRoute) && !primary.length) rows.push(row(null));
+      return rows;
     }
     const routes = new Map((entry.routes || [entry]).map((route) => [route.provider, route]));
     for (const tool of saved) {
