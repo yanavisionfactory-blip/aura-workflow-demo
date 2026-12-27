@@ -248,6 +248,18 @@ async def released_pack(session, provider, settings):
     return next((row for row in rows if pack_signature_valid(row, settings)), None)
 
 
+async def toolkit_actions(settings, vendor):
+    """Read up to the supported action bound, even when the provider uses small pages."""
+    actions = []
+    async for item in _pages(settings, "/tools", {
+        "toolkit_slug": vendor, "include_deprecated": "false", "toolkit_versions": "latest", "limit": 250,
+    }, max_pages=40):
+        actions.append(item)
+        if len(actions) >= MAX_ACTIONS:
+            break
+    return actions
+
+
 async def prepare_pack(session, settings, vendor):
     provider = route_slug(vendor)
     previous = await released_pack(session, provider, settings)
@@ -256,9 +268,7 @@ async def prepare_pack(session, settings, vendor):
     toolkit = await request(settings, "GET", "/toolkits/" + vendor, timeout=8)
     if toolkit.get("slug") != vendor or not eligible_toolkit(toolkit):
         raise ComposioUnsupported("Composio managed sign-in is not available for this app")
-    actions = [item async for item in _pages(settings, "/tools", {
-        "toolkit_slug": vendor, "include_deprecated": "false", "toolkit_versions": "latest", "limit": 250,
-    })]
+    actions = await toolkit_actions(settings, vendor)
     definition = compile_manifest(toolkit, actions)
     digest = hashlib.sha256(_canonical(definition)).hexdigest()
     versions = (await session.scalars(select(BrokerCapabilityPack).where(

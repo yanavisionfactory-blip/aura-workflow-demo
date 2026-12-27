@@ -136,3 +136,30 @@ async def test_separate_marketplace_credential_preserves_google_key(monkeypatch)
     request.assert_awaited_once_with(scoped, "GET", "/toolkits", timeout=8)
     assert cfg.composio_api_key.get_secret_value() == "fixture"
     assert cg.marketplace_settings(settings()).composio_api_key.get_secret_value() == "fixture"
+
+
+@pytest.mark.asyncio
+async def test_large_toolkit_uses_more_than_five_pages(monkeypatch):
+    pages = [{"items": [action(f"GITHUB_ACTION_{i}")], "next_cursor": str(i + 1)}
+             for i in range(6)]
+    pages.append({"items": [action("GITHUB_GET_THE_AUTHENTICATED_USER")]})
+    request = AsyncMock(side_effect=pages)
+    monkeypatch.setattr(cg, "request", request)
+    items = await cg.toolkit_actions(settings(), "github")
+    assert len(items) == 7
+    assert items[-1]["slug"] == "GITHUB_GET_THE_AUTHENTICATED_USER"
+    assert request.await_count == 7
+
+
+@pytest.mark.asyncio
+async def test_large_toolkit_stops_at_explicit_action_bound(monkeypatch):
+    monkeypatch.setattr(cg, "MAX_ACTIONS", 3)
+    request = AsyncMock(side_effect=[
+        {"items": [action("GITHUB_A"), action("GITHUB_B")], "next_cursor": "one"},
+        {"items": [action("GITHUB_C"), action("GITHUB_D")], "next_cursor": "two"},
+    ])
+    monkeypatch.setattr(cg, "request", request)
+    assert [item["slug"] for item in await cg.toolkit_actions(settings(), "github")] == [
+        "GITHUB_A", "GITHUB_B", "GITHUB_C",
+    ]
+    assert request.await_count == 2
