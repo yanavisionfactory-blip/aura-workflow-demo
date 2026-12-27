@@ -44,6 +44,7 @@ import {
   catalogEntryFor,
   checkMarketplaceApp,
   mergeMarketplaceApps,
+  marketplaceFallbackRoutes,
   searchMarketplace,
 } from "@/lib/toolCatalog";
 
@@ -202,9 +203,9 @@ export default function ConnectionsPill() {
     }
   };
 
-  const connect = async (tool, inputMode, { salesforceSandbox = false, salesforceHost } = {}) => {
+  const connect = async (tool, inputMode, { salesforceSandbox = false, salesforceHost, alternative } = {}) => {
     if ((isMetaConnection(tool) && !connectionsLoaded) || !tool.connectable
-      || (inputMode !== "upload" && (tool.connectionId || (tool.isConnected ?? connected[tool.name])))) return;
+      || (inputMode !== "upload" && !alternative && (tool.connectionId || (tool.isConnected ?? connected[tool.name])))) return;
     const key = tool.rowKey || tool.name;
     const attempt = beginMarketplaceAttempt(connectAbortRef, key);
     if (!attempt) { connectionProgress?.focus?.(); return; }
@@ -214,7 +215,7 @@ export default function ConnectionsPill() {
     setError("");
     setCheckNotice("");
     try {
-      const result = await connectTool(tool.name, { provider: tool.provider, marketplaceSelection: !isMetaConnection(tool), inputMode, salesforceSandbox, salesforceHost, signal: controller.signal, onProgress: (progress) => {
+      const result = await connectTool(tool.name, { provider: alternative?.provider || tool.provider, marketplaceBackend: alternative?.connectionBackend, marketplaceSelection: !isMetaConnection(tool), inputMode, salesforceSandbox, salesforceHost, signal: controller.signal, onProgress: (progress) => {
         if (connectAbortRef.current === attempt && !controller.signal.aborted) {
           setConnectionProgress(previous => ({ ...previous, ...progress, focus: progress.focus || null, name: tool.name }));
         }
@@ -496,6 +497,13 @@ export default function ConnectionsPill() {
                           ) : tool.connectionId || isConnected ? (
                             <div className="flex flex-wrap items-center gap-2">
                               <button type="button" onClick={() => openConnectionManager(tool)} className={`flex items-center gap-1 text-xs ${isConnected ? "text-emerald-400" : "text-amber-300"}`}>{isConnected && <Check className="h-3.5 w-3.5" />}Manage</button>
+                              {!isConnected && tool.connectable && marketplaceFallbackRoutes(tool).map(route => (
+                                <button key={route.connectionBackend} type="button"
+                                  onClick={() => connect(tool, undefined, { alternative: route })}
+                                  disabled={isConnecting} className="rounded-lg px-2.5 py-1.5 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50">
+                                  Use {route.connectionBackend === "nango" ? "Nango" : "Pipedream"} instead
+                                </button>
+                              ))}
                             </div>
                           ) : tool.requestable && catalogSearchQuery !== query.trim().replace(/\s+/g, " ") && searchingCatalog ? (
                             <span className="text-xs text-muted-foreground">Searching…</span>
@@ -508,6 +516,14 @@ export default function ConnectionsPill() {
                               <button type="button" onClick={() => connect(tool)} disabled={(isConnecting && !canResume) || (isMetaConnection(tool) && !connectionsLoaded)} className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary/10 disabled:opacity-50">
                                 {isConnecting && !canResume ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}{canResume ? "Continue sign-in" : isConnecting ? (connectionProgress?.phase === "verifying" ? "Verifying…" : "Opening…") : "Connect"}
                               </button>
+                              {marketplaceFallbackRoutes(tool).map(route => (
+                                <button key={route.connectionBackend} type="button"
+                                  onClick={() => connect(tool, undefined, { alternative: route })}
+                                  disabled={isConnecting} title="Start a separate authorization with this provider"
+                                  className="rounded-lg px-2.5 py-1.5 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50">
+                                  Use {route.connectionBackend === "nango" ? "Nango" : "Pipedream"} instead
+                                </button>
+                              ))}
                               {tool.connectionBackend === "pipedream" && /^salesforce(?:[-_]rest[-_]api)?(?:[-_]mcp)?$/.test(tool.provider) && (
                                 <button type="button" onClick={() => connect(tool, undefined, { salesforceSandbox: true })} disabled={isConnecting && !canResume}
                                   className="rounded-lg px-2.5 py-1.5 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50">

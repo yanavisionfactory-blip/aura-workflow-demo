@@ -186,3 +186,27 @@ async def test_first_login_uses_signed_same_app_route_during_broker_failure(
         card = main._connection_availability({"connection_backend": "pipedream",
             "connectable": True, "routes": [{"provider": provider, "connectable": True}]})
         assert not card["connectable"] and not card["routes"][0]["connectable"]
+
+
+@pytest.mark.parametrize("provider", ["gmail-composio", "google-slides-composio", "google-drive-composio"])
+def test_marketplace_alternatives_are_exact_and_prioritized(provider):
+    app = provider.removesuffix("-composio")
+    routes = [
+        {"provider": app, "connection_backend": "pipedream", "connection_strategy": "oauth", "connectable": True},
+        {"provider": "google", "connection_backend": "nango", "connection_strategy": "oauth", "connectable": True},
+        {"provider": app, "connection_backend": "nango", "connection_strategy": "oauth", "connectable": True},
+        {"provider": app, "connection_backend": "pipedream", "connection_strategy": "secure_credentials", "connectable": True},
+        {"provider": app, "connection_backend": "nango", "connection_strategy": "oauth", "connectable": False},
+    ]
+    result = main._marketplace_oauth_alternatives({"routes": routes}, provider)
+    assert [(r["provider"], r["connection_backend"]) for r in result] == [(app, "nango"), (app, "pipedream")]
+
+
+async def test_marketplace_explicit_alternative_rejects_unavailable_route(monkeypatch, database):
+    monkeypatch.setattr(main, "managed_connector_status", AsyncMock(return_value={"catalog": []}))
+    async with database() as session:
+        with pytest.raises(HTTPException) as exc:
+            await main.create_connector_broker_session(
+                "gmail", context=main.TenantContext("workspace", "user", "owner"), session=session,
+                marketplace_selection=True, marketplace_backend="nango")
+        assert exc.value.status_code == 409

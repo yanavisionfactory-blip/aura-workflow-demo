@@ -1534,7 +1534,7 @@ def _canonical_marketplace_entries(items: list[dict]) -> list[dict]:
         aliases: set[str] = {canonical}
         categories: set[str] = set()
         capabilities: set[str] = set()
-        routes: dict[str, dict] = {}
+        routes: dict[tuple[str, str | None], dict] = {}
         for item in candidates:
             aliases.update(
                 str(value).strip()
@@ -1550,9 +1550,10 @@ def _canonical_marketplace_entries(items: list[dict]) -> list[dict]:
             for route in item.get("routes") or [_marketplace_route(item)]:
                 route_provider = str(route.get("provider") or item.get("provider") or "")
                 if route_provider:
-                    current = routes.get(route_provider)
+                    route_key = (route_provider, route.get("connection_backend"))
+                    current = routes.get(route_key)
                     if current is None or route.get("connectable"):
-                        routes[route_provider] = {**route, "provider": route_provider}
+                        routes[route_key] = {**route, "provider": route_provider}
         # Old account routes stay manageable, but cannot expand a new Google grant.
         composio_primary = primary.get("connection_backend") == "composio"
         if composio_primary:
@@ -1818,7 +1819,7 @@ async def managed_connector_status(
         if item.get("connectable")
     ]
     canonical_catalog = _canonical_marketplace_entries(catalog)
-    canonical_marketplace = _canonical_marketplace_entries(list(marketplace_by_provider.values()))
+    canonical_marketplace = _canonical_marketplace_entries(list(marketplace_by_provider.values()) + catalog)
     return {
         "configured": bool(client.configured or native_ready or long_tail_ready or composio_catalog),
         # Only built-ins or signed/canaried releases are selectable. Discovery
@@ -2874,6 +2875,48 @@ def preview_takeoff_import(
             "warnings": parsed["warnings"]}
 
 
+def _marketplace_oauth_alternatives(card: dict, primary: str) -> list[dict]:
+    """Only same-app, available OAuth routes; never use a broader Workspace grant."""
+    google = composio_google.connection_provider(primary)
+    routes = [
+        route for route in card.get("routes", [])
+        if route.get("connectable")
+        and route.get("connection_backend") in {"nango", "pipedream"}
+        and (route.get("connection_strategy") == "oauth"
+             or (route.get("connection_backend") == "nango" and not route.get("connection_strategy")))
+        and (not google or composio_google.connection_provider(route.get("provider")) == google)
+    ]
+    return sorted(routes, key=lambda route: (
+        0 if route["connection_backend"] == "nango" else 1, route["provider"]
+    ))
+
+
+async def _marketplace_preflight_fallback(context, session, primary, canonical):
+    status = await managed_connector_status(context=context, session=session)
+    cards = [card for card in status["catalog"] if card.get("canonical_provider") == canonical]
+    if len(cards) != 1:
+        return None
+    for route in _marketplace_oauth_alternatives(cards[0], primary):
+        existing = await session.scalar(select(ToolConnection).where(
+            ToolConnection.workspace_id == context.workspace_id,
+            ToolConnection.slug == route["provider"],
+        ))
+        if existing:
+            continue  # Never silently reuse, replace, or migrate a saved account.
+        try:
+            return await create_connector_broker_session(
+                provider=route["provider"], context=context, session=session,
+                marketplace_selection=True, marketplace_backend=route["connection_backend"],
+            )
+        except HTTPException as exc:
+            cause = exc.__cause__
+            if (route["connection_backend"] != "nango"
+                    or not isinstance(cause, ConnectorConfigurationError)
+                    or cause.code not in {"missing_client_id", "missing_client_secret", "oauth_credentials_unavailable"}):
+                raise
+    return None
+
+
 @app.post("/v1/connector-broker/{provider}/session", status_code=201)
 async def create_connector_broker_session(
     provider: str,
@@ -2884,10 +2927,22 @@ async def create_connector_broker_session(
     salesforce_host: SalesforceLoginHost | None = None,
     login_hint: Annotated[str | None, Body(embed=True, max_length=320)] = None,
     marketplace_selection: bool = False,
+    marketplace_backend: str | None = None,
 ) -> dict:
     """Select the best connector plane and return only a short-lived browser grant."""
     provider = requested_marketplace_entry(provider)["provider"]
     provider = wordpress_plugins.provider_slug(provider)
+    if marketplace_backend:
+        if (not marketplace_selection or marketplace_backend not in {"nango", "pipedream"}
+                or salesforce_host or salesforce_sandbox):
+            raise HTTPException(422, "Select an available marketplace connection method.")
+        status = await managed_connector_status(context=context, session=session)
+        if not any(
+            route["provider"] == provider and route["connection_backend"] == marketplace_backend
+            for card in status["catalog"]
+            for route in _marketplace_oauth_alternatives(card, card["provider"])
+        ):
+            raise HTTPException(409, "This alternative sign-in is not currently available.")
     if salesforce_host and (provider != "salesforce" or salesforce_sandbox or connection_id):
         raise HTTPException(422, "Use a company link when connecting a new Salesforce account")
     if salesforce_sandbox and not is_salesforce_app(provider):
@@ -2981,17 +3036,10 @@ async def create_connector_broker_session(
             # Substitute only before consent, for an explicitly selected
             # marketplace app. Pinned workflow routes and saved accounts never switch.
             if marketplace_selection and not selected_tool and entry:
-                status = await managed_connector_status(context=context, session=session)
-                card = next((item for item in status["marketplace"]
-                             if item.get("canonical_provider") == entry["canonical_provider"]), None)
-                for backend in ("nango", "pipedream"):
-                    alternative = next((route for route in (card or {}).get("routes", [])
-                                        if route.get("connectable") and route.get("connection_backend") == backend
-                                        and route.get("provider") != provider), None)
-                    if alternative:
-                        return await create_connector_broker_session(
-                            provider=alternative["provider"], context=context, session=session,
-                        )
+                alternative = await _marketplace_preflight_fallback(
+                    context, session, provider, entry["canonical_provider"])
+                if alternative:
+                    return alternative
             raise HTTPException(409, str(exc)) from None
         except (composio_generic.ComposioError, composio_google.GoogleConnectionError) as exc:
             raise HTTPException(503, "The Composio app connection could not be prepared. Existing access was kept.") from exc
@@ -3000,20 +3048,29 @@ async def create_connector_broker_session(
             raise HTTPException(409, {"code": "connector_certification_in_progress", "message": "The app is being prepared."}) from None
     google_target = composio_google.connection_provider(provider)
     if (google_target and google_target != provider and not connection_id
+            and not marketplace_backend
             and settings.composio_new_connections_enabled
             and settings.composio_callback_verification_enabled
             and not (selected_tool and getattr(selected_tool, "enabled", True))):
         return await create_connector_broker_session(
-            provider=google_target, context=context, session=session
+            provider=google_target, context=context, session=session,
+            marketplace_selection=marketplace_selection,
         )
     selected_backend = (selected_tool.config or {}).get("managed_by") if selected_tool else None
+    if marketplace_backend and selected_tool and selected_backend != marketplace_backend:
+        raise HTTPException(409, "This saved account uses a different sign-in method. Existing access was kept.")
     if provider in composio_google.PROVIDERS:
         if not selected_tool:
             if not (settings.composio_new_connections_enabled and settings.composio_callback_verification_enabled):
                 raise HTTPException(404, "Use the Google app in the marketplace.")
-            # Google consent stays on its dedicated Composio route. Never mint
-            # a grant on another backend when a config is stale or unavailable.
+            # Preflight occurs before any consent link is issued. Only a new
+            # marketplace connection may use an independently authorized exact-app route.
             if not await composio_google.auth_config_ready(settings, provider):
+                if marketplace_selection:
+                    alternative = await _marketplace_preflight_fallback(
+                        context, session, provider, composio_google.canonical_provider(provider))
+                    if alternative:
+                        return alternative
                 raise HTTPException(503, "Google sign-in configuration could not be verified. Existing access was kept.")
         try:
             return await composio_google.start(session, context, provider, settings, selected_tool)
@@ -3040,6 +3097,12 @@ async def create_connector_broker_session(
         and pipedream_client().configured
         and await released_pipedream_pack(session, provider)
     )
+    if marketplace_backend == "pipedream":
+        preferred_pipedream = True
+    elif marketplace_backend == "nango":
+        preferred_pipedream = False
+        if not nango.configured or pipedream_only or not (provider in PROVIDERS or nango_release):
+            raise HTTPException(409, "Nango sign-in is not currently available.")
     if salesforce_sandbox:
         if selected_tool and selected_backend != "pipedream":
             raise HTTPException(409, "This connection already uses a different sign-in method")
@@ -3051,7 +3114,7 @@ async def create_connector_broker_session(
             session=session,
         )
         return {**result, "backend": "native", "provider": provider}
-    if not selected_tool and provider in PROVIDERS and PROVIDERS[provider].native_only:
+    if not marketplace_backend and not selected_tool and provider in PROVIDERS and PROVIDERS[provider].native_only:
         # Apps registered for AURA must use the exact AURA callback,
         # never a Nango session or an MCP broker's client registration.
         result = await oauth_start(provider=provider, context=context, session=session)
@@ -3061,7 +3124,7 @@ async def create_connector_broker_session(
     # Nango session expects Nango's callback and state. Never mix the two OAuth
     # flows when the registered AURA app is available. Existing Nango accounts
     # stay pinned to Nango above/below and are not silently migrated.
-    if not selected_tool and provider in {"mailchimp", "hubspot"}:
+    if not marketplace_backend and not selected_tool and provider in {"mailchimp", "hubspot"}:
         definition = PROVIDERS[provider]
         if (
             getattr(settings, definition.client_id_attr)
@@ -3092,7 +3155,7 @@ async def create_connector_broker_session(
             # select another signed route. Never switch an existing account,
             # a company-specific sign-in, a denied request or a scope restriction.
             cause = exc.__cause__
-            if (selected_tool or salesforce_host or company_signin
+            if (marketplace_backend or selected_tool or salesforce_host or company_signin
                     or not isinstance(cause, ConnectorConfigurationError)
                     or cause.code not in {"missing_client_id", "missing_client_secret",
                                           "oauth_credentials_unavailable"}
@@ -3104,6 +3167,8 @@ async def create_connector_broker_session(
                     != canonical_provider_slug(provider)):
                 raise
             preferred_pipedream = True
+    if marketplace_backend == "nango":
+        raise HTTPException(409, "Nango sign-in is not currently available.")
     if not selected_tool and provider in PROVIDERS and not pipedream_only and not preferred_pipedream:
         try:
             result = await oauth_start(provider=provider, context=context, session=session)
