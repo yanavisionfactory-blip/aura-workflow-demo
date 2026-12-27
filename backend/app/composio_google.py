@@ -430,9 +430,8 @@ async def service_checks(ref):
                 total = result.get("messagesTotal")
                 if isinstance(total, bool) or not isinstance(total, int) or total < 0:
                     return label, "unverified"
-            elif label == "drive" and not isinstance(result.get("files"), list):
-                return label, "unverified"
-            elif label == "calendar" and result.get("kind") != "calendar#events":
+            elif ((label == "drive" and not isinstance(result.get("files"), list))
+                  or (label == "calendar" and result.get("kind") != "calendar#events")):
                 return label, "unverified"
             elif label == "analytics":
                 summaries = result.get("accountSummaries") or []
