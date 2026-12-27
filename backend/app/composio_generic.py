@@ -163,7 +163,7 @@ def compile_manifest(toolkit, actions):
         )
         read = not destructive and (slug in IDENTITY_READS or annotation.get("readOnlyHint") is True)
         scope = "destructive" if destructive else "read" if read else "write"
-        operation = f"composio.{scope}.{slug.lower()}"
+        operation = f"{canonical_provider_slug(toolkit.get('name') or vendor)}.composio-{scope}.{slug.lower()}"
         capabilities[operation] = {
             "name": operation,
             "description": str(action.get("description") or action.get("name") or slug)[:2000],
