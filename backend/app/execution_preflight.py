@@ -173,6 +173,20 @@ async def _connection_credentials(
     manifest: CapabilityManifest,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, dict[str, Any] | None]:
     """Return credentials, verification and a human blocker when one is required."""
+    if tool.config.get("managed_by") == "composio_generic":
+        from . import composio_generic, composio_google
+        try:
+            ref, pack, verification = await composio_generic.verify_saved(session, get_settings(), tool)
+        except composio_google.GoogleUnavailable as exc:
+            raise RuntimeError("provider_temporarily_unavailable") from exc
+        except (ValueError, httpx.HTTPError):
+            return None, None, _blocker(
+                "oauth_required", f"Check the account connected to {tool.display_name}.",
+                action="reconnect_account", tool_slug=tool.slug, connection_id=tool.id,
+            )
+        manifest.manifest = pack.definition
+        manifest.verification, manifest.status, manifest.verified_at = verification, "verified", _now()
+        return {"composio_generic": ref}, verification, None
     if tool.config.get("managed_by") == "composio":
         from . import composio_google
         try:
