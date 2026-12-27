@@ -81,3 +81,8 @@ test("switching authentication does not accept an old popup's messages", () => {
   const api = readFileSync(new URL("../src/lib/auraApi.js", import.meta.url), "utf8");
   assert.match(api, /event.source !== popup \|\| event.origin !== window.location.origin/);
 });
+
+ test("generic app callback accepts only the bounded server route namespace", () => {
+  assert.equal(isComposioCallbackProvider("composio-app-slack"), true);
+  for (const provider of ["composio-app-", "composio-app-slack/other", "composio-app-../gmail", "composio-app-" + "a".repeat(101)]) assert.equal(isComposioCallbackProvider(provider), false);
+});
