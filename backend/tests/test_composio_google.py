@@ -366,3 +366,21 @@ async def test_drive_listing_alone_does_not_verify_file_read(settings, monkeypat
                                   {"status": 200, "data": {}}])
     monkeypatch.setattr(cg, "request", send)
     assert list((await cg.service_checks(reference(settings, slug))).values()) == ["unverified"]
+
+
+@pytest.mark.parametrize("slug", (*cg.INDIVIDUAL, cg.ADS))
+def test_google_card_only_advertises_current_operations(slug):
+    from app.main import _canonical_marketplace_entries
+    label = cg.PROVIDERS[slug][1]
+    canonical = cg.canonical_provider(slug)
+    base = {"display_name": label, "canonical_provider": canonical, "connectable": True}
+    operations = native_operations(slug)
+    entries = _canonical_marketplace_entries([
+        {**base, "provider": canonical, "connection_backend": "native", "capabilities": ["legacy.only"]},
+        {**base, "provider": slug, "connection_backend": "composio", "capabilities": operations},
+    ])
+    assert len(entries) == 1
+    assert entries[0]["provider"] == slug
+    assert entries[0]["capabilities"] == sorted(set(operations))
+    assert entries[0]["capability_count"] == len(set(operations))
+    assert len(entries[0]["routes"]) == 2

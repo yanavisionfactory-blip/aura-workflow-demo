@@ -89,6 +89,7 @@ function description(item) {
   }
   const categories = Array.isArray(item.categories) ? item.categories.filter(Boolean) : [];
   const setupHint = String(item.setup_hint || item.setupHint || "").trim();
+  if (item.connection_backend === "composio" && setupHint) return setupHint;
   if (item.connectable && setupHint && item.capability_count) {
     return `${setupHint} · ${item.capability_count} verified ${item.capability_count === 1 ? "capability" : "capabilities"}`;
   }

@@ -1551,6 +1551,10 @@ def _canonical_marketplace_entries(items: list[dict]) -> list[dict]:
                     current = routes.get(route_provider)
                     if current is None or route.get("connectable"):
                         routes[route_provider] = {**route, "provider": route_provider}
+        # Old account routes stay manageable, but cannot expand a new Google grant.
+        composio_primary = primary.get("connection_backend") == "composio"
+        if composio_primary:
+            capabilities = set(primary.get("capabilities") or [])
         connectable = any(item.get("connectable") for item in candidates)
         requestable = not connectable and all(item.get("requestable") for item in candidates)
         merged.append(
@@ -1562,7 +1566,7 @@ def _canonical_marketplace_entries(items: list[dict]) -> list[dict]:
                 "categories": sorted(categories, key=str.casefold),
                 "capabilities": sorted(capabilities),
                 "capability_count": len(capabilities)
-                if capabilities
+                if capabilities or composio_primary
                 else max(int(item.get("capability_count") or 0) for item in candidates),
                 "routes": list(routes.values()),
                 "connectable": connectable,
