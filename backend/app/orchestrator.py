@@ -4416,7 +4416,7 @@ async def _execute_run(run_id: str, workspace_id: str) -> None:
                                     and active_tool.config.get("oauth_custom")
                                 ))
                                 and active_tool.config.get("managed_by")
-                                not in {"nango", "pipedream"}
+                                not in {"nango", "pipedream", "composio"}
                             ):
                                 credentials, changed = await refresh_oauth_credentials(
                                     get_settings(),

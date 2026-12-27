@@ -4604,12 +4604,13 @@ async def test_connection(
         return {"id": tool.id, "status": manifest.status, "verification": result}
     if tool.config.get("managed_by") == "composio":
         try:
-            ref = composio_google.stored_ref(tool)
-            result = await composio_google.verify(settings, ref)
+            ref, result = await composio_google.verify_saved(settings, tool)
             if tool.slug == composio_google.WORKSPACE and check_services is True:
                 result["services"] = await composio_google.service_checks(ref)
             elif not result.get("services") and (manifest.verification or {}).get("services"):
                 result["services"] = manifest.verification["services"]
+        except composio_google.GoogleUnavailable as exc:
+            raise HTTPException(503, str(exc)) from None
         except (ValueError, httpx.HTTPError):
             result = {"ok": False, "reason": "authorization_required"}
         manifest.status = "verified" if result["ok"] else "degraded"

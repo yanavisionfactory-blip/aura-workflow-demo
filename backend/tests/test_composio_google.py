@@ -384,3 +384,41 @@ def test_google_card_only_advertises_current_operations(slug):
     assert entries[0]["capabilities"] == sorted(set(operations))
     assert entries[0]["capability_count"] == len(set(operations))
     assert len(entries[0]["routes"]) == 2
+
+
+@pytest.mark.parametrize("slug", (*cg.INDIVIDUAL, cg.ADS))
+async def test_workflow_preflight_uses_bound_composio_credentials(settings, monkeypatch, slug):
+    from app import execution_preflight as preflight
+
+    ref = reference(settings, slug)
+    tool = SimpleNamespace(slug=slug, id="tool", display_name=cg.PROVIDERS[slug][1],
+                           config={"managed_by": "composio", "user": ref["user"]},
+                           external_connection_id="composio:ca_test", encrypted_credentials="sealed",
+                           external_account_id="ca_test" if slug == cg.ADS else "subject",
+                           enabled=True, allowed_operations=["restricted"])
+    manifest = SimpleNamespace(manifest=native_manifest(slug))
+    monkeypatch.setattr(preflight, "get_settings", lambda: settings)
+    monkeypatch.setattr(cg, "CredentialVault", lambda: SimpleNamespace(
+        decrypt=lambda _: {"composio_google": ref}))
+    generic = AsyncMock()
+    monkeypatch.setattr(preflight, "verify_provider", generic)
+    check = AsyncMock(return_value={"ok": True, "source": "composio", "identity": {"sub": "subject"}})
+    monkeypatch.setattr(cg, "verify", check)
+    credentials, result, blocker = await preflight._connection_credentials(None, tool, manifest)
+    check.assert_awaited_once_with(settings, ref)
+    assert credentials == {"composio_google": ref} and result["ok"] and blocker is None
+    assert tool.allowed_operations == ["restricted"] and manifest.status == "verified"
+    tool.external_account_id = "changed"
+    credentials, _, blocker = await preflight._connection_credentials(None, tool, manifest)
+    assert credentials is None and blocker["action"] == "reconnect_account"
+    check.side_effect = cg.GoogleUnavailable("temporary")
+    with pytest.raises(RuntimeError, match="provider_temporarily_unavailable"):
+        await preflight._connection_credentials(None, tool, manifest)
+    assert tool.enabled
+    generic.assert_not_awaited()
+
+
+async def test_throttled_google_read_is_retryable(settings, monkeypatch):
+    monkeypatch.setattr(cg, "request", AsyncMock(return_value={"status": 429}))
+    with pytest.raises(cg.GoogleUnavailable):
+        await cg.service_checks(reference(settings, "gmail-composio"))

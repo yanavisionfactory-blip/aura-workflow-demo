@@ -107,6 +107,10 @@ class GoogleConnectionError(ValueError):
     pass
 
 
+class GoogleUnavailable(GoogleConnectionError):
+    """Transient provider failure. Keep the saved grant intact."""
+
+
 def configured(settings, provider):
     return bool(getattr(settings, "composio_api_key", None) and settings.composio_api_key.get_secret_value().strip()
                 and auth_config_id(settings, provider))
@@ -190,6 +194,12 @@ async def request(settings, method, path, body=None, timeout=25):
             if not isinstance(result, dict):
                 raise TypeError
             return result
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code in {408, 429} or exc.response.status_code >= 500:
+            raise GoogleUnavailable("Google is temporarily unavailable.") from None
+        raise GoogleConnectionError("Composio could not complete the Google request.") from None
+    except httpx.RequestError:
+        raise GoogleUnavailable("Google is temporarily unavailable.") from None
     except (httpx.HTTPError, ValueError, TypeError):
         raise GoogleConnectionError("Composio could not complete the Google request.") from None
 
@@ -313,7 +323,9 @@ async def proxy(ref, method, url, *, timeout=35, text=False, **kwargs):
     result = await request(get_settings(), "POST", "/tools/execute/proxy", payload, timeout)
     status = result.get("status")
     if not isinstance(status, int) or not 200 <= status < 300:
-        if status in {403, 404}:
+        if isinstance(status, int) and (status in {408, 429} or status >= 500):
+            raise GoogleUnavailable("Google is temporarily unavailable.")
+        if status in (403, 404):
             # Existing Docs and Drive read handlers use these codes for fallback.
             response = httpx.Response(status, json={}, request=httpx.Request(method, "https://www.googleapis.com"))
             response.raise_for_status()
@@ -440,6 +452,8 @@ async def service_checks(ref):
                 if not any(isinstance(a, dict) and a.get("propertySummaries") for a in summaries):
                     return label, "no_visible_properties"
             return label, "verified"
+        except GoogleUnavailable:
+            raise
         except (ValueError, httpx.HTTPError):
             return label, "unverified"
 
@@ -590,6 +604,17 @@ def stored_ref(tool):
     if tool.slug != ref["provider"] or tool.external_connection_id != "composio:" + account_id(ref["account"]):
         raise GoogleConnectionError("Google reference mismatch.")
     return ref
+
+
+async def verify_saved(settings, tool):
+    ref = stored_ref(tool)
+    result = await verify(settings, ref)
+    if not result.get("ok") or ref["user"] != (tool.config or {}).get("user"):
+        raise GoogleConnectionError("Google connection owner changed.")
+    identity = ref["account"] if tool.slug == ADS else (result.get("identity") or {}).get("sub")
+    if not identity or identity != tool.external_account_id:
+        raise GoogleConnectionError("Google account changed.")
+    return ref, result
 
 
 async def disconnect(session, settings, tool):
