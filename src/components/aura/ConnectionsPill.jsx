@@ -62,6 +62,7 @@ export default function ConnectionsPill() {
   const [query, setQuery] = useState(appPreset?.query || "");
   const [catalogRevision, setCatalogRevision] = useState(0);
   const [connecting, setConnecting] = useState(null);
+  const connectAbortRef = useRef(null);
   const [salesforceLink, setSalesforceLink] = useState(null);
   const [importNotice, setImportNotice] = useState("");
   const [requesting, setRequesting] = useState(null);
@@ -180,6 +181,7 @@ export default function ConnectionsPill() {
   }, [connectOpen, tab, query]);
 
   const checkApp = async (tool) => {
+    if (connectAbortRef.current || connecting) return;
     const id = ++checkId.current;
     const active = () => checkId.current === id;
     setConnecting(tool.rowKey || tool.name);
@@ -199,13 +201,15 @@ export default function ConnectionsPill() {
   };
 
   const connect = async (tool, inputMode, { salesforceSandbox = false, salesforceHost } = {}) => {
-    if ((isMetaConnection(tool) && !connectionsLoaded) || !tool.connectable
+    if (connectAbortRef.current || connecting || (isMetaConnection(tool) && !connectionsLoaded) || !tool.connectable
       || (inputMode !== "upload" && (tool.connectionId || (tool.isConnected ?? connected[tool.name])))) return;
+    const controller = new AbortController();
+    connectAbortRef.current = controller;
     setConnecting(tool.rowKey || tool.name);
     setError("");
     setCheckNotice("");
     try {
-      const result = await connectTool(tool.name, { provider: tool.provider, marketplaceSelection: !isMetaConnection(tool), inputMode, salesforceSandbox, salesforceHost });
+      const result = await connectTool(tool.name, { provider: tool.provider, marketplaceSelection: !isMetaConnection(tool), inputMode, salesforceSandbox, salesforceHost, signal: controller.signal });
       if (result.inputAttached) {
         setImportNotice(`${result.document.name} is ready for your next workflow. This is an imported snapshot, not a live app connection.`);
         setTab("documents");
@@ -219,7 +223,10 @@ export default function ConnectionsPill() {
     } catch (cause) {
       setError(cause.message || `Could not connect ${tool.name}.`);
     } finally {
-      setConnecting(null);
+      if (connectAbortRef.current === controller) {
+        connectAbortRef.current = null;
+        setConnecting(null);
+      }
     }
   };
 
@@ -427,6 +434,7 @@ export default function ConnectionsPill() {
               </div>
 
               {error && <p className="mx-5 mt-3 rounded-lg border border-red-400/20 bg-red-400/5 p-2 text-xs text-red-400">{error}</p>}
+              {connecting && connectAbortRef.current && <div role="status" className="mx-5 mt-3 flex items-center justify-between gap-3 rounded-lg border border-white/10 p-2 text-xs text-muted-foreground"><span>Waiting for app connection.</span><button type="button" onClick={() => connectAbortRef.current?.abort(new Error("Connection cancelled. Your existing connections were kept."))} className="shrink-0 rounded-md px-2 py-1 font-medium text-primary hover:bg-primary/10">Cancel connection</button></div>}
               {checkNotice && <p role="status" className="mx-5 mt-3 text-xs text-muted-foreground">{checkNotice}</p>}
               {importNotice && documents.some((doc) => doc.source_app === "planswift") && <p role="status" className="mx-5 mt-3 rounded-lg border border-primary/20 bg-primary/5 p-3 text-sm">{importNotice}</p>}
               {appPreset && <p role="status" className="mx-5 mt-3 rounded-lg border border-primary/20 bg-primary/5 p-3 text-xs text-muted-foreground">{appPreset.message}</p>}

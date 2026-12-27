@@ -45,3 +45,17 @@ const GOOGLE_CALLBACK_PROVIDERS = new Set([
 export function isComposioCallbackProvider(provider) {
   return typeof provider === "string" && GOOGLE_CALLBACK_PROVIDERS.has(provider);
 }
+
+// A failed callback may remain open; immediately release the waiting marketplace.
+// Never forward vendor payloads, session URIs, credentials, or a success signal.
+export function notifyComposioFailure(browser) {
+  try {
+    if (!browser.opener || browser.opener.closed) return false;
+    browser.opener.postMessage({ source: "aura-oauth", provider: "installation", status: "error",
+      message: "Google access could not be verified. Your previous connection was kept. You can connect another app." }, browser.location.origin);
+    return true;
+  } catch {
+    // Browser isolation can remove the opener; the user can still return or cancel.
+    return false;
+  }
+}
