@@ -33,6 +33,7 @@ from .connector_sdk import ConnectorSDKError, validate_connector_definition
 from .db import engine
 from .execution_lock import execution_lock
 from .managed_connectors import ManagedConnectorError, NangoClient
+from .marketplace_directory import read_directory, refresh_directory
 from .models import (
     ManagedConnectorCatalog,
     ManagedConnectorRelease,
@@ -1280,12 +1281,17 @@ async def discovered_pipedream_marketplace(session: AsyncSession) -> dict[str, A
     snapshot = await session.scalar(
         select(ManagedConnectorCatalog).where(ManagedConnectorCatalog.source == "pipedream")
     )
+    directory = await read_directory(session, "pipedream_directory")
     if snapshot is None:
-        return {"providers": [], "provider_count": 0, "refreshed_at": None}
+        return directory
+    entries = {item["provider"]: item for item in directory["providers"]}
+    entries.update({item["provider"]: item for item in snapshot.providers or []})
     return {
-        "providers": list(snapshot.providers or []),
-        "provider_count": snapshot.provider_count,
-        "refreshed_at": snapshot.refreshed_at.isoformat() if snapshot.refreshed_at else None,
+        "providers": list(entries.values()),
+        "provider_count": len(entries),
+        "refreshed_at": directory["refreshed_at"] or (
+            snapshot.refreshed_at.isoformat() if snapshot.refreshed_at else None
+        ),
     }
 
 
@@ -1342,6 +1348,17 @@ async def connector_engineer_tick(
                                 < settings.connector_engineer_scan_interval_seconds
                             ):
                                 return EngineeringSummary(status="not_due")
+                # Directory refresh is independent of release certification, never grants access.
+                for source in ("composio", "pipedream_directory"):
+                    try:
+                        async with session.begin_nested():
+                            count = await refresh_directory(session, source, settings)
+                        if count is not None:
+                            await session.commit()
+                            logger.info("marketplace_directory_refreshed source=%s count=%s", source, count)
+                    except Exception as exc:  # Keep the last complete directory on an upstream failure.
+                        logger.warning("marketplace_directory_refresh_failed source=%s error_type=%s",
+                                       source, type(exc).__name__)
                 summaries: list[EngineeringSummary] = []
                 failures: list[Exception] = []
                 plane_failures: dict[str, dict[str, Any]] = {}
