@@ -130,6 +130,11 @@ async function connectToolAttempt(toolName, opts) {
     const backend = existing?.connection_backend || requestedRoute?.connectionBackend || entry.connectionBackend;
     const sameTab = usesSameTabAuthorization(authorizationProvider, existing);
     if (!authorizationWindow && !sameTab && !["pipedream", "wordpress_plugin", "shopify_client_credentials", "desktop_estimating"].includes(backend)) authorizationWindow = reserveAuthorizationWindow(authorizationProvider);
+    // The default Google alias opens read-only Composio consent. A plan
+    // importing a populated deck requires the exact released Slides app.
+    // Ask the broker to validate that route before starting new consent.
+    const newSlidesWrite = !existing && !marketplace && requestedProvider === "google-slides"
+      && opts.requiredPermissions?.includes("google-slides.create-presentation");
     const result = await authorizeConnectorBroker(authorizationProvider, {
       connection: existing,
       timeoutMs: 600000,
@@ -139,8 +144,8 @@ async function connectToolAttempt(toolName, opts) {
       onProgress: opts.onProgress,
       salesforceSandbox: opts.salesforceSandbox,
       salesforceHost: opts.salesforceHost,
-      marketplaceSelection: marketplace,
-      marketplaceBackend: opts.marketplaceBackend,
+      marketplaceSelection: marketplace || Boolean(newSlidesWrite),
+      marketplaceBackend: newSlidesWrite ? "pipedream" : opts.marketplaceBackend,
     });
 
     if (result.redirecting) {
