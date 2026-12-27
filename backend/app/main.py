@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
 from . import (
+    composio_generic,
     composio_google,
     frameio,
     google_ads_accounts,
@@ -746,7 +747,7 @@ async def list_tools(
                 "enabled": tool.enabled,
                 "external_connection_id": tool.external_connection_id,
                 "external_account_id": tool.external_account_id,
-                "connection_backend": (tool.config or {}).get("managed_by"),
+                "connection_backend": "composio" if (tool.config or {}).get("managed_by") == composio_generic.BACKEND else (tool.config or {}).get("managed_by"),
                 "google_ads_account": google_ads_accounts.selected_account(tool),
                 "reddit_ads_account": reddit_ads.selected_account(tool),
                 "canonical_provider": canonical_provider_slug(connection_provider(tool)),
@@ -1698,6 +1699,8 @@ async def managed_connector_status(
     native_catalog.extend(zernio_connect.catalog(settings))
     composio_catalog = await composio_google.catalog(settings)
     native_catalog.extend(composio_catalog)
+    generic_composio_catalog = await composio_generic.catalog(session, settings, composio_directory["providers"])
+    native_catalog.extend(generic_composio_catalog)
     dynamic_catalog = [
         {
             **release_descriptor(release),
@@ -1852,6 +1855,7 @@ async def managed_connector_status(
             "configured": bool(client.configured or native_ready or long_tail_ready or composio_catalog),
             "selection_order": ["composio", "nango_certified", "pipedream"],
             "composio_verified_providers": [item["provider"] for item in composio_catalog],
+            "composio_managed_oauth_routes": len(generic_composio_catalog),
             "directory_counts": {
                 "composio": composio_directory["provider_count"],
                 "nango": discovered["provider_count"],
@@ -1914,6 +1918,9 @@ async def search_connector_broker_apps(
         for item in directory["providers"]:
             if matches(item):
                 entries.setdefault(item["provider"], item)
+        for item in await composio_generic.catalog(session, settings, directory["providers"]):
+            if matches(item):
+                entries[item["provider"]] = item
 
     for item in zernio_connect.catalog(settings) + await composio_google.catalog(settings):
         if matches(item):
@@ -2876,6 +2883,7 @@ async def create_connector_broker_session(
     salesforce_sandbox: bool = False,
     salesforce_host: SalesforceLoginHost | None = None,
     login_hint: Annotated[str | None, Body(embed=True, max_length=320)] = None,
+    marketplace_selection: bool = False,
 ) -> dict:
     """Select the best connector plane and return only a short-lived browser grant."""
     provider = requested_marketplace_entry(provider)["provider"]
@@ -2962,6 +2970,34 @@ async def create_connector_broker_session(
         )
     # New Google accounts must use Composio. Explicit reconnects and active
     # legacy accounts retain their original provider and credentials.
+    if provider.startswith(composio_generic.PREFIX):
+        directory = await read_directory(session, "composio")
+        offers = [item for raw in directory["providers"]
+                  if (item := composio_generic.offer(raw, settings)) and item["provider"] == provider]
+        entry = offers[0] if len(offers) == 1 else None
+        try:
+            return await composio_generic.start(session, context, settings, provider, entry, selected_tool)
+        except composio_generic.ComposioUnsupported as exc:
+            # Substitute only before consent, for an explicitly selected
+            # marketplace app. Pinned workflow routes and saved accounts never switch.
+            if marketplace_selection and not selected_tool and entry:
+                status = await managed_connector_status(context=context, session=session)
+                card = next((item for item in status["marketplace"]
+                             if item.get("canonical_provider") == entry["canonical_provider"]), None)
+                for backend in ("nango", "pipedream"):
+                    alternative = next((route for route in (card or {}).get("routes", [])
+                                        if route.get("connectable") and route.get("connection_backend") == backend
+                                        and route.get("provider") != provider), None)
+                    if alternative:
+                        return await create_connector_broker_session(
+                            provider=alternative["provider"], context=context, session=session,
+                        )
+            raise HTTPException(409, str(exc)) from None
+        except (composio_generic.ComposioError, composio_google.GoogleConnectionError) as exc:
+            raise HTTPException(503, "The Composio app connection could not be prepared. Existing access was kept.") from exc
+        except IntegrityError:
+            await session.rollback()
+            raise HTTPException(409, {"code": "connector_certification_in_progress", "message": "The app is being prepared."}) from None
     google_target = composio_google.connection_provider(provider)
     if (google_target and google_target != provider and not connection_id
             and settings.composio_new_connections_enabled
@@ -4625,6 +4661,23 @@ async def test_connection(
             tool.enabled = True
         await session.commit()
         return {"id": tool.id, "status": manifest.status, "verification": result}
+    if tool.config.get("managed_by") == composio_generic.BACKEND:
+        try:
+            _, pack, result = await composio_generic.verify_saved(session, settings, tool, probe=check_services)
+            # Keep a previous successful read probe visible when this call
+            # only checks account authorization.
+            if not check_services and (manifest.verification or {}).get("live_actions_tested"):
+                result.update(live_actions_tested=True, identity_probe="passed")
+            manifest.manifest = pack.definition
+        except composio_google.GoogleUnavailable as exc:
+            raise HTTPException(503, "Composio is temporarily unavailable.") from exc
+        except (ValueError, httpx.HTTPError):
+            result = {"ok": False, "reason": "authorization_required"}
+        manifest.verification = result
+        manifest.status = "verified" if result["ok"] else "degraded"
+        manifest.verified_at = datetime.now(UTC)
+        await session.commit()
+        return {"id": tool.id, "status": manifest.status, "verification": result}
     if tool.config.get("managed_by") == "composio":
         try:
             ref, result = await composio_google.verify_saved(settings, tool)
@@ -4880,6 +4933,15 @@ async def disconnect_connection(
     tool = await session.get(ToolConnection, connection_id)
     if not tool or tool.workspace_id != context.workspace_id:
         raise HTTPException(404, "Connection not found")
+    if tool.config.get("managed_by") == composio_generic.BACKEND:
+        try:
+            await composio_generic.disconnect(session, settings, tool)
+        except (composio_generic.ComposioError, composio_google.GoogleConnectionError) as exc:
+            raise HTTPException(503, "The app could not be disconnected. Its previous connection was kept.") from exc
+        session.add(AuditEvent(workspace_id=context.workspace_id, actor=context.subject,
+                               event_type="connector.revoked", payload={"tool_id": tool.id, "backend": "composio"}))
+        await session.commit()
+        return {"id": tool.id, "status": "revoked", "provider_revocation": {"attempted": True, "ok": True}}
     if tool.config.get("managed_by") == "composio":
         try:
             await composio_google.disconnect(session, settings, tool)
@@ -5071,7 +5133,7 @@ async def reconnect_connection(
             "This connector is re-verified with Test; replace its credentials to reauthorize it",
         )
     previous_updated_at = tool.updated_at.isoformat() if tool.updated_at else None
-    if tool.config.get("managed_by") in {"pipedream", "zernio", "composio"}:
+    if tool.config.get("managed_by") in {"pipedream", "zernio", "composio", composio_generic.BACKEND}:
         result = await create_connector_broker_session(
             provider=tool.slug,
             connection_id=tool.id,
@@ -5285,7 +5347,7 @@ async def composio_google_complete(
         await session.commit()
     except (ValueError, httpx.HTTPError, IntegrityError):
         await session.rollback()
-        raise HTTPException(409, "Google access could not be verified. Your previous connection was kept. Start again in the original workspace.") from None
+        raise HTTPException(409, "App access could not be verified. Your previous connection was kept. Start again in the original workspace.") from None
     if resumed:
         await dispatch_pending(context.workspace_id)
     return JSONResponse({"provider": provider, "status": "success"},
