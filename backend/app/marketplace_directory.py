@@ -1,13 +1,13 @@
 """Read-only provider directories; discovery never authorizes or certifies an app."""
-from datetime import UTC, datetime, timedelta
 import re
+from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode
 
 from sqlalchemy import select
 
 from . import composio_google
 from .models import ManagedConnectorCatalog
-from .pipedream_connect import PipedreamClient, marketplace_entry, canonical_provider_slug
+from .pipedream_connect import PipedreamClient, canonical_provider_slug, marketplace_entry
 
 REFRESH_INTERVAL = timedelta(hours=6)
 MAX_PAGES = 200
@@ -23,7 +23,7 @@ def composio_entry(item):
         return None
     name = str(item.get("name") or slug).strip()[:200]
     # Match existing exact Google integrations even when vendor spelling differs.
-    for _, definition in composio_google.PROVIDERS.items():
+    for definition in composio_google.PROVIDERS.values():
         if slug == definition[0]:
             name = definition[1]
             break
@@ -65,7 +65,7 @@ async def composio_directory(settings):
         page = await composio_google.request(settings, "GET", "/toolkits?" + urlencode(params))
         items = page.get("items")
         if not isinstance(items, list):
-            raise ValueError("Invalid Composio directory page")
+            raise TypeError("Invalid Composio directory page")
         for item in items:
             entry = composio_entry(item)
             if entry:
@@ -89,7 +89,7 @@ async def pipedream_directory(client):
             params["after"] = cursor
         page = await client._request("GET", "/v1/connect/apps", params=params)
         if not isinstance(page, dict) or not isinstance(page.get("data"), list):
-            raise ValueError("Invalid Pipedream directory page")
+            raise TypeError("Invalid Pipedream directory page")
         for app in page["data"]:
             if not isinstance(app, dict) or not (app.get("name_slug") or app.get("name")):
                 continue
