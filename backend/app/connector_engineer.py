@@ -1356,7 +1356,7 @@ async def connector_engineer_tick(
                         if count is not None:
                             await session.commit()
                             logger.info("marketplace_directory_refreshed source=%s count=%s", source, count)
-                    except Exception as exc:  # Keep the last complete directory on an upstream failure.
+                    except Exception as exc:  # noqa: BLE001 - Keep last complete directory on failure.
                         logger.warning("marketplace_directory_refresh_failed source=%s error_type=%s",
                                        source, type(exc).__name__)
                 summaries: list[EngineeringSummary] = []
