@@ -917,6 +917,7 @@ async def _create_compiled_plan(
     inventory = route_bounded_inventory(inventory, connection_routes)
     inventory = prefer_connected_app_routes(
         request_prompt or prompt, inventory, connected_inventory or [], manifests_by_slug,
+        fixed_routes=connection_routes,
     )
     if excluded_tool_families:
         from .connection_families import capability_family
@@ -1998,6 +1999,8 @@ async def _plan_run(run_id: str, workspace_id: str) -> None:
                 "slug": tool.slug,
                 "name": tool.display_name,
                 "canonical_provider": connection_provider(tool),
+                "connection_backend": (tool.config or {}).get("managed_by"),
+                "broker_verified": (manifests_by_tool[tool.id].verification or {}).get("ok") is True,
                 "kind": tool.kind.value,
                 "allowed_operations": tool.allowed_operations,
                 "granted_operations": list(tool.allowed_operations or []),
@@ -2074,6 +2077,7 @@ async def _plan_run(run_id: str, workspace_id: str) -> None:
 
         try:
             from .plan_connection_routes import (
+                prefer_connected_app_routes,
                 route_bounded_inventory,
                 selected_connection_routes,
                 validate_plan_connection_routes,
@@ -2101,7 +2105,12 @@ async def _plan_run(run_id: str, workspace_id: str) -> None:
             from .plan_reuse import reuse_saved_plan
             from .request_contracts import validate_requested_operations
 
-            plan = (None if export_route or connection_routes or excluded_families or get_settings().planner_mode == "llm" else await reuse_saved_plan(
+            preferred_inventory = prefer_connected_app_routes(
+                request_prompt, inventory, connected_inventory, manifests_by_slug,
+                fixed_routes=connection_routes,
+            )
+            plan = (None if export_route or connection_routes or excluded_families
+                    or preferred_inventory != inventory or get_settings().planner_mode == "llm" else await reuse_saved_plan(
                 session, run, connected_inventory, manifests_by_slug,
             ))
             if plan is not None and any(
