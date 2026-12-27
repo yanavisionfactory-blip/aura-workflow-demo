@@ -83,7 +83,7 @@ def offer(entry, settings):
         "source": "composio_generic", "availability": "available",
         "connectable": True, "eligible_for_one_click": True, "requestable": False,
         "connection_strategy": "oauth", "auth_mode": "OAUTH2",
-        "setup_hint": "Sign in with Composio · Actions verified on demand",
+        "setup_hint": "Sign in with Composio · Actions prepared on demand",
         "capability_count": 0,
     }
 
@@ -333,12 +333,15 @@ async def trusted_pack(session, settings, tool):
     return ref, pack
 
 
-async def verify_saved(session, settings, tool):
+async def verify_saved(session, settings, tool, *, probe=False):
     ref, pack = await trusted_pack(session, settings, tool)
     data = await composio_google.request(settings, "GET", "/connected_accounts/" + ref["account"], timeout=8)
     validate_account(ref, data)
-    return ref, pack, {"ok": True, "source": "composio_account", "identity": {"id": ref["account"]},
-                       "authorization_verified": True, "live_actions_tested": False}
+    result = {"ok": True, "source": "composio_account", "identity": {"id": ref["account"]},
+              "authorization_verified": True, "live_actions_tested": False}
+    if probe:
+        result.update(await probe_identity(settings, ref, pack))
+    return ref, pack, result
 
 
 async def start(session, context, settings, provider, entry, tool=None):
@@ -360,7 +363,14 @@ async def start(session, context, settings, provider, entry, tool=None):
     if not entry or route_slug(entry["vendor_toolkit"]) != provider:
         raise ComposioUnsupported("Composio does not support this app")
     pack = await prepare_pack(session, settings, entry["vendor_toolkit"])
-    config_id = await auth_config(settings, entry["vendor_toolkit"], pack)
+    try:
+        config_id = await auth_config(settings, entry["vendor_toolkit"], pack)
+    except composio_google.GoogleUnavailable:
+        raise
+    except composio_google.GoogleConnectionError as exc:
+        # No authorization link has been minted. The marketplace may offer a
+        # lower-priority route for this app, never for a pinned workflow.
+        raise ComposioUnsupported("Composio could not configure managed sign-in") from exc
     result = await composio_google.request(settings, "POST", "/connected_accounts/link", {
         "auth_config_id": config_id, "user_id": user,
     }, timeout=8)
@@ -431,7 +441,7 @@ async def finish_pending(session, settings, context, pending, account, vendor):
     manifest.manifest = pack.definition
     manifest.status = "verified"
     manifest.verification = {"ok": True, "source": "composio_account", "identity": {"id": account},
-                             "authorization_verified": True, "live_actions_tested": False}
+                             "authorization_verified": True, **(await probe_identity(settings, ref, pack))}
     manifest.verified_at = datetime.now(UTC)
     await session.flush()
     return tool, context.subject
@@ -457,6 +467,21 @@ async def execute(settings, ref, capability, arguments):
     if not Draft202012Validator(capability["output_schema"]).is_valid(result):
         raise ComposioError("The app response did not match its action contract")
     return result
+
+
+async def probe_identity(settings, ref, pack):
+    # Never exercise a guessed read or a write on a customer account. The
+    # provider account is still verified separately even when no probe exists.
+    for capability in pack.definition["capabilities"]:
+        if (capability["transport"]["tool_slug"] in IDENTITY_READS
+                and capability["permission_scope"] == "read"
+                and Draft202012Validator(capability["input_schema"]).is_valid({})):
+            try:
+                await execute(settings, ref, capability, {})
+            except (ComposioError, composio_google.GoogleConnectionError):
+                return {"live_actions_tested": False, "identity_probe": "failed"}
+            return {"live_actions_tested": True, "identity_probe": "passed"}
+    return {"live_actions_tested": False, "identity_probe": "not_available"}
 
 
 async def disconnect(session, settings, tool):
