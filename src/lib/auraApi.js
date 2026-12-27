@@ -374,7 +374,7 @@ async function waitForOAuth(provider, timeoutMs, popup, preparedSession, control
   let previousUpdatedAt = null;
   const oauthSignal = { current: null };
   const receiveOAuthResult = (event) => {
-    if (event.origin !== window.location.origin || event.data?.source !== "aura-oauth") return;
+    if (event.source !== popup || event.origin !== window.location.origin || event.data?.source !== "aura-oauth") return;
     // An installation callback is shared by several apps. If it rejects an
     // invalid state, it cannot safely identify which app started the attempt.
     // Pass only that error to the waiting window; never accept it as success.
