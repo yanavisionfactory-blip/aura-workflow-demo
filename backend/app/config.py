@@ -126,6 +126,8 @@ class Settings(BaseSettings):
     composio_new_connections_enabled: bool = False
     composio_callback_verification_enabled: bool = False
     composio_api_key: SecretStr = SecretStr("")
+    # Separate optional project key with the marketplace-only permissions.
+    composio_marketplace_api_key: SecretStr = SecretStr("")
     composio_google_auth_config: str = ""
     composio_ads_auth_config: str = ""
     composio_gmail_auth_config: str = ""
