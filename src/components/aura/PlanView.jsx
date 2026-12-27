@@ -107,7 +107,7 @@ export default function PlanView({
     setConnectionErrors((prev) => ({ ...prev, [tool.key]: "" }));
     try {
       const res = await connectTool(tool.name, {
-        provider: tool.provider, signal: controller.signal, inputMode,
+        provider: tool.provider, requiredPermissions: tool.requiredPermissions, signal: controller.signal, inputMode,
         onProgress: (progress) => {
           if (!controller.signal.aborted && connectionAttemptRef.current === controller) setConnectionProgress(progress);
         },
@@ -530,25 +530,27 @@ Preserve unchanged steps exactly. Only modify what the instruction requires.`,
         </div>
       )}
 
-      <PlanConnectionAlert
-        tools={planTools.filter((tool) => catalogEntryFor(tool.name)).map((tool) => ({
-          ...tool, alternativeProvider: onRevisePlan ? alternativePlanConnection(tool, CATALOG) : null,
-          alternativeConnected: Boolean(connectedAlternatives[tool.key]),
-        }))}
-        connections={effectiveConnections}
-        connectingTool={connectingTool}
-        progress={connectionProgress}
-        onCancel={() => connectionAttemptRef.current?.abort(new Error(CONNECTION_CANCELLED))}
-        errors={connectionErrors}
-        onConnectAll={handleConnectAll}
-        onUploadFile={onRevisePlan ? (tool) => handleConnect(tool, "upload") : undefined}
-        onRecheck={handleRecheck}
-        onSkipTool={onSkipTool}
-        onReplaceTool={onReplaceTool}
-        onSwitchConnection={handleSwitchConnection}
-        replacements={CATALOG.filter((entry) => connections[entry.name]).map((entry) => entry.name)}
-        connectionEnabled={connectionsCanOpen && !checkingConnections}
-      />
+      <fieldset disabled={checkingConnections} className="min-w-0">
+        <PlanConnectionAlert
+          tools={planTools.filter((tool) => catalogEntryFor(tool.name)).map((tool) => ({
+            ...tool, alternativeProvider: onRevisePlan ? alternativePlanConnection(tool, CATALOG) : null,
+            alternativeConnected: Boolean(connectedAlternatives[tool.key]),
+          }))}
+          connections={effectiveConnections}
+          connectingTool={connectingTool}
+          progress={connectionProgress}
+          onCancel={() => connectionAttemptRef.current?.abort(new Error(CONNECTION_CANCELLED))}
+          errors={connectionErrors}
+          onConnectAll={handleConnectAll}
+          onUploadFile={onRevisePlan ? (tool) => handleConnect(tool, "upload") : undefined}
+          onRecheck={handleRecheck}
+          onSkipTool={onSkipTool}
+          onReplaceTool={onReplaceTool}
+          onSwitchConnection={handleSwitchConnection}
+          replacements={CATALOG.filter((entry) => connections[entry.name]).map((entry) => entry.name)}
+          connectionEnabled={connectionsCanOpen}
+        />
+      </fieldset>
 
       {backstageOnly.length > 0 && (
         <div className="mb-4 rounded-xl border border-amber-400/20 bg-amber-400/5 p-4 text-sm text-amber-100">
