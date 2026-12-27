@@ -435,3 +435,18 @@ async def test_throttled_google_read_is_retryable(settings, monkeypatch):
     monkeypatch.setattr(cg, "request", AsyncMock(return_value={"status": 429}))
     with pytest.raises(cg.GoogleUnavailable):
         await cg.service_checks(reference(settings, "gmail-composio"))
+
+
+@pytest.mark.parametrize("slug", list(cg.EXTENDED) + ["google-analytics-composio"])
+async def test_successful_empty_google_reads_have_explicit_collection(settings, monkeypatch, slug):
+    ref = reference(settings, slug)
+    if slug == "google-analytics-composio":
+        operation, collection = "analytics.properties.list", "accountSummaries"
+    else:
+        _, _, _, operation, _, collection = cg.EXTENDED[slug]
+    async def successful_empty(received_ref, method, url, *, params):
+        assert received_ref == ref
+        assert method == "GET"
+        return {}
+    monkeypatch.setattr(cg, "proxy", successful_empty)
+    assert await cg.extra_operation(ref, operation, {}) == {collection: []}
