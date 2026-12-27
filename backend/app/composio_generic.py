@@ -24,7 +24,12 @@ from .models import (
     ToolConnection,
     ToolKind,
 )
-from .pipedream_connect import _canonical, _pack_signature_payload, canonical_provider_slug, pack_signature_valid
+from .pipedream_connect import (
+    _canonical,
+    _pack_signature_payload,
+    canonical_provider_slug,
+    pack_signature_valid,
+)
 from .security import CredentialVault
 
 BACKEND = "composio_generic"
@@ -48,7 +53,8 @@ class ComposioError(ValueError):
 
 
 def enabled(settings):
-    return bool(settings.composio_api_key.get_secret_value().strip()
+    return bool(getattr(settings, "composio_api_key", None)
+                and settings.composio_api_key.get_secret_value().strip()
                 and getattr(settings, "composio_new_connections_enabled", False)
                 and getattr(settings, "composio_callback_verification_enabled", False)
                 and len(getattr(settings, "connector_release_signing_key", "")) >= 32)
@@ -67,7 +73,7 @@ def eligible_toolkit(toolkit):
     if not isinstance(slug, str):
         return False
     known_google = {"google", "youtubedata"}
-    for definition in composio_google.PROVIDERS.values():
+    for definition in (*composio_google.PROVIDERS.values(), *composio_google.EXTENDED.values()):
         known_google.update(re.sub(r"[^a-z0-9]", "", value.casefold()) for value in definition[:2])
     if any(re.sub(r"[^a-z0-9]", "", value.casefold()) in known_google
            for value in (slug, str(toolkit.get("name") or ""))):
