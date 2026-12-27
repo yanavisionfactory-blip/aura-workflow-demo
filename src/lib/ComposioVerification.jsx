@@ -2,7 +2,7 @@ import { useState, useRef } from "react";
 import { useAuth } from "@/lib/AuthContext";
 import { auraRequest } from "@/lib/auraApi";
 
-import { isComposioCallbackProvider } from "@/lib/composioCallback.mjs";
+import { isComposioCallbackProvider, notifyComposioFailure } from "@/lib/composioCallback.mjs";
 
 export default function ComposioVerification({ sessionUri }) {
   const { workspace, workspaces, chooseWorkspace, isLoadingWorkspace } = useAuth();
@@ -35,6 +35,7 @@ export default function ComposioVerification({ sessionUri }) {
       // Never retry it automatically or expose credential/provider error payloads.
       setFailed(true);
       setBusy(false);
+      notifyComposioFailure(window);
     }
   }
 
