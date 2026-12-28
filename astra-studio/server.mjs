@@ -261,4 +261,4 @@ const server=http.createServer(async(req,res)=>{
   return json(res,404,{error:'Not found'});
  }catch(e){return json(res,e.status||400,{error:clean(e.message,400)})}
 });
-server.listen(Number(env.PORT||3000),'0.0.0.0',()=>console.log('Astra Studio listening on port '+(env.PORT||3000)));
+server.listen(Number(env.PORT||3000),'::',()=>console.log('Astra Studio listening on port '+(env.PORT||3000)));
