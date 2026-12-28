@@ -1,7 +1,7 @@
+import base64
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
-import base64
 
 import pytest
 
