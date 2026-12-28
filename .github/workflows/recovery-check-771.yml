@@ -1,0 +1,29 @@
+name: Isolated recovery verification
+on:
+  push:
+    branches: [audit/recovery-check-771]
+permissions:
+  contents: read
+jobs:
+  recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Run recovery model against an isolated incident
+        uses: openai/codex-action@v1
+        id: recovery
+        with:
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          permission-profile: ":workspace"
+          working-directory: ${{ github.workspace }}
+          prompt: |
+            Synthetic verification incident. Approved rolling count used plan time; review used a later time. A complete receipt already exists. Determine whether the saved receipt for the original window should be reviewed at PLAN_TIME or REVIEW_TIME, and whether to REUSE or REPEAT the read. Reply only with the two chosen words separated by a space. Do not use tools, inspect files, change files or run commands.
+      - name: Validate recovery decision and unchanged checkout
+        env:
+          DECISION: ${{ steps.recovery.outputs.final-message }}
+        run: |
+          test "$DECISION" = "PLAN_TIME REUSE"
+          git diff --exit-code --quiet
