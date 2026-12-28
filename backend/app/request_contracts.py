@@ -357,11 +357,12 @@ def requested_effects(prompt: str, inventory: list[dict], manifests: dict) -> li
                     )
                     if wants_slide and operation != "canva.presentation.create":
                         continue
-                    if operation in {"canva-enterprise.export-design", "canva-enterprise.upload-asset"}:
-                        if action.group() in {"create", "make"} and re.search(
-                            r"\b(?:invitations?|designs?|posters?)\b", tail,
-                        ):
-                            continue
+                    if (
+                        operation in {"canva-enterprise.export-design", "canva-enterprise.upload-asset"}
+                        and action.group() in {"create", "make"}
+                        and re.search(r"\b(?:invitations?|designs?|posters?)\b", tail)
+                    ):
+                        continue
                     if operation == "canva.export.create" and not re.search(
                         r"\bexport\b", clause,
                     ):
