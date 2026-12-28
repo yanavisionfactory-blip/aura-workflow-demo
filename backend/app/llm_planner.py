@@ -16,7 +16,7 @@ from .agent_runtime import (
     _expand_compact_plan,
     intent_bounded_tool_inventory,
     normalize_plan_graph,
-    planning_temporal_context,
+    count_temporal_context,
 )
 from .config import get_settings
 from .model_inputs import ModelInputTooLarge, bounded_input
@@ -553,10 +553,11 @@ async def create_llm_plan(
     started = perf_counter()
     relevant = intent_bounded_tool_inventory(prompt, inventory, requested_tool_names)
     effects = required_effects or []
+    clock = count_temporal_context(prompt)
     planning_data = _bounded_planning_catalog({
         "request": prompt,
         "selected_tools": sorted(requested_tool_names),
-        "temporal_context": planning_temporal_context(),
+        "temporal_context": clock,
         "available_input_names": sorted(available_input_names),
         "requirements": requirements or [],
         "required_actions": effects,
@@ -783,6 +784,7 @@ async def create_llm_plan(
         raise PlanGraphValidationError(compact, exc) from exc
     operations = [step.operation.lower() for step in plan.steps]
     plan.planning_artifacts.update({
+        **({"count_window": clock["count_window"]} if "count_window" in clock else {}),
         "planner_model": settings.managed_agents_model if managed else settings.workflow_model,
         "planner_recovery_mode": "managed_agents_api" if managed else "direct_llm",
         **({"managed_agent_session_id": response.session_id} if managed else {}),

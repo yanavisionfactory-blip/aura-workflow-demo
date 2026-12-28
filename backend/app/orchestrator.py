@@ -5198,7 +5198,11 @@ async def _execute_run(run_id: str, workspace_id: str) -> None:
 
                 synthesis = content_review_deliverable(run.plan, outputs)
             else:
-                synthesis = await synthesize_result(run.prompt, outputs, prepared_evidence)
+                synthesis = await synthesize_result(
+                    run.prompt, outputs, prepared_evidence,
+                    **({"review_plan": run.plan}
+                       if (run.plan.get("planning_artifacts") or {}).get("count_window") else {}),
+                )
             if not synthesis.validation_passed:
                 verification = OutcomeVerification(
                     status="unverified",

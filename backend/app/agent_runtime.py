@@ -1329,6 +1329,28 @@ def planning_temporal_context(now: datetime | None = None) -> dict:
     }
 
 
+def count_temporal_context(prompt: str, plan: dict | None = None) -> dict:
+    from .count_window import count_window, review_window
+
+    context = planning_temporal_context()
+    if plan is None:
+        window = count_window(prompt, datetime.fromisoformat(context["current_time_utc"]))
+    else:
+        window = review_window(prompt, plan)
+    if window:
+        context = planning_temporal_context(datetime.fromisoformat(window["end_utc"]))
+        context["count_window"] = window
+        context["guidance"] += (
+            " For the rolling count use this fixed planning snapshot at whole-second precision. "
+            "Do not advance the window during approval, synthesis or verification. "
+            "Use exact provider time filters. For Gmail use after:START before:END with the "
+            "supplied epoch seconds. A complete provider-filtered list of unique IDs can "
+            "establish a count without message bodies or per-item timestamps. Check the actual "
+            "bounds, all requested filters and pagination. Never accept estimates as exact."
+        )
+    return context
+
+
 def _execution_agent_name(step: dict) -> str:
     raw = str(step.get("agent") or step.get("tool_slug") or "tool")
     label = re.sub(r"[^A-Za-z0-9 _-]+", " ", raw).strip()[:70] or "Tool"
@@ -1609,7 +1631,7 @@ async def create_plan(
     agents = build_agents()
     request_payload = {
         "user_request": prompt,
-        "temporal_context": planning_temporal_context(),
+        "temporal_context": count_temporal_context(prompt),
         "executable_tool_inventory": tool_inventory,
         "available_input_names": sorted(available_input_names or set()),
         "planner_repair_requirements": planner_repair_requirements or [],
@@ -1739,6 +1761,8 @@ async def create_plan(
         permission_scope="destructive" if destructive else "write" if writes else "read",
     )
     plan.planning_artifacts = {
+        **({"count_window": request_payload["temporal_context"]["count_window"]}
+           if "count_window" in request_payload["temporal_context"] else {}),
         "objective_spec": objective.model_dump(mode="json"),
         "toolset_proposal": toolset.model_dump(mode="json"),
         "preflight_evaluation": evaluation.model_dump(mode="json"),
@@ -1872,7 +1896,7 @@ async def verify_outcome(prompt: str, plan: dict, artifacts: list[dict],
                 reasons=["All five approved operations have matching provider read-back receipts"],
             )
         return OutcomeVerification(status="unverified", reasons=["Pilot provider read-back is incomplete"])
-    payload = {"original_request": prompt, "temporal_context": planning_temporal_context(), "approved_plan": plan,
+    payload = {"original_request": prompt, "temporal_context": count_temporal_context(prompt, plan), "approved_plan": plan,
                "spreadsheet_quality_requirements": dashboard_requirements(prompt),
                "accepted_artifacts": artifacts if prepared_evidence is None else prepared_evidence,
                "accepted_evidence_index": [{"step_id": item["step_id"], "operation": item.get("operation"),
@@ -1983,7 +2007,8 @@ def _verified_pilot_receipts(artifacts: list[dict]) -> bool:
 
 async def synthesize_result(prompt: str, accepted_artifacts: list[dict],
                             prepared_evidence: object | None = None, *,
-                            review_feedback: list[str] | None = None) -> UnifiedDeliverable:
+                            review_feedback: list[str] | None = None,
+                            review_plan: dict | None = None) -> UnifiedDeliverable:
     from .pilot_template import PILOT_PREFIX
 
     if prompt.startswith(PILOT_PREFIX) and _verified_pilot_receipts(accepted_artifacts):
@@ -2007,7 +2032,7 @@ async def synthesize_result(prompt: str, accepted_artifacts: list[dict],
                 "claim": f"Provider confirmed {item['operation']}",
             } for item in accepted_artifacts],
         )
-    payload = {"original_request": prompt, "temporal_context": planning_temporal_context(), "accepted_artifacts":
+    payload = {"original_request": prompt, "temporal_context": count_temporal_context(prompt, review_plan or {}), "accepted_artifacts":
                accepted_artifacts if prepared_evidence is None else prepared_evidence}
     if review_feedback:
         payload = _review_again(payload, 0, review_feedback) or payload
@@ -2068,7 +2093,8 @@ async def recover_final_review(prompt, plan, artifacts, prepared_evidence, synth
         if not feedback or any("unavailable" in item.lower() for item in feedback):
             return synthesis, verification, False
     revised = await synthesize_result(
-        prompt, artifacts, prepared_evidence, review_feedback=feedback
+        prompt, artifacts, prepared_evidence, review_feedback=feedback,
+        **({"review_plan": plan} if (plan.get("planning_artifacts") or {}).get("count_window") else {}),
     )
     if not revised.validation_passed:
         return synthesis, verification, True
