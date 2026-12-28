@@ -578,3 +578,29 @@ async def test_candidate_ranking_cannot_invent_or_duplicate_identities(monkeypat
         material_relevance.CandidateSelection(candidate_ids=ids)))
     with pytest.raises(ValueError, match="unknown or duplicate"):
         await material_relevance.select_candidates(GOAL, candidates)
+
+
+async def test_slides_readback_uses_only_bound_account_and_exact_deck():
+    from app.pipedream_connect import PipedreamClient
+
+    saved = saved_deck()
+    broker = Broker(lambda *_: saved)
+    capability = {"name": "google-slides.get-presentation",
+                  "metadata": {"connector_broker": {"provider": "google-slides"}},
+                  "transport": {"type": "pipedream_action"},
+                  "permission_scope": "read", "requires_approval": False}
+    result = await PipedreamClient.run_action(
+        broker, "owner", "selected-account", capability, {"presentationId": "created-presentation"})
+    assert result == {"ret": saved}
+    assert [(method, url) for method, url, _ in broker.calls] == [
+        ("GET", "https://slides.googleapis.com/v1/presentations/created-presentation")]
+    broker.verify_account.assert_awaited_once_with("owner", "google_slides", "selected-account")
+    with pytest.raises(ValueError, match="identity changed"):
+        await slides_materials.read_presentation(broker, "owner", "selected-account", "another-presentation")
+    count = len(broker.calls)
+    with pytest.raises(ValueError, match="Invalid"):
+        await slides_materials.read_presentation(broker, "owner", "selected-account", "invalid/../../id")
+    broker.verify_account.return_value = {"ok": False}
+    with pytest.raises(PipedreamConnectError):
+        await slides_materials.read_presentation(broker, "owner", "selected-account", "created-presentation")
+    assert len(broker.calls) == count
