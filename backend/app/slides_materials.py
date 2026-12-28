@@ -39,6 +39,24 @@ def _proxy(broker, target):
     return f"/v1/connect/{quote(broker.settings.pipedream_project_id, safe='')}/proxy/{encoded}"
 
 
+async def read_presentation(broker, external_user_id, account_id, resource_id):
+    """Read only the requested deck through the selected Slides account."""
+    from .pipedream_connect import PipedreamConnectError
+
+    if not isinstance(resource_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{10,200}", resource_id):
+        raise ValueError("Invalid Google Slides presentation identity")
+    verified = await broker.verify_account(external_user_id, "google_slides", account_id)
+    if verified.get("ok") is not True:
+        raise PipedreamConnectError("Google Slides authorization is required", retryable=False, status_code=403)
+    saved = await broker._request(
+        "GET", _proxy(broker, f"https://slides.googleapis.com/v1/presentations/{resource_id}"),
+        params={"external_user_id": external_user_id, "account_id": account_id},
+    )
+    if not isinstance(saved, dict) or saved.get("presentationId") != resource_id:
+        raise ValueError("Saved presentation identity changed")
+    return {"ret": saved}
+
+
 async def inspect_saved_export(broker, external_user_id, account_id, resource_id, expected):
     from .file_delivery import MAX_FILE_BYTES
     from .presentation_review import review_pdf
