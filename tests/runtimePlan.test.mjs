@@ -172,3 +172,26 @@ test("a stopped plan restores its blocker without opening execution", () => {
   assert.equal(savedRunResumeView({ id: "paused", plan_approved: false, status: "blocked",
     blocker: { code: "automatic_repair_stopped", retryable: false } }), "plan");
 });
+
+test("simple count requests preserve filters and request complete evidence", () => {
+  for (const request of [
+    "Count unread emails in the last 24 hours",
+    "Count unread emails in my Gmail inbox received in the last 24 hours. Return the exact number of matching messages. Read only, do not modify or send any emails.",
+    "How many open tickets are there today?",
+    "Count events in my calendar yesterday.",
+  ]) {
+    const prompt = planningRequestPrompt(request);
+    assert.ok(prompt.startsWith(request));
+    assert.match(prompt, /Return only the count\. Check all pages/);
+    assert.equal(planningRequestPrompt(prompt), prompt);
+  }
+});
+
+test("requests for additional outputs or revisions are never narrowed to totals", () => {
+  for (const request of ["Count messages and list subjects", "Count emails by sender",
+    "Count tickets. Send the report.", "Count files in the last 3 days. Show samples.",
+    "Count unread emails in the last 24 hours for each account"]) {
+    assert.equal(planningRequestPrompt(request), request);
+  }
+  assert.doesNotMatch(planningRequestPrompt("Count tickets", "Show titles too"), /Return only the count/);
+});
