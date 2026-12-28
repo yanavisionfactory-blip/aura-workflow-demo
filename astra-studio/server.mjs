@@ -508,19 +508,22 @@ const server=http.createServer(async(req,res)=>{
   if(m!=='GET'){const origin=req.headers.origin,host=req.headers['x-forwarded-host']||req.headers.host;if(origin&&new URL(origin).host!==host)return json(res,403,{error:'Origin not allowed'});if(!String(req.headers['content-type']).includes('application/json'))return json(res,415,{error:'JSON required'})}
   const session=readSession(req,res),s=session.s;
   if(p==='/api/state'&&m==='GET')return json(res,200,publicState(s));
-  if(p==='/api/unlock'&&m==='POST')return json(res,410,{error:'Access codes have been retired. Sign in with Google.'});
+  if(p==='/api/unlock'&&m==='POST')return json(res,410,{error:'Access codes have been retired. Sign in to your AURA account.'});
   if(p==='/api/auth/google/start'&&m==='GET'){
-   if(!authReady)return failAuth(res,'Google sign-in is not configured.');
-   if(session.authenticated)return redirect(res,'/');
+   if(!authReady)return failAuth(res,'Account sign-in is temporarily unavailable.');
+   const next=u.searchParams.get('next')==='market'?'market':'home';
+   const selected=clean(u.searchParams.get('app'),160),app=next==='market'&&validSlug(selected)?selected:'';
+   const returnPath=next==='market'?'/?'+new URLSearchParams({view:'market',...(app?{app}:{})}):'/';
+   if(session.authenticated)return redirect(res,returnPath);
    const state=randomToken(),nonce=randomToken(),verifier=randomToken();
-   s.oauth={state,nonce,verifier,expiresAt:Date.now()+600000};save(s);
+   s.oauth={state,nonce,verifier,returnPath,expiresAt:Date.now()+600000};save(s);
    return redirect(res,authorizationUrl(clientId,redirectUri,state,nonce,verifier));
   }
   if(p==='/api/auth/google/callback'&&m==='GET'){
    const pending=s.oauth;delete s.oauth;save(s);
-   if(!authReady||!pending||pending.expiresAt<Date.now()||!same(u.searchParams.get('state'),pending.state)||u.searchParams.has('error')||!u.searchParams.get('code'))return failAuth(res,'Google sign-in was cancelled or expired. Please try again.');
-   try{const identity=await exchangeGoogleCode({code:u.searchParams.get('code'),clientId,clientSecret,redirectUri,verifier:pending.verifier,nonce:pending.nonce});if(!eligible(identity.email))return failAuth(res,'This Google account is not authorized for the pilot.');
-    establishSession(req,res,identity);return redirect(res,'/');
+   if(!authReady||!pending||pending.expiresAt<Date.now()||!same(u.searchParams.get('state'),pending.state)||u.searchParams.has('error')||!u.searchParams.get('code'))return failAuth(res,'Sign-in was cancelled or expired. Please try again.');
+   try{const identity=await exchangeGoogleCode({code:u.searchParams.get('code'),clientId,clientSecret,redirectUri,verifier:pending.verifier,nonce:pending.nonce});if(!eligible(identity.email))return failAuth(res,'This account is not authorized for the pilot.');
+    establishSession(req,res,identity);const dest=pending.returnPath;return redirect(res,typeof dest==='string'&&(dest==='/'||dest.startsWith('/?view=market'))?dest:'/');
    }catch(err){return failAuth(res,err.message)}
   }
   if(p==='/api/auth/logout'&&m==='POST'){
@@ -618,7 +621,7 @@ const server=http.createServer(async(req,res)=>{
    return json(res,200,{integrations:await nangoIntegrations()});
   }
   if(p==='/api/connect'&&m==='POST'){
-   if(!session.authenticated)throw Error('Sign in with Google to connect accounts.');
+   if(!session.authenticated)return json(res,401,{error:'Sign in to your AURA account before connecting an application.'});
    const b=await reqBody(req),slug=clean(b.slug,160);
    if(!validSlug(slug))throw Error('Invalid application.');
    if(b.integration||b.provider&&b.provider!=='auto')throw Error('AURA selects the connection method automatically.');

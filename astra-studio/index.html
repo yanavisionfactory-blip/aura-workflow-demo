@@ -52,6 +52,31 @@ button{font-weight:500;border-radius:8px;border-color:#ffffff14;background:var(-
  @media(max-width:850px){.catalog{grid-template-columns:repeat(2,minmax(0,1fr))}}
  @media(max-width:540px){.catalog{grid-template-columns:minmax(0,1fr)}.app-card{min-height:155px}}
 
+
+ /* Account onboarding keeps identity separate from connected applications. */
+ .nav button[hidden]{display:none!important}
+ .account-shell{min-height:calc(100vh - 250px);display:grid;place-items:center;padding:34px 0}
+ .account-card{max-width:440px;width:100%;border:1px solid #433963;border-radius:22px;background:linear-gradient(150deg,#1a2035,#111725);padding:36px 34px;text-align:center;box-shadow:0 24px 70px #06061770}
+ .account-brand{display:flex;justify-content:center;align-items:center;gap:9px;letter-spacing:.12em;font-weight:750;font-size:18px}
+ .account-brand .brand-logo{width:32px;height:32px;font-size:20px}
+ .account-card h1{font-size:28px;line-height:1.18;letter-spacing:-.035em;margin:26px 0 12px}
+ .account-lead{color:#aab6cd;line-height:1.6;font-size:14px;margin:0 0 26px}
+ .account-google{display:flex;align-items:center;justify-content:center;gap:12px;background:#fff!important;color:#202124!important;border:1px solid #cbd2e0;width:100%;font-size:14px;font-weight:650;padding:14px 15px;border-radius:10px}
+ .account-google:hover:not(:disabled){background:#f0edf9!important}
+ .google-mark{font:bold 19px Arial,sans-serif;color:#4285f4}
+ .account-privacy{display:flex;justify-content:center;align-items:center;gap:7px;color:#aeb8ce;font-size:11px;margin:18px 0 0;line-height:1.45}
+ .account-privacy svg{flex-shrink:0;color:#a99dea}
+ .account-divider{height:1px;background:#ffffff12;margin:24px 0 10px}
+ .account-demo{color:#c8b9ff;font-size:13px;font-weight:650}
+ .account-card .hint{margin:4px 0 0}
+ .account-target{display:flex;gap:12px;align-items:center;text-align:left;background:#8a72ef12;border:1px solid #8a72ef36;padding:13px;margin-bottom:20px;border-radius:11px}
+ .account-target>span{color:#bbabff}
+ .account-target p{color:#aab6cd;font-size:12px;margin:4px 0 0}
+ .account-menu{display:flex;gap:12px;align-items:center;padding:16px 0}
+ .account-avatar{display:grid;place-items:center;width:42px;height:42px;background:#40336e;border-radius:50%;font-size:18px;font-weight:700;flex-shrink:0}
+ .account-menu p{margin:2px 0 0;overflow-wrap:anywhere}
+ @media(max-width:540px){.account-shell{padding:18px 0;min-height:calc(100vh - 180px)}.account-card{padding:26px 20px}.account-card h1{font-size:25px}}
+
 </style>
 </head>
 <body>
@@ -61,10 +86,11 @@ button{font-weight:500;border-radius:8px;border-color:#ffffff14;background:var(-
 <div id="overlay"></div><div id="toast" class="toast hidden"></div>
 <script>
 const $=s=>document.querySelector(s), app=$('#app'), overlay=$('#overlay');
-let state={},view='home',run=null,tab='monitor',draftPlan=[],catalog=[],connected=[],category='All tools',search='',loading=false,poll=null,lastApproval='',toastTimer,pollEpoch=0,monitorSince=0,marketNext=null,marketTotal=null,marketDynamic=false,marketError='',marketEpoch=0,marketTimer=null,marketLoading=false,marketCategories=new Set(),pendingConnection=null,connectionMessage='',connectionTimer=null,connectionChecking=false,connectionStarting=false;
+let state={},view='account',run=null,tab='monitor',draftPlan=[],catalog=[],connected=[],category='All tools',search='',loading=false,poll=null,lastApproval='',toastTimer,pollEpoch=0,monitorSince=0,marketNext=null,marketTotal=null,marketDynamic=false,marketError='',marketEpoch=0,marketTimer=null,marketLoading=false,marketCategories=new Set(),pendingConnection=null,connectionMessage='',connectionTimer=null,connectionChecking=false,connectionStarting=false;
 const MIN_MONITOR_MS=1800;
+let accountIntent=null,accountError='',demoEnabled=false;try{demoEnabled=sessionStorage.getItem('auraDemo')==='1';accountIntent=JSON.parse(sessionStorage.getItem('astraMarketIntent')||'null')}catch{}
 const e=t=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-async function api(path,body){let r=await fetch('/api'+path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});let d=await r.json();if(!r.ok)throw Error(d.error||'Request failed');return d}
+async function api(path,body){let r=await fetch('/api'+path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});let d=await r.json();if(!r.ok)throw Object.assign(Error(d.error||'Request failed'),{status:r.status});return d}
 function toolTitle(s){return s==='Astra'?'AURA':String(s||'')}
 function friendlyNotice(s){return String(s||'').replace(/\bAstra\b/g,'AURA').replace(/\b(?:Composio|Nango|Pipedream|OpenAI)\b/gi,'connection service').replace(/\bGPT-[a-z0-9.-]+\b/gi,'AI')}
 function notify(s){const t=$('#toast');t.textContent=friendlyNotice(s);t.classList.remove('hidden');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.add('hidden'),5000)}
@@ -72,21 +98,26 @@ function error(err){notify(err.message||String(err))}
 function button(id,label,klass=''){return '<button id="'+id+'" class="'+klass+'">'+label+'</button>'}
 function badge(s,klass=''){return '<span class="badge '+klass+'">'+e(s)+'</span>'}
 function handle(id,fn){const el=document.getElementById(id);if(el)el.onclick=fn}
-function updateNav(){for(const i of ['build','market','history'])$('#nav-'+i).classList.toggle('active',i==='build'&&['home','confirm','plan','execution'].includes(view)||i==='market'&&view==='market'||i==='history'&&view==='history');$('#mode').innerHTML='<span class="dot '+(state.live?'live':'')+'"></span><span class="modelabel">'+(state.live?'Signed in · '+e(state.user?.email||'Your account'):state.user?'Signed in · '+e(state.user.email):'Sign in with Google')+'</span>'}
+function updateNav(){
+ const inAccount=view==='account';
+ for(const i of ['build','market','history']){const el=$('#nav-'+i);el.hidden=inAccount;el.classList.toggle('active',i==='build'&&['home','confirm','plan','execution'].includes(view)||i==='market'&&view==='market'||i==='history'&&view==='history')}
+ $('#mode').hidden=inAccount;
+ $('#mode').innerHTML='<span class="dot '+(state.user?'live':'')+'"></span><span class="modelabel">'+(state.user?'My account':'Sign in')+'</span>';
+}
 async function refreshState(){state=await api('/state');updateNav()}
 function stopPoll(){clearInterval(poll);poll=null;pollEpoch++}
 function awaitingReview(r=run){return r?.status==='approval'?r.steps.find(x=>x.status==='approval'&&x.write&&x.preview):null}
 function monitorFirst(){tab='monitor';lastApproval='';monitorSince=Date.now()}
 function openExecution(){monitorFirst();navigate('execution')}
-function navigate(v){stopPoll();view=v;updateNav();render();if(v==='market')loadCatalog();if(v==='history')refreshState().then(render).catch(error);if(v==='execution')startPoll()}
-function render(){app.dataset.view=view;updateNav();if(view==='home')home();else if(view==='confirm')confirmGoal();else if(view==='plan')plan();else if(view==='execution')execution();else if(view==='market')market();else if(view==='history')history()}
+function navigate(v){if(!state.user&&!demoEnabled&&v!=='account')v='account';stopPoll();view=v;updateNav();render();if(v==='market')loadCatalog();if(v==='history')refreshState().then(render).catch(error);if(v==='execution')startPoll()}
+function render(){app.dataset.view=view;updateNav();if(view==='account')accountScreen();else if(view==='home')home();else if(view==='confirm')confirmGoal();else if(view==='plan')plan();else if(view==='execution')execution();else if(view==='market')market();else if(view==='history')history()}
 const examples=[["Check your connected workspace", "Verify two connected tools and get a readiness summary", "Verify read-only access to the connected Gmail and GitHub accounts without reading inbox contents or sending messages. Use Gmail profile and GitHub profile, then summarize their readiness."], ["Weekly campaign report", "Summarize last week's campaign results", "Build this week's campaign report from Meta Ads and email a campaign-by-campaign breakdown to the marketing team"], ["Prepare customer follow-ups", "Draft check-ins for customers you haven't reached", "Find customers I haven't followed up with this week and draft a personalized check-in email for each one"], ["Turn research into Jira tasks", "Create a Jira task for every action item", "Turn the action items from my research notes into Jira tasks, one task per item, assigned to the right person"], ["Update CRM from meeting notes", "Sync owners and action items into your CRM", "Update HubSpot with the action items and owners captured in my meeting notes"], ["Update a promotion", "Revise copy across screen and social channels", "A client just changed a promotion's offer and end date — prepare revised ad copy and a design brief, review the affected screen and social versions, get client approval, and hand off the approved assets for launch"], ["Coordinate ad & page", "Align a campaign revision and its landing page", "A client requested a new offer — prepare matching ad-copy and landing-page changes, check that the ad and the page stay on message, get approval, and produce an implementation checklist"], ["Monthly client review", "Assemble Mark's performance review", "Prepare Mark's monthly client review — pull the approved channel reports and aggregate appointment figures, draft a performance explanation, flag any missing or conflicting numbers for Mark to review, and produce the approved client update and next actions"], ["Review AI recommendation", "Gather context before acting on PPC AI", "An AI tool made a PPC recommendation — gather the inventory, listing health, competitive context, and unit economics for it, have a specialist approve, reject, or request more information, record the reason, and hand off only the approved changes to the team"], ["Sync product content", "Keep Amazon and Shopify listings aligned", "Approved product facts just changed — prepare matching Amazon and Shopify listing drafts, compare the specifications and claims across both versions, get reviewer approval, and create channel-specific implementation tasks"], ["Website update brief", "Turn client feedback into a clear handoff", "A client sent a schedule and content change for their festival site — identify the affected pages, prepare revised copy and developer instructions, get client and creative approval, and produce a staging-review checklist"], ["First Choice HVAC SEO", "Run the full agency SEO workflow for a Dallas client", "Run the First Choice agency workflow for the fictional AURA Demo HVAC Dallas client — intake, keyword research, three location articles, on-page review, image checks, and a handoff report — using only my existing connected tools"], ["Send an email", "Draft and approve a Gmail message", "Send an email to alex@example.com about the project timeline, then summarize the outcome."]];
 const icons={sparkles:'<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063L2 12l6.5-2.063A2 2 0 0 0 9.937 8.5L12 2l2.063 6.5A2 2 0 0 0 15.5 9.937L22 12l-6.5 2.063a2 2 0 0 0-1.437 1.437L12 22z"/><path d="M5 3v4M3 5h4M19 17v4m-2-2h4"/>',arrow:'<path d="M5 12h14m-7-7 7 7-7 7"/>',mail:'<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/>',report:'<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6M8 17v-3m4 3v-6m4 6v-4"/>',list:'<path d="m3 6 2 2 4-4m-6 12 2 2 4-4M11 6h10m-10 10h10"/>',refresh:'<path d="M20 11a8 8 0 0 0-14-5L3 9m0-6v6h6m-5 4a8 8 0 0 0 14 5l3-3m0 6v-6h-6"/>',left:'<path d="m15 18-6-6 6-6"/>',right:'<path d="m9 18 6-6-6-6"/>',brain:'<path d="M12 5a3 3 0 0 0-5-2 4 4 0 0 0-3 6 4 4 0 0 0 1 7 4 4 0 0 0 7 3V5Zm0 0a3 3 0 0 1 5-2 4 4 0 0 1 3 6 4 4 0 0 1-1 7 4 4 0 0 1-7 3M8 10c2 0 4 2 4 4m4-4c-2 0-4 2-4 4"/>',grip:'<circle cx="9" cy="5" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="19" r="1"/>',edit:'<path d="m14 5 5 5M4 20l5-1 12-12a2 2 0 0 0-4-4L5 15z"/>',shield:'<path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11z"/><path d="M12 8v5m0 3h.01"/>',eye:'<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',activity:'<path d="M2 12h5l3-8 4 16 3-8h5"/>',clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',check:'<path d="m5 12 4 4L19 6"/>',plus:'<path d="M12 5v14M5 12h14"/>',history:'<path d="M3 12a9 9 0 1 0 2.5-6.2L3 8m0-5v5h5m4-2v6l4 2"/>',plug:'<path d="M12 22v-5m-5-5v-5h10v5a5 5 0 0 1-5 5 5 5 0 0 1-5-5ZM9 7V2m6 5V2M5 7h14"/>'};
 function icon(n,size=16){return '<svg class="svgicon" width="'+size+'" height="'+size+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+(icons[n]||icons.sparkles)+'</svg>'}
 $('.brand-logo').innerHTML=icon('sparkles',16);$('#nav-history').innerHTML=icon('history',14)+'<span class="nav-label">My workflows</span>';$('#nav-market').innerHTML=icon('plug',14)+'<span class="nav-label">Connections</span>';
 let retainedPrompt='';const approvalDrafts=new Map();
 function home(){
- app.innerHTML='<div class="home"><h1>What would you like <span class="gradient">AURA</span> to do?</h1><p class="lead">Give AURA a task. It will create a plan, work across your tools, and deliver the result — with you in control.</p><div class="composer"><div class="composer-input"><span class="composer-icon">'+icon('sparkles',16)+'</span><textarea id="prompt" rows="2" placeholder="Tell AURA what you want to get done… e.g. Create a weekly campaign report and send it to my team">'+e(retainedPrompt)+'</textarea></div><div class="hint-row" id="hints"></div><div class="composer-foot"><span class="subtle">Press Enter to run · Shift+Enter for a new line</span><button class="primary" id="make-plan">Create plan '+icon('arrow',16)+'</button></div></div><p class="sample-label">Or start with an example <span>· scroll for more</span></p><div class="samples-wrap"><button class="samples-arrow left" id="sample-prev" aria-label="Scroll examples left" hidden>'+icon('left',16)+'</button><div class="samples" id="samples">'+examples.map((x,i)=>'<button class="sample" data-sample="'+i+'"><span class="sample-icon">'+icon(['report','mail','list','refresh'][i%4],14)+'</span><h3>'+e(x[0])+'</h3><p>'+e(x[1])+'</p></button>').join('')+'</div><button class="samples-arrow right" id="sample-next" aria-label="Scroll examples right">'+icon('right',16)+'</button></div>'+(state.live?'':state.user?'<p class="mode-small">Workflow execution is temporarily unavailable. You can still authorize your tools in Connections.</p>':'<p class="mode-small">Demo mode · No real actions <button class="quiet" id="unlock-inline">Sign in with Google</button> to run live workflows.</p>')+'</div>';
+ app.innerHTML='<div class="home"><h1>What would you like <span class="gradient">AURA</span> to do?</h1><p class="lead">Give AURA a task. It will create a plan, work across your tools, and deliver the result — with you in control.</p><div class="composer"><div class="composer-input"><span class="composer-icon">'+icon('sparkles',16)+'</span><textarea id="prompt" rows="2" placeholder="Tell AURA what you want to get done… e.g. Create a weekly campaign report and send it to my team">'+e(retainedPrompt)+'</textarea></div><div class="hint-row" id="hints"></div><div class="composer-foot"><span class="subtle">Press Enter to run · Shift+Enter for a new line</span><button class="primary" id="make-plan">Create plan '+icon('arrow',16)+'</button></div></div><p class="sample-label">Or start with an example <span>· scroll for more</span></p><div class="samples-wrap"><button class="samples-arrow left" id="sample-prev" aria-label="Scroll examples left" hidden>'+icon('left',16)+'</button><div class="samples" id="samples">'+examples.map((x,i)=>'<button class="sample" data-sample="'+i+'"><span class="sample-icon">'+icon(['report','mail','list','refresh'][i%4],14)+'</span><h3>'+e(x[0])+'</h3><p>'+e(x[1])+'</p></button>').join('')+'</div><button class="samples-arrow right" id="sample-next" aria-label="Scroll examples right">'+icon('right',16)+'</button></div>'+(state.live?'':state.user?'<p class="mode-small">Workflow execution is temporarily unavailable. You can still authorize your tools in Connections.</p>':'<p class="mode-small">Demo mode · No real actions <button class="quiet" id="unlock-inline">Sign in to AURA</button> to run live workflows.</p>')+'</div>';
  let samples=$('#samples');const scroll=()=>{$('#sample-prev').hidden=samples.scrollLeft<4;$('#sample-next').hidden=samples.scrollLeft+samples.clientWidth>=samples.scrollWidth-4};samples.onscroll=scroll;handle('sample-prev',()=>samples.scrollBy({left:-samples.clientWidth*.8,behavior:'smooth'}));handle('sample-next',()=>samples.scrollBy({left:samples.clientWidth*.8,behavior:'smooth'}));scroll();
  const hints=()=>{let val=$('#prompt').value;retainedPrompt=val;let l=val.toLowerCase(),ks=[['Gmail',/email|send|gmail|inbox|follow.?up/],['Slack',/slack|notify|channel|message/],['Google Calendar',/calendar|meeting|schedule/],['Google Sheets',/sheet|spreadsheet|csv|report/],['HubSpot',/crm|lead|hubspot/],['Jira',/jira|ticket|issue/]];$('#hints').classList.toggle('visible',val.length>0);$('#hints').innerHTML='<span>Suggested tools</span>'+ks.filter(x=>x[1].test(l)).slice(0,3).map(x=>'<button data-hint>'+e(x[0])+'</button>').join('')+'<button id="quick-market">+ add</button>';handle('quick-market',()=>navigate('market'));document.querySelectorAll('[data-hint]').forEach(b=>b.onclick=()=>b.remove());$('#make-plan').disabled=!val.trim()};
  document.querySelectorAll('[data-sample]').forEach(b=>b.onclick=()=>{$('#prompt').value=examples[+b.dataset.sample][2];hints();$('#prompt').focus()});handle('unlock-inline',unlock);handle('make-plan',createPlan);$('#prompt').oninput=hints;$('#prompt').onkeydown=ev=>{if(!ev.shiftKey&&ev.key==='Enter'){ev.preventDefault();createPlan()}};hints();
@@ -200,7 +231,7 @@ function connectMarketplace(x){
 }
 function connectButtonLabel(x){
  if(!canConnect(x))return x.noAuth?'No connection needed':'Unavailable';
- if(!state.user)return 'Connect';
+ if(!state.user)return 'Sign in to connect';
  return connectedTo(x)?'Manage':'Connect';
 }
 function toolBadges(x){const accounts=connected.filter(c=>appAccount(c,x));return accounts.length?badge('Connected','green'):''}
@@ -218,7 +249,7 @@ function canConnect(x){return !!(x.composioToolkit||x.pipedream||x.nangoIntegrat
 function market(){
  const cats=['All tools',...marketCategories].slice(0,20);const list=catalog;
  app.innerHTML='<div class="market-header"><div><h2>Tool marketplace</h2><p class="subtle">Find and connect the apps you use.</p></div>'+button('refresh-connections','↻ Refresh connections','secondary')+'</div>'+
- (state.user?'':'<div class="callout">Browse the live marketplace. Sign in to AURA once to securely save your connections. This does not connect any Google tools. <button class="quiet" id="market-signin">Sign in to AURA</button></div>')+
+ (state.user?'':'<div class="callout">You’re exploring the marketplace in demo mode. Create your account to connect apps and save your work. <button class="quiet" id="market-signin">Create account</button></div>')+
  (marketError?'<div class="callout">Could not load the full live catalog. Please try again. '+button('market-retry','Retry','quiet')+'</div>':'')+
  (connectionMessage?'<div class="callout" role="status">'+e(connectionMessage)+(pendingConnection?' '+button('check-connection','Check connection','quiet')+' '+button('retry-connection','Retry connection','quiet'):'')+'</div>':'')+
  (connected.length?'<div class="panel connected-panel"><h3>Your connected apps</h3><div class="connected-apps">'+[...new Map(connected.map(c=>[c.name,c])).values()].map(c=>'<div class="connected-app">'+appLogo(c.name,c.logo,true)+'<span>'+e(c.name)+'</span><span class="dot live" title="Connected"></span></div>').join('')+'</div></div>':'')+
@@ -235,7 +266,10 @@ function market(){
  handle('refresh-connections',()=>loadCatalog(false));handle('market-retry',()=>loadCatalog(false));handle('more-apps',()=>loadCatalog(true));handle('market-signin',()=>rememberSignIn());handle('check-connection',()=>checkConnection(true));handle('retry-connection',()=>{if(pendingConnection)startConnection(pendingConnection.app)});
  handle('back-run',()=>{if(run.status==='plan'){for(const step of draftPlan){const slug=step.slug||specFor(step.op)?.slug||opSlugs[step.op.split('.')[0]];if(slug&&connected.some(c=>sameTool(c,slug)&&(!specFor(step.op)||c.provider===specFor(step.op).provider)&&(!specFor(step.op)?.configKey||c.configKey===specFor(step.op).configKey)))step.connectionRequired=false;}navigate('plan')}else openExecution()});
 }
-function rememberSignIn(x){try{sessionStorage.setItem('astraMarketIntent',JSON.stringify({search:search||x?.name||'',slug:x?.slug||null}))}catch{}unlock()}
+function rememberSignIn(x){
+ accountIntent={view:'market',search:search||x?.name||'',slug:x?.slug||null,name:x?.name||null};
+ try{sessionStorage.setItem('astraMarketIntent',JSON.stringify(accountIntent))}catch{}accountError='';closeModal();navigate('account');
+}
 async function showActions(x){if(!state.user)return rememberSignIn(x);modal(x.name+' actions','<p class="subtle">Loading available actions…</p>');try{const result=await api((keylessComposio(x)?'/composio-tools':x.preferredProvider==='nango'||connected.some(c=>c.provider==='nango'&&appAccount(c,x))?'/nango-tools':'/tools')+'?slug='+encodeURIComponent(x.slug));if(!overlay.firstChild)return;modal(x.name+' actions','<p class="subtle">AURA can use compatible actions as part of a workflow. External or unclassified actions require approval.</p><div style="max-height:52vh;overflow:auto">'+result.actions.map(a=>'<div class="result-item"><strong>'+e(a.title)+'</strong> '+badge(a.write?'Review required':'Read only',a.write?'yellow':'green')+'<p class="subtle">'+e(a.description)+'</p></div>').join('')+(result.actions.length?'':'<p class="subtle">No compatible actions were returned for this integration.</p>')+'</div>'+button('connect-action-app','Connect '+e(x.name),'primary'));handle('connect-action-app',()=>{closeModal();connectMarketplace(x)})}catch(err){error(err);closeModal()}}
 function recordPending(p){pendingConnection=p;try{if(p)sessionStorage.setItem('astraPendingConnection',JSON.stringify(p));else sessionStorage.removeItem('astraPendingConnection')}catch{}}
 function stopConnectionCheck(){clearTimeout(connectionTimer);connectionTimer=null}
@@ -250,7 +284,7 @@ function connectDialog(x){
  handle('connect-auto',()=>startConnection(x));
 }
 async function startConnection(x){
- if(connectionStarting||!x||!canConnect(x))return;connectionStarting=true;
+ if(connectionStarting||!x||!canConnect(x))return;if(!state.user)return rememberSignIn(x);connectionStarting=true;
  stopConnectionCheck();
  const btns=[...overlay.querySelectorAll('button'),...document.querySelectorAll('[data-connect]')];btns.forEach(b=>b.disabled=true);
  // Connection sourcing is exclusively server-owned. Open a window up front for
@@ -268,7 +302,7 @@ async function startConnection(x){
   recordPending(p);closeModal();connectionStatus('Finish signing in to '+x.name+'. Your connection will be checked automatically.');
   if(provider==='nango'&&popup){popup.location.replace(result.url);scheduleCheck(3000)}
   else {popup?.close();window.location.assign(result.url)}
- }catch(err){popup?.close();btns.forEach(b=>b.disabled=false);connectionStatus('Could not connect '+x.name+'. '+friendlyNotice(err.message||'Try again.'));closeModal();}finally{connectionStarting=false}
+ }catch(err){popup?.close();btns.forEach(b=>b.disabled=false);if(err.status===401){state=await api('/state').catch(()=>({}));rememberSignIn(x);return}connectionStatus('Could not connect '+x.name+'. '+friendlyNotice(err.message||'Try again.'));closeModal();}finally{connectionStarting=false}
 }
 function scheduleCheck(ms=3000){stopConnectionCheck();connectionTimer=setTimeout(()=>checkConnection(false),ms)}
 async function checkConnection(manual=false){
@@ -298,14 +332,37 @@ async function resumeConnection(q){
  connectionMessage='Checking '+p.app.name+' authorization…';navigate('market');
  window.history.replaceState(null,'','/');await checkConnection(true);return true
 }
-function unlock(){if(state.user){modal('Google account','<p class="subtle">Signed in as <strong>'+e(state.user.email)+'</strong>. OAuth tool permissions are separate from this identity.</p><button class="secondary" id="sign-out">Sign out</button>');handle('sign-out',async()=>{try{state=await api('/auth/logout',{});closeModal();stopConnectionCheck();recordPending(null);connectionMessage='';run=null;connected=[];navigate('home')}catch(err){error(err)}});return}modal('Sign in to AURA','<p class="subtle">This is your private AURA workspace sign-in, not a Google tool connection. It requests only your basic identity and email. After signing in, you can authorize the selected app separately.</p><button class="primary" id="google-login" '+(!state.authReady?'disabled':'')+'>Continue with Google →</button><p class="hint">'+(state.authReady?'Live execution is subject to account and daily usage limits.':'Google sign-in is not configured yet. Demo mode is available.')+'</p>');handle('google-login',()=>window.location.assign('/api/auth/google/start'))}
+function accountScreen(){
+ const target=accountIntent?.name;
+ app.innerHTML='<section class="account-shell"><div class="account-card"><div class="account-brand"><span class="brand-logo">✦</span>AURA</div><h1>Your workflow workspace</h1><p class="account-lead">Create an account or sign in to connect your apps, build workflows and pick up where you left off.</p>'+
+ (target?'<div class="account-target"><span>'+icon('plug',18)+'</span><div><strong>Connect '+e(target)+'</strong><p>First sign in to your AURA account. You’ll authorize '+e(target)+' separately.</p></div></div>':'')+
+ (accountError?'<div class="error" role="alert">'+e(accountError)+'</div>':'')+
+ '<button id="google-login" class="account-google" '+(!state.authReady?'disabled':'')+'><span class="google-mark" aria-hidden="true">G</span> Continue with Google</button>'+
+ '<p class="account-privacy">'+icon('shield',15)+' Your apps and workflows are private to your account.</p>'+
+ (!state.authReady?'<p class="error" role="status">Sign-in is temporarily unavailable. You can still explore the demo.</p>':'')+
+ '<div class="account-divider"></div><button id="explore-demo" class="quiet account-demo">'+(target?'Back to marketplace demo':'Explore demo without an account')+'</button><p class="hint">The demo uses simulated actions and cannot connect accounts.</p></div></section>';
+ handle('google-login',()=>{const button=$('#google-login');button.disabled=true;button.textContent='Opening secure sign-in…';const q=new URLSearchParams();if(accountIntent?.view==='market'){q.set('next','market');if(accountIntent.slug)q.set('app',accountIntent.slug)}window.location.assign('/api/auth/google/start'+(q.size?'?'+q:''))});
+ handle('explore-demo',()=>{demoEnabled=true;try{sessionStorage.setItem('auraDemo','1');sessionStorage.removeItem('astraMarketIntent')}catch{}const wasMarket=accountIntent?.view==='market';search=accountIntent?.search||'';accountIntent=null;accountError='';navigate(wasMarket?'market':'home')});
+}
+function unlock(){
+ if(state.user){modal('My account','<div class="account-menu"><div class="account-avatar">'+e((state.user.name||state.user.email||'A').trim()[0].toUpperCase())+'</div><div><strong>'+e(state.user.name||'Your account')+'</strong><p class="subtle">'+e(state.user.email)+'</p></div></div><p class="subtle">Your connections and workflows are saved in your private workspace.</p><button class="secondary" id="sign-out">Sign out</button>');handle('sign-out',async()=>{try{state=await api('/auth/logout',{});closeModal();stopConnectionCheck();recordPending(null);marketEpoch++;clearTimeout(marketTimer);marketLoading=false;marketNext=null;marketTotal=null;connectionMessage='';run=null;draftPlan=[];connected=[];catalog=[];search='';retainedPrompt='';accountIntent=null;accountError='';demoEnabled=false;approvalDrafts.clear();try{sessionStorage.removeItem('auraDemo');sessionStorage.removeItem('astraMarketIntent')}catch{}navigate('account')}catch(err){error(err)}});return}
+ accountIntent=null;accountError='';try{sessionStorage.removeItem('astraMarketIntent')}catch{}closeModal();navigate('account');
+}
 function history(){app.innerHTML='<div class="section-title"><div><h2>My workflows</h2><p>Resume, review and monitor the workflows in this workspace.</p></div>'+button('new-workflow','＋ New workflow','primary')+'</div><div class="history-list">'+(state.runs||[]).map(r=>'<button class="history-card" data-run="'+e(r.id)+'"><div><strong>'+e(r.name)+'</strong><div class="subtle">'+new Date(r.updatedAt).toLocaleString()+' · '+(r.live?'Live':'Demo')+'</div></div>'+statusBadge(r.status)+'</button>').join('')+'</div>'+(!(state.runs||[]).length?'<div class="empty">No workflows yet. Build one from a goal.</div>':'');handle('new-workflow',()=>{retainedPrompt='';navigate('home')});document.querySelectorAll('[data-run]').forEach(b=>b.onclick=async()=>{try{run=await api('/runs/'+b.dataset.run);if(run.status==='plan'){draftPlan=run.steps.map(x=>({...x}));navigate('plan')}else{openExecution()}}catch(err){error(err)}})}
 handle('brand',()=>navigate('home'));$('#brand').onkeydown=ev=>{if(ev.key==='Enter')navigate('home')};handle('nav-build',()=>navigate('home'));handle('nav-market',()=>navigate('market'));handle('nav-history',()=>navigate('history'));handle('mode',unlock);
-refreshState().then(async()=>{render();const q=new URLSearchParams(location.search);if(q.has('auth_error')){notify(q.get('auth_error'));window.history.replaceState(null,'','/');return}
+refreshState().then(async()=>{
+ const q=new URLSearchParams(location.search);
+ if(q.has('auth_error')){accountError=q.get('auth_error');view='account';render();window.history.replaceState(null,'','/');return}
+ if(!state.user){view=demoEnabled?'home':'account';render();return}
+ demoEnabled=false;try{sessionStorage.removeItem('auraDemo')}catch{}
  if(await resumeConnection(q))return;
- if(state.user){let intent;try{intent=JSON.parse(sessionStorage.getItem('astraMarketIntent')||'null');sessionStorage.removeItem('astraMarketIntent')}catch{}
-  if(intent){search=intent.search||'';category='All tools';view='market';render();await loadCatalog();if(intent.slug){const x=catalog.find(a=>a.slug===intent.slug||sameTool(a,intent.slug));if(x)connectMarketplace(x)}}
- }
-}).catch(err=>{error(err);home()});
+ const intent=accountIntent||((q.get('view')==='market')?{view:'market',slug:q.get('app'),search:q.get('app')||''}:null);
+ accountIntent=null;try{sessionStorage.removeItem('astraMarketIntent')}catch{}
+ if(intent?.view==='market'||q.get('view')==='market'){
+  search=intent?.search||intent?.name||q.get('app')||'';category='All tools';view='market';render();await loadCatalog();
+  const slug=q.get('app')||intent?.slug;if(slug){const x=catalog.find(a=>a.slug===slug);if(x)connectDialog(x);else notify('Welcome to AURA. Find your app in the marketplace to connect it.')}
+ }else{view='home';render()}
+ window.history.replaceState(null,'','/');
+}).catch(err=>{accountError='Could not load your account. Please refresh to try again.';view='account';render()});
 </script>
 </body></html>

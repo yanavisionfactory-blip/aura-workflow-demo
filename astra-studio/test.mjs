@@ -19,7 +19,7 @@ async function poll(call,r,status){for(let i=0;i<60&&r.status!==status;i++){awai
 test('anonymous demo: plan then preview, no live writes; legacy code disabled',async()=>{
  const data=await mkdtemp(path.join(os.tmpdir(),'astra-demo-test-'));const {proc,base}=await start(data,18973);try{
   const call=client(base);assert.equal((await call('/api/state')).data.live,false);
-  assert.equal((await call('/api/unlock',{code:'obsolete'})).status,410);assert.equal((await call('/api/connect',{provider:'pipedream',slug:'gmail'})).status,400);
+  assert.equal((await call('/api/unlock',{code:'obsolete'})).status,410);assert.equal((await call('/api/connect',{provider:'pipedream',slug:'gmail'})).status,401);
   let {data:r}=await call('/api/runs',{prompt:'Send an email to alex@example.com about the project'});
   assert.equal(r.status,'plan');assert.equal(r.steps[0].preview,null);
   r=(await call('/api/runs/'+r.id+'/approve-plan',{steps:r.steps})).data;r=await poll(call,r,'approval');
@@ -36,6 +36,7 @@ test('Google OIDC, Nango-first multi-tool execution, Pipedream fallback, and ext
  import crypto from 'node:crypto';import fs from 'node:fs';
  const pair=crypto.generateKeyPairSync('rsa',{modulusLength:2048});const pub=pair.publicKey.export({format:'jwk'});pub.kid='test-key';pub.alg='RS256';
  const b=x=>Buffer.from(JSON.stringify(x)).toString('base64url');const original=globalThis.fetch;
+ const ownerId='astra-studio-u-'+crypto.createHash('sha256').update('google:user-one:test-secret').digest('hex');
  const integrations=[{unique_key:'google-mail',provider:'google-mail',display_name:'Gmail'},{unique_key:'slack',provider:'slack'}];
  const respond=x=>new Response(JSON.stringify(x),{status:200,headers:{'Content-Type':'application/json'}});
  globalThis.fetch=async (url,opt={})=>{
@@ -53,7 +54,7 @@ test('Google OIDC, Nango-first multi-tool execution, Pipedream fallback, and ext
    else content=sys.includes('workflow planner')?{name:'Workspace verification',interpretation:'Verify two tools, summarize and post only after approval',steps:[{op:'gmail.profile',title:'Check Gmail',instruction:'Verify profile without messages'},{op:'github.profile',title:'Check GitHub',instruction:'Verify account'},{op:'astra.compose',title:'Summarize',instruction:'Combine the checks'},{op:'slack.post',title:'Post as approved',instruction:'Post verification to test channel' }]}:sys.includes('proposed action')?{channel:'C_TEST',text:'Approved test summary'}:{title:'Read result',body:'Verified '+(input.data?.login||input.data?.verified||'summary')};
    return respond({choices:[{message:{content:JSON.stringify(content)}}]})}
   if(u.includes('pipedream.com/v1/oauth/token'))return respond({access_token:'mock',expires_in:3600});
-  if(u.includes('/accounts'))return respond({data:[{id:'apn_mock',healthy:true,app:{name_slug:'gmail',name:'Gmail'}},{id:'github-pd',healthy:true,app:{name_slug:'github',name:'GitHub'}},{id:'apn_notion',healthy:true,app:{name_slug:'notion',name:'Notion'}},{id:'apn_linear',healthy:true,app:{name_slug:'linear',name:'Linear'}}]});
+  if(u.includes('/accounts'))return respond({data:[{id:'apn_mock',healthy:true,app:{name_slug:'gmail',name:'Gmail'}},{id:'github-pd',healthy:true,app:{name_slug:'github',name:'GitHub'}},{id:'apn_notion',healthy:true,app:{name_slug:'notion',name:'Notion'}},{id:'apn_linear',healthy:true,app:{name_slug:'linear',name:'Linear'}}].map(x=>({...x,external_id:ownerId}))});
   const apps=[{name_slug:'gmail',name:'Gmail',auth_type:'oauth',categories:['Email']},{name_slug:'notion',name:'Notion',auth_type:'oauth',categories:['Productivity']},{name_slug:'linear',name:'Linear',auth_type:'oauth',categories:['Project Management']},{name_slug:'github',name:'GitHub',auth_type:'oauth',categories:['Development']},{name_slug:'figma',name:'Figma',auth_type:'oauth',categories:['Design']},{name_slug:'slack_v2',name:'Slack',auth_type:'oauth',categories:['Communication']},{name_slug:'rare_app',name:'Rare App',auth_type:'oauth',categories:['Productivity'],noActions:true},{name_slug:'public_app',name:'Public App',auth_type:'none',categories:['Developer Tools']},{name_slug:'google_sheets',name:'Google Sheets',auth_type:'oauth',categories:['Productivity']}];
   if(u.includes('/v1/connect/apps/'))return respond({data:apps.find(x=>x.name_slug===u.split('/').at(-1))});
   if(u.includes('/v1/connect/apps?')){const query=new URL(u).searchParams,q=query.get('q'),category=query.get('category_name'),after=query.get('after'),only=query.get('has_actions')==='true';
@@ -65,7 +66,7 @@ test('Google OIDC, Nango-first multi-tool execution, Pipedream fallback, and ext
    if(p.id==='notion-list-pages'){if(p.configured_props.notion.authProvisionId!=='apn_notion'||p.configured_props.limit!==2)throw Error('Bad read account or type');return respond({ret:[{id:'page-real-1',name:'Project Apollo',access_token:'MUST_NOT_LEAK'}],exports:{}})}
    if(p.id==='linear-create-issue'){if(p.configured_props.linear.authProvisionId!=='apn_linear'||p.configured_props.priority!==2||!Array.isArray(p.configured_props.tags))throw Error('Bad write account or typed value');return respond({ret:{id:'issue-real-1',title:p.configured_props.title},exports:{}})}throw Error('Unknown action');}
 
-  if(u.includes('api.nango.dev/connections?')){const id=new URL(u).searchParams.get('tags[end_user_id]');return respond({connections:[{connection_id:'ng-mock',provider:'google-mail',provider_config_key:'google-mail',tags:{end_user_id:id}},{connection_id:'slack-ng',provider:'slack',provider_config_key:'slack',tags:{end_user_id:id}},{connection_id:'unowned',provider:'gmail',provider_config_key:'gmail',tags:{end_user_id:'someone-else'}}]})}
+  if(u.includes('api.nango.dev/connections?')){const id=ownerId;return respond({connections:[{connection_id:'ng-mock',provider:'google-mail',provider_config_key:'google-mail',tags:{end_user_id:id}},{connection_id:'slack-ng',provider:'slack',provider_config_key:'slack',tags:{end_user_id:id}},{connection_id:'unowned',provider:'gmail',provider_config_key:'gmail',tags:{end_user_id:'someone-else'}}]})}
   if(u.endsWith('api.nango.dev/integrations')){if(opt.method==='POST'){const p=JSON.parse(opt.body);if(p.provider!=='notion-mcp'||p.unique_key!=='notion-mcp')throw Error('Unexpected provisioned integration');integrations.push({unique_key:p.unique_key,provider:p.provider});return respond({data:{unique_key:p.unique_key}})}return respond({data:integrations});}
   if(u.includes('api.nango.dev/connect/sessions')){if(fs.existsSync(process.env.ASTRA_DATA_DIR+'/cap-connect'))return new Response(JSON.stringify({error:{code:'resource_capped',message:'Reached maximum number of allowed connections.'}}),{status:400});const p=JSON.parse(opt.body);if(p.allowed_integrations.length!==1||!p.tags.end_user_id.startsWith('astra-studio-u-'))throw Error('Connection session not pinned');fs.appendFileSync(process.env.ASTRA_DATA_DIR+'/connect.log',JSON.stringify(p)+'\\n');return respond({data:{connect_link:'https://connect.nango.dev/test-link'}});}
   if(u.includes('/tokens')){const p=JSON.parse(opt.body);if(!p.external_user_id.startsWith('astra-studio-u-')||p.scope!=='connect:accounts:write'||!p.app_id||p.oauth_app_id||p.expires_in!==900)throw Error('Connect token scope is wrong');
@@ -80,10 +81,10 @@ test('Google OIDC, Nango-first multi-tool execution, Pipedream fallback, and ext
   const call=client(base);let state=(await call('/api/state')).data;assert.equal(state.liveReady,true);assert.equal(state.live,false);
   const start=await call('/api/auth/google/start');assert.equal(start.status,303);let u=new URL(start.location);assert.equal(u.hostname,'accounts.google.com');assert.equal(u.searchParams.get('code_challenge_method'),'S256');assert.ok(u.searchParams.get('nonce'));assert.equal(u.searchParams.get('scope'),'openid email profile');
   assert.match((await call('/api/auth/google/callback?state=bad&code=bad')).location,/auth_error/);assert.equal((await call('/api/state')).data.live,false);
-  async function login(c,user,email){const init=await c('/api/auth/google/start'),q=new URL(init.location).searchParams;const code=Buffer.from(JSON.stringify({nonce:q.get('nonce'),user,email})).toString('base64url');const cb=await c('/api/auth/google/callback?'+new URLSearchParams({state:q.get('state'),code}));assert.equal(cb.location,'/');return (await c('/api/state')).data}
-  state=await login(call,'user-one','tester@example.com');assert.equal(state.live,true);assert.equal(state.user.email,'tester@example.com');assert.ok(!Object.hasOwn(state,'model'));assert.ok(!Object.hasOwn(state,'providers'));
+  async function login(c,user,email,params='',expected='/'){const init=await c('/api/auth/google/start'+params),q=new URL(init.location).searchParams;const code=Buffer.from(JSON.stringify({nonce:q.get('nonce'),user,email})).toString('base64url');const cb=await c('/api/auth/google/callback?'+new URLSearchParams({state:q.get('state'),code}));assert.equal(cb.location,expected);return (await c('/api/state')).data}
+  state=await login(call,'user-one','tester@example.com','?next=market&app=canva','/?view=market&app=canva');assert.equal(state.live,true);assert.equal(state.user.email,'tester@example.com');assert.ok(!Object.hasOwn(state,'model'));assert.ok(!Object.hasOwn(state,'providers'));
   const accounts=(await call('/api/connections')).data.list;assert.equal(accounts.length,6);assert.equal(accounts[0].provider,'nango');assert.ok(accounts.some(x=>x.slug==='gmail'&&x.configKey==='google-mail'));assert.ok(!accounts.some(x=>x.id==='unowned'));
-  const guest=client(base);const publicSearch=(await guest('/api/catalog?q=Rare%20App')).data;assert.equal(publicSearch.dynamic,true);assert.equal(publicSearch.entries[0].slug,'rare_app');assert.equal((await guest('/api/connect',{provider:'pipedream',slug:'rare_app'})).status,400);
+  const guest=client(base);const publicSearch=(await guest('/api/catalog?q=Rare%20App')).data;assert.equal(publicSearch.dynamic,true);assert.equal(publicSearch.entries[0].slug,'rare_app');assert.equal((await guest('/api/connect',{provider:'pipedream',slug:'rare_app'})).status,401);assert.deepEqual((await guest('/api/connections')).data.list,[]);
   const search=(await call('/api/catalog?q=Rare%20App')).data;assert.equal(search.entries[0].slug,'rare_app');assert.equal(search.total,1);
   const aliased=(await call('/api/catalog?q=gsheets')).data;assert.equal(aliased.entries[0].slug,'google_sheets');
   const filtered=(await call('/api/catalog?category=Communication')).data;assert.equal(filtered.entries[0].slug,'slack_v2');assert.equal(filtered.entries[0].nangoIntegrations[0].key,'slack');
@@ -135,9 +136,9 @@ test('Google OIDC, Nango-first multi-tool execution, Pipedream fallback, and ext
   assert.equal(dynamic.status,'completed');assert.equal(dynamic.steps[1].output.data.result.id,'issue-real-1');assert.equal(dynamic.steps[2].status,'completed');
   recorded=(await readFile(path.join(data,'dynamic.log'),'utf8')).trim().split('\n').map(JSON.parse);assert.equal(recorded.length,2);assert.equal(recorded[1].configured_props.title,'Edited follow-up');assert.equal(recorded[1].configured_props.linear.authProvisionId,'apn_linear');assert.deepEqual(recorded[1].configured_props.tags,['test','edited']);
   assert.equal((await call('/api/runs/'+dynamic.id+'/approve',{stepId:'2',payload:{}})).status,400);
-  const other=client(base);assert.equal((await login(other,'user-two','other@example.com')).runs.length,0);
+  const other=client(base);assert.equal((await login(other,'user-two','other@example.com','?next=https%3A%2F%2Fevil.example&app=canva')).runs.length,0);assert.deepEqual((await other('/api/connections')).data.list,[]);assert.equal((await other('/api/runs/'+r.id)).status,404);assert.equal((await guest('/api/runs/'+r.id)).status,404);
   assert.equal((await call('/api/auth/logout',{})).data.live,false);assert.equal((await call('/api/state')).data.live,false);
-  assert.equal((await login(call,'user-one','tester@example.com')).runs.length,2);
+  assert.equal((await login(call,'user-one','tester@example.com')).runs.length,2);assert.equal((await call('/api/connections')).data.list.length,6);
  }finally{proc.kill();await wait(100);await rm(data,{recursive:true,force:true})}
 });
 
@@ -307,4 +308,11 @@ test('marketplace logos use trusted public asset metadata, paginate, and keep la
  assert.equal(pages,2);assert.deepEqual(seen,[1,1]);assert.deepEqual([...logos],[['gmail',gmail],['canva',canvas]]);
  const html=await readFile(new URL('index.html',import.meta.url),'utf8');
  assert.doesNotMatch(html,/Easy sign-in|data-auth=|marketAuth/);assert.match(html,/All apps/);assert.match(html,/appLogo\(x.name,x.logo\)/);assert.match(html,/e\(x.name\)/);
+});
+
+test('account-first onboarding preserves explicit guest demo and resumes the selected app after sign-in',async()=>{
+ const html=await readFile(new URL('index.html',import.meta.url),'utf8');
+ assert.match(html,/view='account'/);assert.match(html,/Continue with Google/);assert.match(html,/Explore demo without an account/);
+ assert.match(html,/if\(!state.user\)return rememberSignIn\(x\)/);assert.match(html,/if\(x\)connectDialog\(x\)/);
+ assert.match(html,/Sign in to connect/);assert.match(html,/My account/);
 });
