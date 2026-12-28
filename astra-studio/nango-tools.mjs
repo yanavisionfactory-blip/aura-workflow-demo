@@ -28,8 +28,8 @@ async function receive(res,id){
 }
 async function scoped(ng,account,tool,fn,fetcher=fetch){
  if(account.provider!=='nango'||!safeName.test(account.configKey)||!account.id)throw Error('Select a verified Nango connection.');
- const key=account.configKey;
- const request={tenant:{connections:{pinned:[{integration_id:key,connection_id:account.id}]}},toolset:{[key]:tool?{allow:{tools:[tool]}}:'*'},meta_tools:{...meta,nango_tool_search:!tool},expires_in:'5m',...(tool?{pinned_tools:{[key]:[tool]}}:{})};
+ const key=account.configKey,selected=Array.isArray(tool)?tool:tool?[tool]:null;
+ const request={tenant:{connections:{pinned:[{integration_id:key,connection_id:account.id}]}},toolset:{[key]:selected?{allow:{tools:selected}}:'*'},meta_tools:{...meta,nango_tool_search:!selected},expires_in:'5m',...(selected?{pinned_tools:{[key]:selected}}:{})};
  const response=await ng('/sessions',{method:'POST',body:JSON.stringify(request)}),session=response.data||response;
  const sid=session.session_id,token=session.session_token,url=new URL(session.mcp_url);
  if(!sid||!token||url.origin!=='https://api.nango.dev'||url.username||url.password)throw Error('Nango did not return a trusted Agent Session.');
@@ -45,15 +45,15 @@ async function scoped(ng,account,tool,fn,fetcher=fetch){
 }
 function validateSchema(schema,depth=0){
  if(!object(schema)||depth>6||schema.$ref||schema.oneOf||schema.anyOf||schema.allOf||schema.not||schema.if||schema.then||schema.else)return false;
- if(schema.type==='object'||schema.properties){if(!object(schema.properties)||Object.keys(schema.properties).length>35||schema.additionalProperties&&schema.additionalProperties!==true)return false;return Object.entries(schema.properties).every(([k,v])=>fieldName.test(k)&&!forbidden.test(k)&&validateSchema(v,depth+1))&&(!schema.required||Array.isArray(schema.required)&&schema.required.every(k=>Object.hasOwn(schema.properties,k)))}
+ if(schema.type==='object'||schema.properties){if(!object(schema.properties||{})||Object.keys(schema.properties||{}).length>35||schema.additionalProperties&&schema.additionalProperties!==true)return false;return Object.entries(schema.properties||{}).every(([k,v])=>fieldName.test(k)&&!forbidden.test(k)&&validateSchema(v,depth+1))&&(!schema.required||Array.isArray(schema.required)&&schema.required.every(k=>Object.hasOwn(schema.properties||{},k)))}
  if(schema.type==='array')return validateSchema(schema.items,depth+1);
  return ['string','number','integer','boolean','null'].includes(schema.type);
 }
-function fieldsFor(schema){return Object.entries(schema.properties).map(([name,p])=>({name,label:str(p.title||name,120),description:str(p.description,400),type:p.type==='array'?'array':p.type==='null'?'any':p.type||'object',required:(schema.required||[]).includes(name),...(Array.isArray(p.enum)&&p.enum.every(v=>['string','number','boolean'].includes(typeof v))?{options:p.enum.slice(0,80).map(value=>({value,label:String(value)}))}:{})}))}
+function fieldsFor(schema){return Object.entries(schema.properties||{}).map(([name,p])=>({name,label:str(p.title||name,120),description:str(p.description,400),type:p.type==='array'?'array':p.type==='null'?'any':p.type||'object',required:(schema.required||[]).includes(name),...(Array.isArray(p.enum)&&p.enum.every(v=>['string','number','boolean'].includes(typeof v))?{options:p.enum.slice(0,80).map(value=>({value,label:String(value)}))}:{})}))}
 function validateValue(s,v,path){
  if(s.enum&&!s.enum.some(x=>JSON.stringify(x)===JSON.stringify(v)))throw Error(path+' must use a listed value.');
  if(Object.hasOwn(s,'const')&&JSON.stringify(s.const)!==JSON.stringify(v))throw Error(path+' must match the required value.');
- if(s.type==='object'||s.properties){if(!object(v))throw Error(path+' must be an object.');for(const k of Object.keys(v))if(!Object.hasOwn(s.properties,k))throw Error(path+' has an unknown field.');for(const k of s.required||[])if(!Object.hasOwn(v,k))throw Error(path+'.'+k+' is required.');for(const [k,x] of Object.entries(v))validateValue(s.properties[k],x,path+'.'+k);return}
+ if(s.type==='object'||s.properties){if(!object(v))throw Error(path+' must be an object.');for(const k of Object.keys(v))if(!Object.hasOwn(s.properties||{},k))throw Error(path+' has an unknown field.');for(const k of s.required||[])if(!Object.hasOwn(v,k))throw Error(path+'.'+k+' is required.');for(const [k,x] of Object.entries(v))validateValue(s.properties[k],x,path+'.'+k);return}
  if(s.type==='array'){if(!Array.isArray(v)||v.length<(s.minItems||0)||v.length>(s.maxItems??200))throw Error(path+' has an invalid list.');v.forEach(x=>validateValue(s.items,x,path+' item'));return}
  if(s.type==='integer'?!Number.isSafeInteger(v):s.type==='null'?v!==null:typeof v!==s.type)throw Error(path+' has an invalid type.');
  if(typeof v==='string'&&(v.length<(s.minLength||0)||v.length>(s.maxLength??16000)))throw Error(path+' has an invalid length.');
@@ -63,9 +63,9 @@ export function nangoPayload(a,params){const payload=actionPayload(a,params);val
 function digest(x){return crypto.createHash('sha256').update(x).digest('hex').slice(0,32)}
 function stable(x){return Array.isArray(x)?'['+x.map(stable).join(',')+']':object(x)?'{'+Object.keys(x).sort().map(k=>JSON.stringify(k)+':'+stable(x[k])).join(',')+'}':JSON.stringify(x)}
 function normalize(raw,account){
- const schema=raw.inputSchema||raw.input_schema||raw.schema||raw.parameters;
- const full=raw.name||raw.tool_name||raw.id;const prefix=account.configKey+'__';
- if(typeof full!=='string'||!full.startsWith(prefix)||!safeName.test(full)||!validateSchema(schema)||!schema.properties||JSON.stringify(schema).length>40000)return null;
+ const schema=raw.inputSchema||raw.input_schema||raw.schema||raw.parameters||raw.input;
+ const full=raw.name||raw.tool_name||raw.toolName||raw.id;const prefix=account.configKey+'__';
+ if(typeof full!=='string'||!full.startsWith(prefix)||!safeName.test(full)||!validateSchema(schema)||!(schema.type==='object'||schema.properties)||JSON.stringify(schema).length>40000)return null;
  const key=full.slice(prefix.length);if(!safeName.test(key)||forbidden.test(key)||generic.test(key))return null;
  const annotations=raw.annotations||{},title=str(raw.title||annotations.title||key.replace(/[-_]/g,' '),120);
  // Unknown annotations are approval-gated, including seemingly read-like tools.
@@ -76,18 +76,33 @@ function collect(value,out,account,depth=0){
  if(depth>9||out.size>=60||!value)return;
  if(typeof value==='string'){try{collect(JSON.parse(value),out,account,depth+1)}catch{}return}
  if(Array.isArray(value)){for(const item of value)collect(item,out,account,depth+1);return}
- if(object(value)){const a=normalize(value,account);if(a)out.set(a.op,a);for(const k of ['matches','tools','results','integrations','data','content','structuredContent','tool','text','queries'])if(value[k]){const v=value[k];if(k==='integrations'&&object(v)&&!Array.isArray(v)){for(const entry of Object.values(v))collect(entry,out,account,depth+1)}else collect(v,out,account,depth+1)}}
+ if(object(value)){const a=normalize(value,account);if(a)out.set(a.op,a);for(const k of ['matches','tools','results','integrations','data','content','structuredContent','tool','text','queries','output','result','query_results','search_results','items','functions'])if(value[k]){const v=value[k];if(k==='integrations'&&object(v)&&!Array.isArray(v)){for(const entry of Object.values(v))collect(entry,out,account,depth+1)}else collect(v,out,account,depth+1)}}
 }
 export async function discoverNango(ng,account,goal,queries=[],fetcher=fetch){
- return scoped(ng,account,null,async rpc=>{
+ let found=[];
+ try{found=await scoped(ng,account,null,async rpc=>{
   const list=await rpc('tools/list',{}),out=new Map();collect(list,out,account);
   if((list.tools||[]).some(t=>t.name==='nango_tool_search')){
-   // Nango provides semantic search; only inspect returned metadata.
-   const result=await rpc('tools/call',{name:'nango_tool_search',arguments:{queries:[...new Set([goal,...queries].map(q=>str(q,240)).filter(Boolean))].slice(0,5),goal:str(goal,1000)}});
-   collect(unwrap(result),out,account);
+   const result=await rpc('tools/call',{name:'nango_tool_search',arguments:{queries:[...new Set([...(queries||[]),goal].map(q=>str(q,240)).filter(Boolean))].slice(0,5),goal:str(goal,1000)}});
+   const raw=unwrap(result);collect(raw,out,account);
+   if(!out.size)console.info('Nango search metadata shape: '+JSON.stringify({root:Array.isArray(raw)?'array':Object.keys(raw||{}).slice(0,10),results:Array.isArray(raw?.results)?raw.results.slice(0,2).map(x=>({keys:Object.keys(x||{}).slice(0,10),matches:Array.isArray(x?.matches)?x.matches.slice(0,2).map(t=>({keys:Object.keys(t||{}).slice(0,12),schemaType:t?.inputSchema?.type||t?.input_schema?.type||t?.schema?.type||null})):null})):null}));
   }
   return [...out.values()];
- },fetcher);
+ },fetcher)}catch(e){if(e.message.includes('401')||e.message.includes('403'))throw e;}
+ // Catalog-backed integrations also expose available functions over the
+ // environment API. Use their names only, then obtain the authoritative
+ // schemas from a scoped MCP list of pinned tools (never execute a discovery call).
+ if(!found.length&&!/mcp/i.test(account.providerSlug||account.configKey)){
+  const terms=[...new Set((goal+' '+queries.join(' ')).toLowerCase().split(/[^a-z0-9]+/).filter(x=>x.length>2))];
+  const d=await ng('/integrations/'+encodeURIComponent(account.configKey)+'/functions?type=tool&limit=100');
+  const catalog=(d.data||[]).filter(x=>x.enabled!==false&&safeName.test(x.name)&&!generic.test(x.name)&&!forbidden.test(x.name));
+  const score=x=>terms.reduce((n,t)=>n+(x.name.toLowerCase().includes(t)?5:0)+(String(x.description||'').toLowerCase().includes(t)?1:0),0);
+  const names=catalog.sort((a,b)=>score(b)-score(a)).slice(0,18).map(x=>x.name);
+  console.info('Nango available catalog tools for '+account.configKey+': '+catalog.length+'; pinning '+names.length);
+  if(names.length)found=await scoped(ng,account,names,async rpc=>{const list=await rpc('tools/list',{}),out=new Map();collect(list,out,account);return [...out.values()]},fetcher);
+ }
+ if(!found.length)console.warn('Nango tool metadata returned no compatible schemas for '+account.configKey);
+ return found;
 }
 export async function executeNango(ng,a,params,account,fetcher=fetch){
  if(a.configKey!==account.configKey||a.provider!=='nango')throw Error('The authorized account does not match the action.');
