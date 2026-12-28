@@ -305,7 +305,7 @@ const server=http.createServer(async(req,res)=>{
     if(r.status!=='plan')throw Error('Plan has already been approved.');
     if(!Array.isArray(b.steps)||!b.steps.length||b.steps.length>8)throw Error('Provide 1–8 steps.');
     if(r.qa&&(b.steps.length!==1||b.steps[0].op!=='gmail.send'||b.steps[0].provider!==r.qa.provider||b.steps[0].connectionId!==r.qa.connectionId))throw Error('The verification workflow must remain scoped to the selected Gmail connection.');
-    r.steps=b.steps.map(safeStep);r.status='running';event(s,r,'Plan approved. Astra is executing.','success');void advance(s,r);return json(res,200,r);
+    if(!r.qa&&typeof b.name==='string'&&b.name.trim())r.name=clean(b.name.trim(),100);r.steps=b.steps.map(safeStep);r.status='running';event(s,r,'Plan approved. Astra is executing.','success');void advance(s,r);return json(res,200,r);
    }
    const step=r.steps.find(x=>['approval','blocked','uncertain'].includes(x.status));
    if(!step)throw Error('No step is awaiting a decision.');
