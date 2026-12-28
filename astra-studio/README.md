@@ -3,7 +3,7 @@
 Standalone Railway pilot derived from the original Base44 AURA prototype.
 
 ## Run
-Node 22+, no npm dependencies. `npm start` starts the app on PORT (3000 by default). `npm test` covers anonymous/demo isolation, Google OIDC state/PKCE and signed identity tokens, logout and account isolation, and separately approved Pipedream/Nango test writes with mocked providers.
+Node 22+, no npm dependencies. `npm start` starts the app on PORT (3000 by default). `npm test` covers anonymous/demo isolation, Google OIDC state/PKCE and signed identity tokens, logout and account isolation, and a multi-tool workflow with Nango-first routing, Pipedream fallback, and an approval-gated mock external write.
 
 ## Deployment
 - `ASTRA_DATA_DIR=/data`: persistent Railway volume, single replica.
@@ -16,9 +16,13 @@ Node 22+, no npm dependencies. `npm start` starts the app on PORT (3000 by defau
 - `NANGO_API_KEY`: Nango environment key with sessions, integration and connection listing, and proxy scopes. Each integration must be configured in Nango.
 - `PIPEDREAM_CLIENT_ID`, `PIPEDREAM_CLIENT_SECRET`, `PIPEDREAM_PROJECT_ID`, `PIPEDREAM_ENVIRONMENT`: Pipedream Connect credentials.
 
-## Workflow and live verification
-Sign in with Google, connect Gmail via Pipedream and Nango separately, refresh marketplace connections, then use **Test Pipedream** and **Test Nango** to create two provider-specific Astra workflows. Each plan must be approved; the real model then produces an editable draft. The verification email can be sent only to the signed-in verified address and only after exact action approval. Gmail message ID is required before the action is recorded as confirmed. On completion, generate the optional 24-hour read-only verification evidence link. It includes provider, status, approval milestones and an anonymized receipt; no identity, addresses, email bodies, access tokens or account IDs.
+## Workflow and connectivity
+Google identity authenticates the user. Nango and Pipedream authorizations are separate and do not depend on OpenAI availability. Marketplace entries show configured Nango integrations; Nango is the default when configured, and Pipedream is available for additional coverage. The user can authorize both and choose a particular account. New Nango integrations must be configured by the provider administrator (for example Gmail uses `google-mail`).
 
-The marketplace has a curated directory plus authenticated Pipedream discovery. Action adapters currently support Gmail read/send, Slack post, Google Calendar read/create and Google Sheets append. Other entries are connection/discovery only.
+Astra builds a plan from supported operations and the user's connected tool availability. Plan approval opens Monitor, reads and analysis execute sequentially, and earlier results are passed into later steps. Only external writes produce an editable action preview, requiring exact payload approval before execution. Default account selection prefers Nango when a unique Nango connection exists, otherwise a unique Pipedream connection; explicit provider/account selections are respected. Uncertain writes are not retried automatically.
 
-This is a single-instance public pilot, not an enterprise-scale tenant platform. Further work includes a durable job queue, rate limiting at edge, retention/encryption, provider disconnect UI, operational monitoring and expanded actions.
+The read-only workspace readiness example verifies Gmail and GitHub profiles and produces a combined Astra summary; it does not read Gmail messages or send mail. The old single-email QA endpoint is retired. Existing historical QA reports remain accessible.
+
+Action adapters support Gmail profile/read/send, GitHub profile/repository metadata, HubSpot deals, Google Drive file metadata, Slack channels/post, Google Calendar read/create, and Google Sheets append. The wider marketplace is authorizable/discoverable; connection-only entries do not imply execution adapters exist.
+
+This is a single-instance public pilot, not an enterprise-scale tenant platform. Further work includes a durable job queue, edge rate limiting, retention/encryption, provider disconnect UI, operational monitoring and expanded actions.
