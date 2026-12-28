@@ -40,3 +40,27 @@ def test_unknown_failure_code_does_not_surface_untrusted_provider_text():
     transition_run(run, RunStatus.waiting_for_action, reason="recorded_result_review_incomplete",
         result={"failed_step": {"id": "step", "review_failure_code": "private provider payload"}}, dispatch=None)
     assert "private" not in str(public_run_projection(run, None))
+
+
+@pytest.mark.parametrize("case", ["quota", "rate_limit", "unavailable", "missing", "write", "policy", "connection"])
+def test_saved_read_review_after_automatic_handoff(case):
+    from app.main import _run_blocker
+    from app.models import StepStatus
+
+    context = {"__aura_autonomy__": {"handoff_reason_code": "no_safe_recovery"}}
+    if case == "connection":
+        context["__aura_blocker__"] = {"action": "connect_tool", "kind": "human_action"}
+    run = WorkflowRun(id="run", status=RunStatus.waiting_for_action, plan_approved=True,
+        execution_context=context, result={"failed_step": {"id": "step"}})
+    reason = "Missing evidence" if case == "policy" else MESSAGES.get(case, MESSAGES["quota"])
+    step = SimpleNamespace(id="step", position=0, tool_slug="google-drive", operation="drive.files.search",
+        consequential=case == "write", arguments={}, status=StepStatus.failed, error=reason,
+        output={"provider_result": None if case == "missing" else {"files": []},
+                "critic": {"action": "escalate", "reasons": [reason]}})
+    blocker = _run_blocker(run, [step], {}, [])
+    if case in MESSAGES:
+        public = public_run_projection(run, blocker)["public_blocker"]
+        assert public["action"] == "recheck_saved_result" and public["step_id"] == step.id
+        assert public["retryable"]
+    else:
+        assert (blocker or {}).get("action") != "recheck_saved_result"
