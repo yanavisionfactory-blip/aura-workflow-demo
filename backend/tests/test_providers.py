@@ -333,7 +333,7 @@ def test_drive_file_search_uses_an_escaped_exact_name(monkeypatch):
             "q": "name = 'Creator\\'s Outreach' and trashed = false",
             "pageSize": 5,
             "fields": (
-                "nextPageToken,files(id,name,mimeType,createdTime,modifiedTime,"
+                "nextPageToken,incompleteSearch,files(id,name,mimeType,createdTime,modifiedTime,"
                 "parents,driveId,owners(displayName,emailAddress,me),webViewLink)"
             ),
         },

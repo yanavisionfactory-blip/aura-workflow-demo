@@ -5103,7 +5103,9 @@ async def _execute_run(run_id: str, workspace_id: str) -> None:
             if (step.operation == "intelligence.presentation.review"
                     and (step.output.get("provider_result") or {}).get("verification", {}).get("status") != "verified"):
                 outcome_failures.append(step.step_key)
-        outputs = [step.output for step in steps if step.status == StepStatus.completed]
+        from .providers import drive_review_artifact
+
+        outputs = [drive_review_artifact(step.output) for step in steps if step.status == StepStatus.completed]
         outputs_by_step = {
             step.step_key: step.output
             for step in steps

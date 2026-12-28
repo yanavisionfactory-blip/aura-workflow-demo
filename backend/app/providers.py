@@ -616,6 +616,27 @@ async def verify_oauth_credentials(provider_slug: str, credentials: dict) -> dic
     return {"ok": ok, "status_code": response.status_code, "identity": identity}
 
 
+def drive_review_artifact(output):
+    """Describe the native adapter's fixed filters, including on older saved reads."""
+    if (not isinstance(output, dict) or output.get("operation") != "drive.files.search"
+            or output.get("tool") not in {"google-drive-composio", "google"}):
+        return output
+    args = output.get("resolved_arguments")
+    result = output.get("provider_result")
+    if (not isinstance(args, dict) or not isinstance(args.get("query"), str)
+            or not args["query"].strip() or not isinstance(result, dict)
+            or not isinstance(result.get("files"), list) or result.get("error")):
+        return output
+    return {**output, "drive_search_scope": {
+        "file_name": args["query"].strip(),
+        "name_match": "contains" if args.get("name_match") == "contains" else "exact",
+        "trashed": False,
+        "metadata_only": True,
+        "pagination_complete": not result.get("nextPageToken") and not result.get("incompleteSearch"),
+        "returned_file_count": len(result["files"]),
+    }}
+
+
 class ProviderExecutor:
     """Executes only allow-listed operations; credentials never enter model context."""
 
@@ -1706,7 +1727,7 @@ class ProviderExecutor:
                 "q": f"name {'contains' if a.get('name_match') == 'contains' else '='} '{escaped}' and trashed = false",
                 "pageSize": min(int(a.get("page_size", 20)), 100),
                 "fields": (
-                    "nextPageToken,files(id,name,mimeType,createdTime,modifiedTime,"
+                    "nextPageToken,incompleteSearch,files(id,name,mimeType,createdTime,modifiedTime,"
                     "parents,driveId,owners(displayName,emailAddress,me),webViewLink)"
                 ),
             },

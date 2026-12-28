@@ -6798,6 +6798,27 @@ def _run_blocker(
                     "message": "Recheck the saved WordPress read response without repeating any provider action.",
                     "action": "recheck_saved_result", "tool_slug": retained_read.tool_slug,
                     "step_id": retained_read.id, "retryable": True}
+    # Exhausting the automatic retry budget must not hide a saved read
+    # when the model becomes available again. Only an explicit resume acts.
+    autonomy = (run.execution_context or {}).get("__aura_autonomy__") or {}
+    if (run.plan_approved and run.status in {RunStatus.waiting_for_action, RunStatus.failed}
+            and autonomy.get("handoff_reason_code") in {"no_safe_recovery", "recovery_budget_exhausted"}
+            and not autonomy.get("next_attempt_at")
+            and (not stored or stored.get("action") == "inspect_run")
+            and not any(item.status == "pending" for item in requirements)
+            and not any(item.status == "pending" for item in approvals_by_step.values())):
+        from .review_failures import saved_review_failure
+
+        failed = next((step for step in steps if step.status == StepStatus.failed), None)
+        if (failed and getattr(failed, "consequential", None) is False and operation_scope(failed.operation) == "read"
+                and isinstance(failed.output, dict) and failed.output.get("provider_result") is not None
+                and isinstance(failed.output.get("critic"), dict)
+                and failed.output["critic"].get("action") != "accept"
+                and saved_review_failure(failed.output)):
+            return {"code": "recorded_result_needs_review", "kind": "operator_action",
+                    "message": "AURA could not verify the saved response. Recheck it without repeating the app request.",
+                    "action": "recheck_saved_result", "tool_slug": failed.tool_slug,
+                    "step_id": failed.id, "retryable": True}
     if stored:
         return stored
     if run.status == RunStatus.awaiting_approval:
@@ -6878,6 +6899,11 @@ def _run_blocker(
                 }
                 for reason in reasons
             )
+            if len(steps) == 1 and steps[0].operation == "drive.files.search":
+                from .providers import drive_review_artifact
+
+                receipt = drive_review_artifact(steps[0].output or {})
+                review_retryable |= bool(receipt.get("drive_search_scope", {}).get("pagination_complete"))
             incomplete_gmail_read = (
                 {step.operation for step in steps} == {"gmail.list", "gmail.get"}
                 and any(word in run.prompt.casefold() for word in ("customer", "follow-up", "follow up"))
