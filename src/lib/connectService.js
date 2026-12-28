@@ -135,6 +135,12 @@ async function connectToolAttempt(toolName, opts) {
     // Ask the broker to validate that route before starting new consent.
     const newSlidesWrite = !existing && !marketplace && requestedProvider === "google-slides"
       && opts.requiredPermissions?.includes("google-slides.create-presentation");
+    // Only a draft explicitly compiled for the dedicated Docs provider can
+    // request this route. Reconnects with an ID retain their saved identity.
+    const newDocsPlan = !existing && !marketplace && !opts.connectionId
+      && requestedProvider === "google-docs" && requestedRoute?.connectionBackend === "pipedream"
+      && opts.requiredPermissions?.some((op) => op.startsWith("google-docs."));
+    const useDedicated = newSlidesWrite || newDocsPlan;
     const result = await authorizeConnectorBroker(authorizationProvider, {
       connection: existing,
       timeoutMs: 600000,
@@ -144,8 +150,8 @@ async function connectToolAttempt(toolName, opts) {
       onProgress: opts.onProgress,
       salesforceSandbox: opts.salesforceSandbox,
       salesforceHost: opts.salesforceHost,
-      marketplaceSelection: marketplace || Boolean(newSlidesWrite),
-      marketplaceBackend: newSlidesWrite ? "pipedream" : opts.marketplaceBackend,
+      marketplaceSelection: marketplace || Boolean(useDedicated),
+      marketplaceBackend: useDedicated ? "pipedream" : opts.marketplaceBackend,
     });
 
     if (result.redirecting) {
