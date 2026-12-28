@@ -1,3 +1,4 @@
+import { completedAnswer } from "@/lib/workflowCoverage.mjs";
 import RunSupportAccess from "./RunSupportAccess";
 import { useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -10,7 +11,7 @@ import ResultPreview from "./ResultPreview";
 import ToolResultDialog, { MainToolOutput, ResultsByTool, ToolResultFrame, ToolOutputCards } from "./ToolResultView";
 import { ResultsHeading, ResultsMetrics } from "./ResultsSummary";
 import { buildSummaryText } from "@/lib/auraSummary";
-import { resultMetrics, selectPrimaryOutcome, supportingReceipts, visualResultChoices } from "@/lib/resultPresentation.mjs";
+import { readableResultText, resultMetrics, selectPrimaryOutcome, supportingReceipts, visualResultChoices } from "@/lib/resultPresentation.mjs";
 import { mainToolEntry, preferredToolOutcome, supportingToolOutputs, toolResultEntries, toolResultName } from "@/lib/toolResultViews.mjs";
 import { sheetWorkflowSummary } from "@/lib/workflowResultSummary.mjs";
 import { campaignRepeatPrompt } from "@/lib/runtimePlan.mjs";
@@ -103,6 +104,8 @@ export default function ResultsView({ results, onNewWorkflow, onStartWorkflow, o
 
   if (primaryResult.kind === "marketing_tools") return <div className="mx-auto w-full max-w-3xl pb-8"><ResultPreview result={primaryResult} results={results} activity={activity} backendRunId={backendRunId} /></div>;
 
+  const answer = readableResultText(completedAnswer(results,
+    sheetSummary?.summary || primaryResult.completionSummary || results.summary), "");
   const resultSummary = <>
     <ResultsHeading centered={false} title={sheetSummary?.title ? `${sheetSummary.title}${isFailure ? " — review needed" : ""}` : primaryResult.completionTitle || results.title || "Workflow complete"} summary={sheetSummary?.summary || primaryResult.completionSummary || results.summary} isFailure={isFailure} />
     <ResultsMetrics metrics={metrics} compact />
@@ -146,6 +149,10 @@ export default function ResultsView({ results, onNewWorkflow, onStartWorkflow, o
 
       {summaryFirst && <section aria-label="Workflow summary" className="mt-7">
         {resultSummary}
+        {answer && <section aria-label="Workflow answer" className="mb-6 rounded-xl border border-white/10 bg-card/50 p-5">
+          <h3 className="mb-2 text-sm font-semibold">Answer</h3>
+          <div className="max-h-96 overflow-auto whitespace-pre-wrap break-words text-sm leading-relaxed">{answer}</div>
+        </section>}
         {visualChoices.length > 1 && <label className="mb-5 block text-xs text-muted-foreground">Main output<select value={visualChoices.find((choice) => choice.result.designId === primaryResult.designId)?.key || ""} onChange={(event) => { const next = new URLSearchParams(searchParams); next.set("main", event.target.value); setSearchParams(next); }} className="mt-2 block w-full rounded-xl border border-white/10 bg-card p-3 text-sm text-foreground">{visualChoices.map((choice) => <option key={choice.key} value={choice.key}>{choice.label}</option>)}</select></label>}
         <WorkflowToolResults entries={toolEntries} primary={primaryResult} mainEntry={mainEntry} hasMainOutput={hasMainOutput} results={results} activity={activity || []} backendRunId={backendRunId} actions={actions} dropdowns={dropdowns} onOpenRun={onOpenRun} onOpen={openTool} />
         <ResultsByTool entries={toolEntries} selectedTool={outputEntry?.tool || displayedResult.provider} onOpen={openTool} compact />

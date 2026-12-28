@@ -1,3 +1,4 @@
+import { missingRequestedApps } from "@/lib/workflowCoverage.mjs";
 import { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { TAKEOFF_IMPORT_REVISION } from "@/lib/takeoffImport.mjs";
 import { motion, AnimatePresence } from "framer-motion";
@@ -59,6 +60,7 @@ export default function PlanView({
   plan,
   backendRunId,
   backendPlan,
+  requestedPrompt = "",
   onApprove,
   approveLabel = "Start",
   reviewBetweenTools = false,
@@ -74,6 +76,9 @@ export default function PlanView({
 }) {
   const [readinessPassed, setReadinessPassed] = useState(false);
   const [steps, setSteps] = useState(plan.steps);
+  const uncovered = backendRunId && !plan.provisional && plan.compileState === "ready"
+    && !plan.error && !plan.appliedRevision
+    ? missingRequestedApps(requestedPrompt, steps, omittedTools) : [];
   const [forceEditIndex, setForceEditIndex] = useState(null);
   const [name, setName] = useState(plan.workflowName || "");
   useEffect(() => {
@@ -717,11 +722,12 @@ Preserve unchanged steps exactly. Only modify what the instruction requires.`,
         className="mt-5 p-4 rounded-xl border border-white/6 bg-card/50"
       >
         <h3 className="text-sm font-semibold mb-1">
-          {plan.compileState === "blocked" || plan.error ? "Plan needs another try" : "Ready to start?"}
+          {plan.compileState === "blocked" || plan.error ? "Plan needs another try" : uncovered.length ? "This plan is missing a requested app" : "Ready to start?"}
         </h3>
         <p className="text-xs text-muted-foreground leading-relaxed mb-3">
           {plan.compileState === "blocked" || plan.error
             ? "Nothing has started. Try again to finish preparing this plan."
+            : uncovered.length ? `No step uses ${uncovered.join(", ")}. Edit the plan above to add the missing action or revise the request before starting.`
             : plan.compileState === "validating"
               ? "You can start now. AURA will prepare the actions while you follow its progress."
             : "Aura will follow this plan and handle technical preparation during execution."}
@@ -751,7 +757,7 @@ Preserve unchanged steps exactly. Only modify what the instruction requires.`,
               }
               onApprove(steps, name.trim());
             }}
-            disabled={(steps.length === 0 && plan.compileState !== "blocked") || (Boolean(backendRunId) && !plan.provisional && plan.compileState !== "waiting_for_connection" && !plan.error && missingTools.length === 0 && !readinessPassed)}
+            disabled={uncovered.length > 0 || (steps.length === 0 && plan.compileState !== "blocked") || (Boolean(backendRunId) && !plan.provisional && plan.compileState !== "waiting_for_connection" && !plan.error && missingTools.length === 0 && !readinessPassed)}
             className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium bg-gradient-to-r from-emerald-500 to-emerald-600 hover:from-emerald-600 hover:to-emerald-700 text-white disabled:cursor-not-allowed disabled:opacity-40"
           >
             {plan.compileState === "blocked" || plan.error ? "Try again"

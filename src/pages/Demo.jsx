@@ -1972,6 +1972,7 @@ Generate a results summary in plain, human-friendly language (not technical).
                     {planLoading && <p role="status" className="mb-4 text-sm text-primary">Updating your plan…</p>}
                     <fieldset disabled={planLoading} className="min-w-0 border-0 p-0 m-0">
                       <PlanView
+                        requestedPrompt={originalPrompt}
                         busy={planLoading}
                         backendRunId={pythonRunIdRef.current}
                         backendPlan={pythonPlanRef.current}
