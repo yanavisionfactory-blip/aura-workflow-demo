@@ -156,7 +156,7 @@ function sameTool(c,slug){return !!slug&&[c.slug,c.configKey,c.providerSlug].som
 function appAccount(c,x){return (c.provider==='pipedream'&&x.registry?c.providerSlug===x.slug:sameTool(c,x.slug))||(c.provider==='nango'&&(x.nangoIntegrations||[]).some(a=>a.key===c.configKey))}
 function connectedTo(x){return connected.some(c=>appAccount(c,x))}
 function toolBadges(x){const accounts=connected.filter(c=>appAccount(c,x));return accounts.length?[...new Set(accounts.map(c=>c.provider))].map(p=>badge((p==='nango'?'Nango':'Pipedream')+' connected','green')).join(' '):''}
-function authLabel(x){return x.noAuth?'No account required':/oauth/i.test(x.authType||'')?'OAuth':/key/i.test(x.authType||'')?'API key':x.pipedream?'Hosted setup':x.nangoIntegrations?.length?'Nango OAuth':'Setup unavailable'}
+function authLabel(x){if(x.authClass==='unknown')return 'Setup unverified';if(x.authClass==='credentials_required'&&!/key/i.test(x.authType||''))return 'Credentials required';return x.noAuth?'No account required':/oauth/i.test(x.authType||'')?'OAuth':/key/i.test(x.authType||'')?'API key':x.pipedream?'Hosted setup':x.nangoIntegrations?.length?'Nango OAuth':'Setup unavailable'}
 function canConnect(x){return !!(x.pipedream||x.nangoIntegrations?.length)}
 function market(){
  const cats=['All tools',...marketCategories].slice(0,20);const list=catalog;
@@ -187,7 +187,7 @@ function connectDialog(x){
  if(!x)return;if(!state.user)return rememberSignIn(x);
  const current=connected.filter(c=>appAccount(c,x)),ng=x.nangoIntegrations||[],canNg=!!(state.providers?.nango&&ng.length),canPd=!!(state.providers?.pipedream&&x.pipedream);
  modal('Connect '+x.name,'<p class="subtle">'+(x.authType?.match(/key/i)?'The provider will guide you through entering the application’s API key.':'Authorize your account on the provider’s secure connection page.')+' AURA never asks for your app password.</p>'+
- (current.length?'<div class="callout">Connected via '+e([...new Set(current.map(c=>providerTitle(c.provider)))].join(', '))+'. You can connect another account.</div>':'')+
+ (x.authClass==='oauth_client_not_listed'?'<div class="callout">The registry lists OAuth, but not its client configuration. The app may require additional setup or admin approval.</div>':x.authClass==='unknown'?'<div class="callout">The provider did not report its authentication method. Hosted authorization may need extra setup.</div>':'')+(current.length?'<div class="callout">Connected via '+e([...new Set(current.map(c=>providerTitle(c.provider)))].join(', '))+'. You can connect another account.</div>':'')+
  (canPd?button('connect-live',x.authType?.match(/key/i)?'Set up '+e(x.name)+' via Pipedream ↗':'Authorize '+e(x.name)+' via Pipedream ↗','primary'):'')+
  (canNg?'<div class="field" '+(ng.length===1?'hidden':'')+'><label>Nango integration</label><select id="nango-key">'+ng.map(a=>'<option value="'+e(a.key)+'">'+e(a.name||a.key)+'</option>').join('')+'</select></div>'+button('connect-nango',canPd?'Use Nango instead':'Continue with Nango ↗',canPd?'secondary':'primary'):'')+
  (!canPd&&!canNg?'<div class="callout">'+(x.noAuth?'This app does not require account authorization. Check Actions for supported operations.':'Account authorization is not available for this integration right now.')+'</div>':'')+

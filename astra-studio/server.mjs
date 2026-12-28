@@ -151,7 +151,7 @@ function assignConnections(steps,list,registry={}){for(const step of steps){cons
 // Registry searches are independent of Astra billing, cached and bounded.
 // Never accept a URL or an action definition from the browser/model.
 const PD_APPS='https://api.pipedream.com/v1/connect/apps',registryCache=new Map();
-const auditFile=path.join(DATA,'catalog-audit-v1.json');
+const auditFile=path.join(DATA,'catalog-audit-v2.json');
 let catalogAudit=null,auditIndex=null,auditScan=null,auditProgress={phase:'waiting',collected:0};
 try{const saved=JSON.parse(fs.readFileSync(auditFile,'utf8'));if(saved?.coverage?.all?.complete&&Array.isArray(saved.rows)){catalogAudit=saved;auditIndex=buildSearchIndex(saved);auditProgress={phase:'ready',collected:saved.rows.length}}}catch{}
 async function refreshCatalogAudit(){
@@ -190,7 +190,7 @@ async function cached(key,load,ttl=180000){
  if(registryCache.size>=240)registryCache.delete(registryCache.keys().next().value);
  const value=await load();registryCache.set(key,{value,expires:Date.now()+ttl});return value;
 }
-const validSlug=x=>typeof x==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,159}$/.test(x);
+const validSlug=x=>typeof x==='string'&&/^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,159}$/.test(x)&&/[a-z0-9]/i.test(x)&&!/^(?:__proto__|constructor|prototype)$/i.test(x);
 let guestRegistryWindow={start:0,count:0};
 function reserveGuestRegistry(){if(Date.now()-guestRegistryWindow.start>=60000)guestRegistryWindow={start:Date.now(),count:0};if(guestRegistryWindow.count>=80)throw Error('Public catalog is busy. Sign in or retry shortly.');guestRegistryWindow.count++}
 async function pdApps(q='',after='',category='',actionsOnly=false,guest=false){
@@ -431,7 +431,7 @@ const server=http.createServer(async(req,res)=>{
   if(p==='/api/catalog-audit/rows'&&m==='GET'){
    if(!session.authenticated)return json(res,401,{error:'Sign in to AURA first.'});
    const q=clean(u.searchParams.get('q'),100).toLowerCase(),status=clean(u.searchParams.get('status'),70),offset=Math.min(100000,Math.max(0,Number.parseInt(u.searchParams.get('offset')||'0',10)||0));
-   const matched=(catalogAudit?.rows||[]).filter(r=>(!q||[r.name,r.slug,r.category].join(' ').toLowerCase().includes(q))&&(!status||r.authClass===status||(status==='no_actions'&&r.hasActions===false)||(status==='no_triggers'&&r.hasTriggers===false)));
+   const matched=(catalogAudit?.rows||[]).filter(r=>(!q||[r.name,r.slug,r.category].join(' ').toLowerCase().includes(q))&&(!status||r.authClass===status||(status==='no_actions'&&r.hasActions===false)||(status==='no_triggers'&&r.hasTriggers===false)||(status==='invalid'&&!r.valid)));
    return json(res,200,{entries:matched.slice(offset,offset+100).map(({app,featuredWeight,...r})=>r),total:matched.length,offset,next:offset+100<matched.length?offset+100:null});
   }
   if(p==='/api/catalog-audit.csv'&&m==='GET'){
@@ -467,7 +467,7 @@ const server=http.createServer(async(req,res)=>{
   if(p==='/api/connect'&&m==='POST'){
    if(!session.authenticated)throw Error('Sign in with Google to connect accounts.');
    const b=await reqBody(req),slug=clean(b.slug,160);
-   if(!/^[\w-]+$/.test(slug))throw Error('Invalid integration.');
+   if(!validSlug(slug))throw Error('Invalid integration.');
    if(b.provider==='pipedream'){
     const app=await pdApp(slug);
     if(!app.pipedream)throw Error('This integration does not use account authorization.');
@@ -547,7 +547,7 @@ const server=http.createServer(async(req,res)=>{
 server.listen(Number(env.PORT||3000),'::',()=>console.log('Astra Studio listening on port '+(env.PORT||3000)));
 
 if(pdReady&&env.ASTRA_DISABLE_CATALOG_AUDIT!=='true'){
- const stale=()=>!catalogAudit?.generatedAt||Date.now()-Date.parse(catalogAudit.generatedAt)>24*60*60*1000;
+ const stale=()=>!catalogAudit?.complete||!catalogAudit?.generatedAt||Date.now()-Date.parse(catalogAudit.generatedAt)>24*60*60*1000;
  if(stale())setTimeout(()=>void refreshCatalogAudit(),1800).unref();
  setInterval(()=>{if(stale())void refreshCatalogAudit()},60*60*1000).unref();
 }

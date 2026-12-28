@@ -127,13 +127,13 @@ test('full directory audit walks every page, reconciles actions/triggers, and ve
  {name_slug:'rare_key_app',name:'Rare Key App',auth_type:'keys',custom_fields_json:JSON.stringify([{label:'API Key',default:'MUST_NOT_LEAK'}]),categories:['Developer Tools'],actions:false,triggers:true},
  {name_slug:'public_tool',name:'Public Tool',auth_type:'none',categories:['Developer Tools']},
  {name_slug:'unclassified',name:'Unclassified',auth_type:null},
- {name_slug:'app_xyz',name:'=Formula',auth_type:'keys',actions:true}
+ {name_slug:'_0codekit',name:'=Formula',auth_type:'keys',actions:true}
  ];
  const seen=[];
  const fetchPage=async p=>{seen.push(p.toString());let list=apps;if(p.has('has_actions'))list=list.filter(a=>a.actions);if(p.has('has_triggers'))list=list.filter(a=>a.triggers);
   const start=Number(p.get('after')||0),end=Math.min(start+2,list.length);return {data:list.slice(start,end),page_info:{total_count:list.length,end_cursor:end<list.length?String(end):null}}};
  const r=await scanRegistry(fetchPage,{pageSize:2});assert.equal(r.complete,true);assert.equal(r.rows.length,6);assert.deepEqual(r.coverage.all,{collected:6,expected:6,pages:3,complete:true,duplicates:0});assert.equal(r.counts.oauth_client_listed,1);assert.equal(r.counts.oauth_client_not_listed,1);assert.equal(r.counts.credentials_required,2);assert.equal(r.counts.no_account_auth,1);assert.equal(r.counts.unknown,1);assert.equal(r.counts.actions,3);assert.equal(r.counts.triggers,2);assert.ok(seen.some(x=>x.includes('after=2')));
- const idx=buildSearchIndex(r);assert.equal((await verifySearchCoverage(r,idx)).found,6);assert.equal(idx.search('canva_enterprise').entries[0].slug,'canva_enterprise');assert.equal(idx.search('Canva','Productivity').total,1);assert.equal(idx.search('rare key').entries[0].slug,'rare_key_app');assert.equal(idx.search('').total,6);assert.equal(idx.search('','',0,2).next,'catalog:2');
+ const idx=buildSearchIndex(r);const coverage=await verifySearchCoverage(r,idx);assert.equal(coverage.found,6);assert.equal(coverage.namesFound,6);assert.equal(coverage.invalid.length,0);assert.equal(idx.search('_0codekit').entries[0].slug,'_0codekit');assert.equal(idx.search('canva_enterprise').entries[0].slug,'canva_enterprise');assert.equal(idx.search('Canva','Productivity').total,1);assert.equal(idx.search('rare key').entries[0].slug,'rare_key_app');assert.equal(idx.search('').total,6);assert.equal(idx.search('','',0,2).next,'catalog:2');
  assert.ok(!JSON.stringify(r).includes('MUST_NOT_LEAK'));assert.ok(!JSON.stringify(r).includes('metadata-only'));assert.match(auditCSV(r),/'=Formula/);
  const partial=await scanRegistry(async p=>({data:apps.slice(0,2),page_info:{total_count:8,end_cursor:'repeated'}}),{pageSize:2});assert.equal(partial.complete,false);assert.equal(buildSearchIndex(partial),null);
 });

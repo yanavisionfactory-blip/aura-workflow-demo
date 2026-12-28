@@ -68,13 +68,15 @@ export function buildSearchIndex(report){
  const entries=report.rows.filter(r=>r.app&&r.valid).map(r=>({...r.app,featuredWeight:r.featuredWeight,hasActions:r.hasActions,hasTriggers:r.hasTriggers,setupFields:r.setupFields}));
  const prepared=entries.map(app=>({app,name:normalized(app.name),slug:normalized(app.slug),nameKey:compact(app.name),slugKey:compact(app.slug),body:normalized([app.description,...(app.categories||[])].join(' '))}));
  return {entries,search(q='',category='',offset=0,limit=36){
-  const term=normalized(q),key=compact(q),words=term.split(' ').filter(Boolean);
+  const rawQuery=String(q||'').trim().toLowerCase(),term=normalized(q),key=compact(q),words=term.split(' ').filter(Boolean);
   let results=[];
   for(const item of prepared){
    const a=item.app;if(category&&!(a.categories||[]).includes(category)&&a.category!==category)continue;
    let score=0;
    if(term){
-    if(item.slugKey===key)score=100;
+    if(item.app.slug.toLowerCase()===rawQuery)score=120;
+    else if(item.app.name.toLowerCase()===rawQuery)score=110;
+    else if(item.slugKey===key)score=100;
     else if(item.nameKey===key)score=90;
     else if(item.name.startsWith(term)||item.slug.startsWith(term))score=70;
     else if(item.nameKey.includes(key)||item.slugKey.includes(key))score=50;
@@ -88,15 +90,17 @@ export function buildSearchIndex(report){
  }};
 }
 export async function verifySearchCoverage(report,index){
- if(!index)return {tested:0,found:0,missing:[]};
- let found=0,n=0;const missing=[];
+ if(!index)return {tested:0,found:0,missing:[],namesTested:0,namesFound:0,missingNames:[],invalid:[]};
+ let found=0,n=0,namesFound=0;const missing=[],missingNames=[],invalid=report.rows.filter(r=>!r.valid).map(r=>({slug:r.slug,name:r.name}));
  for(const row of report.rows.filter(x=>x.valid)){
   // The same normalization and ranking used by the public marketplace.
   const result=index.search(row.slug,'',0,36);
   if(result.entries.some(x=>x.slug===row.slug))found++;else missing.push(row.slug);
+  const nameResult=index.search(row.name,'',0,36);
+  if(nameResult.entries.some(x=>x.slug===row.slug))namesFound++;else missingNames.push({slug:row.slug,name:row.name});
   if(++n%64===0)await new Promise(resolve=>setImmediate(resolve));
  }
- return {tested:report.rows.filter(x=>x.valid).length,found,missing};
+ return {tested:n,found,missing,namesTested:n,namesFound,missingNames,invalid};
 }
 export function auditCSV(report){
  const quote=value=>{let v=String(value??'');if(/^[=+\-@\t\r]/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"'};

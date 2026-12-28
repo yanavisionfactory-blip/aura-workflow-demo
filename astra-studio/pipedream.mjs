@@ -1,7 +1,7 @@
 // Public registry metadata and typed action payloads. Account auth is injected by
 // the server; neither the model nor the browser supplies a credential.
 const trim=(x,n=300)=>String(x??'').slice(0,n);
-const id=/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,159}$/;
+const id=/^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,159}$/;
 const fieldId=/^[a-zA-Z_][a-zA-Z0-9_-]{0,79}$/;
 const blockedKey=/^(?:__proto__|constructor|prototype)$/i;
 const secretKey=/(?:password|secret|access.?token|refresh.?token|api.?key|authorization|auth.?provision.?id|private.?key|credential)/i;
@@ -9,7 +9,7 @@ const specialApps=/^(?:http|http_request|webhook|code|nodejs|python|shell|bash|p
 const types=new Set(['string','integer','number','boolean','string[]','integer[]','number[]','boolean[]','object','object[]','array','any']);
 export function appEntry(a){
  const slug=trim(a?.name_slug??a?.nameSlug,160),name=trim(a?.name,120);
- if(!id.test(slug)||!name)return null;
+ if(!id.test(slug)||!/[a-z0-9]/i.test(slug)||blockedKey.test(slug)||!name)return null;
  const auth=trim(a.auth_type??a.authType,40).toLowerCase();
  const noAuth=/^(?:none|no[_ -]?auth|no[_ -]?authentication|public)$/.test(auth);
  return {slug,name,icon:name.slice(0,2),description:trim(a.description||'Pipedream integration',190),category:trim(a.categories?.[0]||'Marketplace',80),authType:auth,pipedream:!noAuth,noAuth,registry:true,execution:null,nangoIntegrations:[]};
