@@ -216,6 +216,10 @@ def _aliases(family: str, item: dict) -> set[str]:
 def _operation_matches(kind: str, module: dict) -> bool:
     if module.get("permission_scope") not in {"write", "destructive"}:
         return False
+    # The Gmail draft manifest mentions sending in its description. Only
+    # the separate send operation transmits a message.
+    if kind == "send" and module.get("name") == "gmail.create-draft":
+        return False
     if kind == "format":
         # Formatting permission is deliberately narrower than arbitrary content
         # writes, creation, sharing, deletion, or a provider's batch endpoint.
@@ -250,6 +254,25 @@ def is_gmail_delivery_step(step, manifests: dict | None = None) -> bool:
         ):
             return True
     return False
+
+
+def draft_planning_inventory(inventory: list[dict], manifests: dict) -> list[dict]:
+    """Remove delivery routes from generation, keeping the full validation catalog."""
+    result = []
+    for item in inventory:
+        allowed = [
+            op for op in item.get("allowed_operations", [])
+            if not is_gmail_delivery_step({"tool_slug": item["slug"], "operation": op}, manifests)
+        ]
+        if allowed:
+            result.append({
+                **item, "allowed_operations": allowed,
+                "operation_contracts": [
+                    module for module in item.get("operation_contracts", [])
+                    if module["name"] in allowed
+                ],
+            })
+    return result
 
 
 def requested_effects(prompt: str, inventory: list[dict], manifests: dict) -> list[dict]:
@@ -333,6 +356,12 @@ def requested_effects(prompt: str, inventory: list[dict], manifests: dict) -> li
                         clause,
                     )
                     if wants_slide and operation != "canva.presentation.create":
+                        continue
+                    if (
+                        operation in {"canva-enterprise.export-design", "canva-enterprise.upload-asset"}
+                        and action.group() in {"create", "make"}
+                        and re.search(r"\b(?:invitations?|designs?|posters?)\b", tail)
+                    ):
                         continue
                     if operation == "canva.export.create" and not re.search(
                         r"\bexport\b", clause,
