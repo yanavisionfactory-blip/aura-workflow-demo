@@ -76,9 +76,6 @@ export default function PlanView({
 }) {
   const [readinessPassed, setReadinessPassed] = useState(false);
   const [steps, setSteps] = useState(plan.steps);
-  const uncovered = backendRunId && !plan.provisional && plan.compileState === "ready"
-    && !plan.error && !plan.appliedRevision
-    ? missingRequestedApps(requestedPrompt, steps, omittedTools) : [];
   const [forceEditIndex, setForceEditIndex] = useState(null);
   const [name, setName] = useState(plan.workflowName || "");
   useEffect(() => {
@@ -86,6 +83,9 @@ export default function PlanView({
     setName(plan.workflowName || "");
   }, [plan.steps, plan.workflowName]);
   const [connections, setConnections] = useState(getAllConnections);
+  const uncovered = backendRunId && !plan.provisional && plan.compileState === "ready"
+    && !plan.error && !plan.appliedRevision
+    ? missingRequestedApps(requestedPrompt, steps, connections, omittedTools) : [];
   const [connectionsReady, setConnectionsReady] = useState(false);
   useEffect(() => {
     const unsubscribe = subscribeConnections(setConnections);
@@ -727,7 +727,7 @@ Preserve unchanged steps exactly. Only modify what the instruction requires.`,
         <p className="text-xs text-muted-foreground leading-relaxed mb-3">
           {plan.compileState === "blocked" || plan.error
             ? "Nothing has started. Try again to finish preparing this plan."
-            : uncovered.length ? `No step uses ${uncovered.join(", ")}. Edit the plan above to add the missing action or revise the request before starting.`
+            : uncovered.length ? `No step uses ${uncovered.join(", ")}. Starting now will run only the steps shown. Edit the plan above if you need this app.`
             : plan.compileState === "validating"
               ? "You can start now. AURA will prepare the actions while you follow its progress."
             : "Aura will follow this plan and handle technical preparation during execution."}
@@ -757,12 +757,12 @@ Preserve unchanged steps exactly. Only modify what the instruction requires.`,
               }
               onApprove(steps, name.trim());
             }}
-            disabled={uncovered.length > 0 || (steps.length === 0 && plan.compileState !== "blocked") || (Boolean(backendRunId) && !plan.provisional && plan.compileState !== "waiting_for_connection" && !plan.error && missingTools.length === 0 && !readinessPassed)}
+            disabled={(steps.length === 0 && plan.compileState !== "blocked") || (Boolean(backendRunId) && !plan.provisional && plan.compileState !== "waiting_for_connection" && !plan.error && missingTools.length === 0 && !readinessPassed)}
             className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium bg-gradient-to-r from-emerald-500 to-emerald-600 hover:from-emerald-600 hover:to-emerald-700 text-white disabled:cursor-not-allowed disabled:opacity-40"
           >
             {plan.compileState === "blocked" || plan.error ? "Try again"
               : plan.compileState === "waiting_for_connection" || (!plan.provisional && missingTools.length > 0)
-                ? "Connect to start" : approveLabel} <ArrowRight className="w-4 h-4" />
+                ? "Connect to start" : uncovered.length ? "Start shown steps only" : approveLabel} <ArrowRight className="w-4 h-4" />
           </motion.button>
         </div>
       </motion.div>
