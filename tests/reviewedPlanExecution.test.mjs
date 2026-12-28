@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { continueReviewedPlan, needsReviewedPlanResume } from "../src/lib/reviewedPlanExecution.mjs";
+import { planReviewOptions, continueReviewedPlan, needsReviewedPlanResume } from "../src/lib/reviewedPlanExecution.mjs";
 import { savedRunResumeView } from "../src/lib/runtimePlan.mjs";
 
 const legacy = () => ({ id: "saved", plan_approved: true, status: "awaiting_approval",
@@ -50,4 +50,27 @@ test("a failed or stale resume surfaces an error instead of looping or opening a
   const failure = Object.assign(new Error("The saved plan changed"), { status: 409 });
   await assert.rejects(continueReviewedPlan(legacy(), async () => { throw failure; }, attempts), failure);
   await assert.rejects(continueReviewedPlan(legacy(), () => assert.fail("unbounded retry"), attempts), /restore this saved run/);
+});
+
+test("non-consequential reads can finish without optional output approval across providers", () => {
+  const steps = ["gmail", "drive"].map(tool_slug => ({ tool_slug, consequential: false, review_checkpoint: "none" }));
+  assert.deepEqual(planReviewOptions(steps, false),
+    { reviewToolOutputs: false, executeReviewedPlan: false, reviewBetweenTools: false });
+  assert.deepEqual(planReviewOptions(steps, true),
+    { reviewToolOutputs: true, executeReviewedPlan: true, reviewBetweenTools: true });
+});
+
+test("mixed plans, required checkpoints and unknown risk keep review", () => {
+  const read = { consequential: false };
+  for (const steps of [undefined, [], [{}], [read, { consequential: true }],
+    [read, { ...read, review_checkpoint: "output" }]]) {
+    assert.deepEqual(planReviewOptions(steps, false),
+      { reviewToolOutputs: true, executeReviewedPlan: true, reviewBetweenTools: false });
+  }
+});
+
+test("a newly required approval on a staged run cannot be auto-resumed", () => {
+  assert.equal(needsReviewedPlanResume({ ...legacy(), execution_context: {
+    __aura_tool_output_review__: { enabled: false, execute_reviewed_plan: false },
+  } }), false);
 });
