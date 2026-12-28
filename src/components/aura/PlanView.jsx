@@ -1,3 +1,4 @@
+import { missingRequestedApps } from "@/lib/workflowCoverage.mjs";
 import { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { TAKEOFF_IMPORT_REVISION } from "@/lib/takeoffImport.mjs";
 import { motion, AnimatePresence } from "framer-motion";
@@ -59,6 +60,7 @@ export default function PlanView({
   plan,
   backendRunId,
   backendPlan,
+  requestedPrompt = "",
   onApprove,
   approveLabel = "Start",
   reviewBetweenTools = false,
@@ -81,6 +83,9 @@ export default function PlanView({
     setName(plan.workflowName || "");
   }, [plan.steps, plan.workflowName]);
   const [connections, setConnections] = useState(getAllConnections);
+  const uncovered = backendRunId && !plan.provisional && plan.compileState === "ready"
+    && !plan.error && !plan.appliedRevision
+    ? missingRequestedApps(requestedPrompt, steps, connections, omittedTools) : [];
   const [connectionsReady, setConnectionsReady] = useState(false);
   useEffect(() => {
     const unsubscribe = subscribeConnections(setConnections);
@@ -717,11 +722,12 @@ Preserve unchanged steps exactly. Only modify what the instruction requires.`,
         className="mt-5 p-4 rounded-xl border border-white/6 bg-card/50"
       >
         <h3 className="text-sm font-semibold mb-1">
-          {plan.compileState === "blocked" || plan.error ? "Plan needs another try" : "Ready to start?"}
+          {plan.compileState === "blocked" || plan.error ? "Plan needs another try" : uncovered.length ? "This plan is missing a requested app" : "Ready to start?"}
         </h3>
         <p className="text-xs text-muted-foreground leading-relaxed mb-3">
           {plan.compileState === "blocked" || plan.error
             ? "Nothing has started. Try again to finish preparing this plan."
+            : uncovered.length ? `No step uses ${uncovered.join(", ")}. Starting now will run only the steps shown. Edit the plan above if you need this app.`
             : plan.compileState === "validating"
               ? "You can start now. AURA will prepare the actions while you follow its progress."
             : "Aura will follow this plan and handle technical preparation during execution."}
@@ -756,7 +762,7 @@ Preserve unchanged steps exactly. Only modify what the instruction requires.`,
           >
             {plan.compileState === "blocked" || plan.error ? "Try again"
               : plan.compileState === "waiting_for_connection" || (!plan.provisional && missingTools.length > 0)
-                ? "Connect to start" : approveLabel} <ArrowRight className="w-4 h-4" />
+                ? "Connect to start" : uncovered.length ? "Start shown steps only" : approveLabel} <ArrowRight className="w-4 h-4" />
           </motion.button>
         </div>
       </motion.div>

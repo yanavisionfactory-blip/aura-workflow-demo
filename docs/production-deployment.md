@@ -130,7 +130,7 @@ Create the repository Actions secret `CLERK_PUBLISHABLE_KEY`. The public Clerk p
 4. Confirm the audit event `credentials.encryption_rotated` and successful connector tests.
 5. Remove retired keys only after every workspace reports zero rotated connections on a second pass.
 
-## Release checks
+## Automated release evidence
 
 `GET /health` confirms the process is alive. `GET /ready` additionally checks PostgreSQL, Redis, a responding Celery execution worker, the recovery scheduler, Clerk, OpenAI, credential encryption, authorized browser origins, and that legacy workspace tokens are disabled.
 
@@ -140,7 +140,7 @@ Run the smoke test after each deployment:
 bash scripts/smoke-production.sh https://<api-domain>
 ```
 
-Before launch, create two Clerk organizations and verify that workflows, history, schedules, access requests, and connections created in one organization return `404` or `403` from the other.
+Use the Python control plane CI report for tenant isolation and PostgreSQL row-level security results. The test suite runs in an isolated environment. Record any gaps in live organization coverage separately. A passing readiness probe only establishes service health.
 
 ## Shopify client credentials
 
