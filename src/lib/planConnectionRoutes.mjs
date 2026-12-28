@@ -2,7 +2,8 @@ const APP_ROUTES = { "Google Sheets": "google-sheets", "Google Docs": "google-do
 
 export function alternativePlanConnection(tool, catalog = []) {
   const provider = APP_ROUTES[tool.name];
-  if (!provider || !["google", "google-workspace"].includes(tool.provider)) return null;
+  const docsReconnect = tool.name === "Google Docs" && tool.provider === "google-docs-composio";
+  if (!provider || (!docsReconnect && !["google", "google-workspace"].includes(tool.provider))) return null;
   const entry = catalog.find((item) => item.name === tool.name);
   // A verified alternative remains usable even when the catalog's default is
   // the shared Google account. Search ranking is not a connection permission.
@@ -19,4 +20,15 @@ export function planConnectionRevision(tool, provider, currentRoutes = {}) {
       "Show the complete revised plan for review before any external action.",
     connectionRoutes: { ...currentRoutes, [provider.replace("google-", "")]: provider },
   };
+}
+
+// A connector change creates a new, unapproved draft. Do not propose
+// switching providers for an in-flight or already dispatched write.
+export function docsRecoveryChoice(recovery, run) {
+  if (recovery?.toolSlug !== "google-docs-composio"
+    || !["connect_account", "reconnect_account"].includes(recovery.blockerAction)
+    || !run?.id || !run.prompt || !Array.isArray(run.steps)
+    || run.steps.some((step) => step.consequential && (step.output?.provider_result
+      || !["pending", "waiting", "queued", "not_started"].includes(step.status)))) return null;
+  return planConnectionRevision({ name: "Google Docs" }, "google-docs", run.inputs?.connection_routes);
 }
