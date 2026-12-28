@@ -17,7 +17,7 @@ export function nangoEntry(raw,registration={}){
  else if(setup==='none'&&credential)mode='user_credentials';
  else if(setup==='required')mode='developer_setup';
  else if(setup==='none'&&/^(?:none|no_auth|unauthenticated)$/i.test(auth))mode='no_auth';
- return {provider,name,auth,setup,mode,mcp,toolCount:Number(raw.function_counts?.tool)||0,docs:'https://www.nango.dev/docs/api-integrations/'+provider};
+ return {provider,name,auth,setup,mode,mcp,category:String(raw.categories?.[0]||'Marketplace').slice(0,80),toolCount:Number(raw.function_counts?.tool)||0,docs:'https://www.nango.dev/docs/api-integrations/'+provider};
 }
 export async function scanNango(fetchPage,onProgress=()=>{},registrationByProvider=new Map()){
  const entries=new Map();let expected=null,pages=0,warnings=[];
@@ -37,5 +37,20 @@ export function reconcile(pdRows,ng){
  if(matches.length)counts.matched++;else counts.unmatched++;if(dcr)counts.documentedDcr++;if(managed)counts.managedOAuth++;if(candidate)counts.automaticOAuthCandidate++;if(dcr||managed)counts.eitherKeyless++;if(modes.has('user_credentials'))counts.nangoCredentials++;if(r.authClass==='credentials_required'&&(dcr||managed))counts.pipedreamCredentialsWithKeyless++;if(modes.size===1&&modes.has('developer_setup'))counts.onlyDeveloperSetup++;
  const preferred=matches.filter(p=>p.mode==='documented_dcr'||p.mode==='managed_oauth').sort((a,b)=>(a.mode==='documented_dcr'?0:1)-(b.mode==='documented_dcr'?0:1)||b.toolCount-a.toolCount||a.provider.localeCompare(b.provider))[0]||null;
  return {slug:r.slug,name:r.name,pipedreamAuth:r.authClass,matches,preferred};});
- return {generatedAt:ng.generatedAt,complete:ng.complete,nangoTotal:ng.entries.length,expected:ng.expected,marketplaceTotal:pdRows.length,counts,warnings:ng.warnings,rows};
+ // Include distinct instant-setup products absent from the Pipedream index.
+ const represented=new Set(rows.flatMap(r=>r.matches.map(p=>p.provider)));
+ const productKeys=new Set(pdRows.flatMap(r=>[canon(r.slug),canon(r.name)]));
+ const groups=new Map();
+ for(const p of ng.entries){
+  if(represented.has(p.provider)||!['documented_dcr','managed_oauth'].includes(p.mode))continue;
+  const key=canon(mcpBase(p.name));if(!key||productKeys.has(key))continue;
+  if(!groups.has(key))groups.set(key,[]);groups.get(key).push(p);
+ }
+ const additionalRows=[...groups.values()].map(matches=>{
+  matches.sort((a,b)=>(a.mode==='documented_dcr'?0:1)-(b.mode==='documented_dcr'?0:1)||b.toolCount-a.toolCount||a.provider.localeCompare(b.provider));
+  const preferred=matches[0],name=mcpBase(preferred.name),slug='nango_'+preferred.provider.replace(/-/g,'_');
+  return {slug,name,pipedreamAuth:'not_listed',matches,preferred,category:preferred.category||'Marketplace'};
+ });
+ counts.additionalKeyless=additionalRows.length;counts.totalKeyless=counts.eitherKeyless+additionalRows.length;
+ return {additionalRows,generatedAt:ng.generatedAt,complete:ng.complete,nangoTotal:ng.entries.length,expected:ng.expected,marketplaceTotal:pdRows.length,counts,warnings:ng.warnings,rows};
 }

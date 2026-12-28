@@ -1,0 +1,102 @@
+// Scoped Nango Agent Session MCP tools. All URLs, credentials, and account
+// bindings originate on the server. Discovery never calls an external app tool.
+import crypto from 'node:crypto';
+import {actionPayload,safeResult} from './pipedream.mjs';
+const safeName=/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,180}$/;
+const fieldName=/^[a-zA-Z_][a-zA-Z0-9_-]{0,79}$/;
+const forbidden=/(?:password|secret|access.?token|refresh.?token|api.?key|authorization|private.?key|credential|__proto__|constructor|prototype)/i;
+const generic=/(?:^|[-_:])(?:execute[-_]?(?:code|sql|command|script)|run[-_]?(?:code|sql|command|script)|shell|bash|raw[-_]?(?:http|request)|proxy|http[-_]request|manage[-_]credentials|nango_execute)(?:$|[-_:])/i;
+const meta={nango_tool_search:false,nango_execute:false,nango_proxy:false,nango_create_connection:false,nango_query_result:false};
+const object=x=>x&&typeof x==='object'&&!Array.isArray(x);
+const str=(x,n)=>String(x??'').slice(0,n);
+function unwrap(result){
+ if(result?.isError)throw Error('Nango tool reported an error.');
+ if(result?.structuredContent!==undefined)return result.structuredContent;
+ const parts=(result?.content||[]).filter(x=>x.type==='text').map(x=>{try{return JSON.parse(x.text)}catch{return x.text}});
+ return parts.length===1?parts[0]:parts;
+}
+function assertSuccess(x,depth=0){if(depth>6)return;if(Array.isArray(x)){for(const v of x)assertSuccess(v,depth+1);return}if(!object(x))return;if(x.isError===true||x.success===false||x.ok===false||x.error||x.status==='error'||typeof x.statusCode==='number'&&x.statusCode>=400)throw Error('Connected application returned an error.');for(const k of ['result','data','response','content'])if(x[k])assertSuccess(x[k],depth+1)}
+async function receive(res,id){
+ if(!res.ok)throw Error('Nango MCP request failed ('+res.status+').');
+ if(res.status===202||res.status===204)return null;
+ if((res.headers.get('content-type')||'').includes('text/event-stream')){
+  const reader=res.body.getReader(),dec=new TextDecoder();let buf='',total=0;
+  try{while(true){const {done,value}=await reader.read();if(done)break;total+=value.length;if(total>1500000)throw Error('Nango MCP response too large.');buf+=dec.decode(value,{stream:true});let i;while((i=buf.search(/\r?\n\r?\n/))!==-1){const chunk=buf.slice(0,i);buf=buf.slice(i+(buf[i]==='\r'?4:2));const raw=chunk.split(/\r?\n/).filter(l=>l.startsWith('data:')).map(l=>l.slice(5).trimStart()).join('\n');if(!raw)continue;let msg;try{msg=JSON.parse(raw)}catch{continue}if(msg.id===id)return msg}}}finally{void reader.cancel().catch(()=>{})}
+  throw Error('Nango MCP did not return a response.');
+ }
+ const raw=await res.text();if(raw.length>1500000)throw Error('Nango MCP response too large.');return JSON.parse(raw);
+}
+async function scoped(ng,account,tool,fn,fetcher=fetch){
+ if(account.provider!=='nango'||!safeName.test(account.configKey)||!account.id)throw Error('Select a verified Nango connection.');
+ const key=account.configKey;
+ const request={tenant:{connections:{pinned:[{integration_id:key,connection_id:account.id}]}},toolset:{[key]:tool?{allow:{tools:[tool]}}:'*'},meta_tools:{...meta,nango_tool_search:!tool},expires_in:'5m',...(tool?{pinned_tools:{[key]:[tool]}}:{})};
+ const response=await ng('/sessions',{method:'POST',body:JSON.stringify(request)}),session=response.data||response;
+ const sid=session.session_id,token=session.session_token,url=new URL(session.mcp_url);
+ if(!sid||!token||url.origin!=='https://api.nango.dev'||url.username||url.password)throw Error('Nango did not return a trusted Agent Session.');
+ let rpcId=0,transportId=null,protocol=null;
+ async function rpc(method,params,notify=false){
+  const id=++rpcId;
+  const res=await fetcher(url.href,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json',Accept:'application/json, text/event-stream',...(transportId?{'Mcp-Session-Id':transportId}:{}),...(protocol?{'MCP-Protocol-Version':protocol}:{})},body:JSON.stringify({jsonrpc:'2.0',method,params,...(notify?{}:{id})}),redirect:'error',signal:AbortSignal.timeout(80000)});
+  transportId=res.headers.get('mcp-session-id')||transportId;
+  if(notify){if(!res.ok)throw Error('Nango MCP initialization failed.');return null}
+  const msg=await receive(res,id);if(!msg||msg.id!==id||msg.error||!Object.hasOwn(msg,'result'))throw Error('Nango MCP did not confirm '+method+'.');return msg.result;
+ }
+ try{const init=await rpc('initialize',{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'AURA Astra',version:'1.0.0'}});protocol=init.protocolVersion||'2025-03-26';await rpc('notifications/initialized',{},true);return await fn(rpc)}finally{try{await ng('/sessions/'+encodeURIComponent(sid),{method:'DELETE'})}catch{}}
+}
+function validateSchema(schema,depth=0){
+ if(!object(schema)||depth>6||schema.$ref||schema.oneOf||schema.anyOf||schema.allOf||schema.not||schema.if||schema.then||schema.else)return false;
+ if(schema.type==='object'||schema.properties){if(!object(schema.properties)||Object.keys(schema.properties).length>35||schema.additionalProperties&&schema.additionalProperties!==true)return false;return Object.entries(schema.properties).every(([k,v])=>fieldName.test(k)&&!forbidden.test(k)&&validateSchema(v,depth+1))&&(!schema.required||Array.isArray(schema.required)&&schema.required.every(k=>Object.hasOwn(schema.properties,k)))}
+ if(schema.type==='array')return validateSchema(schema.items,depth+1);
+ return ['string','number','integer','boolean','null'].includes(schema.type);
+}
+function fieldsFor(schema){return Object.entries(schema.properties).map(([name,p])=>({name,label:str(p.title||name,120),description:str(p.description,400),type:p.type==='array'?'array':p.type==='null'?'any':p.type||'object',required:(schema.required||[]).includes(name),...(Array.isArray(p.enum)&&p.enum.every(v=>['string','number','boolean'].includes(typeof v))?{options:p.enum.slice(0,80).map(value=>({value,label:String(value)}))}:{})}))}
+function validateValue(s,v,path){
+ if(s.enum&&!s.enum.some(x=>JSON.stringify(x)===JSON.stringify(v)))throw Error(path+' must use a listed value.');
+ if(Object.hasOwn(s,'const')&&JSON.stringify(s.const)!==JSON.stringify(v))throw Error(path+' must match the required value.');
+ if(s.type==='object'||s.properties){if(!object(v))throw Error(path+' must be an object.');for(const k of Object.keys(v))if(!Object.hasOwn(s.properties,k))throw Error(path+' has an unknown field.');for(const k of s.required||[])if(!Object.hasOwn(v,k))throw Error(path+'.'+k+' is required.');for(const [k,x] of Object.entries(v))validateValue(s.properties[k],x,path+'.'+k);return}
+ if(s.type==='array'){if(!Array.isArray(v)||v.length<(s.minItems||0)||v.length>(s.maxItems??200))throw Error(path+' has an invalid list.');v.forEach(x=>validateValue(s.items,x,path+' item'));return}
+ if(s.type==='integer'?!Number.isSafeInteger(v):s.type==='null'?v!==null:typeof v!==s.type)throw Error(path+' has an invalid type.');
+ if(typeof v==='string'&&(v.length<(s.minLength||0)||v.length>(s.maxLength??16000)))throw Error(path+' has an invalid length.');
+ if(typeof v==='number'&&(v<(s.minimum??-Infinity)||v>(s.maximum??Infinity)||v<=(s.exclusiveMinimum??-Infinity)||v>=(s.exclusiveMaximum??Infinity)))throw Error(path+' is outside its allowed range.');
+}
+export function nangoPayload(a,params){const payload=actionPayload(a,params);validateValue(a.schema,payload,'Parameters');return payload}
+function digest(x){return crypto.createHash('sha256').update(x).digest('hex').slice(0,32)}
+function stable(x){return Array.isArray(x)?'['+x.map(stable).join(',')+']':object(x)?'{'+Object.keys(x).sort().map(k=>JSON.stringify(k)+':'+stable(x[k])).join(',')+'}':JSON.stringify(x)}
+function normalize(raw,account){
+ const schema=raw.inputSchema||raw.input_schema||raw.schema||raw.parameters;
+ const full=raw.name||raw.tool_name||raw.id;const prefix=account.configKey+'__';
+ if(typeof full!=='string'||!full.startsWith(prefix)||!safeName.test(full)||!validateSchema(schema)||!schema.properties||JSON.stringify(schema).length>40000)return null;
+ const key=full.slice(prefix.length);if(!safeName.test(key)||forbidden.test(key)||generic.test(key))return null;
+ const annotations=raw.annotations||{},title=str(raw.title||annotations.title||key.replace(/[-_]/g,' '),120);
+ // Unknown annotations are approval-gated, including seemingly read-like tools.
+ const read=(annotations.readOnlyHint===true||annotations.read_only_hint===true)&&annotations.destructiveHint!==true&&/^(?:get|list|search|find|retrieve|read|fetch|lookup|check|describe|count|view|download)[-_.]/i.test(key)&&!/(?:delete|send|create|update|post|execute|write|upload|purchase|charge|transfer|grant|revoke)/i.test(key);
+ return {op:'ng:'+digest(account.configKey+'\0'+full),key,sessionName:full,configKey:account.configKey,slug:account.providerSlug||account.slug,tool:account.name,title,description:str(raw.description,650),schema,fields:fieldsFor(schema),write:!read,type:'dynamic',provider:'nango'};
+}
+function collect(value,out,account,depth=0){
+ if(depth>9||out.size>=60||!value)return;
+ if(typeof value==='string'){try{collect(JSON.parse(value),out,account,depth+1)}catch{}return}
+ if(Array.isArray(value)){for(const item of value)collect(item,out,account,depth+1);return}
+ if(object(value)){const a=normalize(value,account);if(a)out.set(a.op,a);for(const k of ['matches','tools','results','integrations','data','content','structuredContent','tool','text','queries'])if(value[k]){const v=value[k];if(k==='integrations'&&object(v)&&!Array.isArray(v)){for(const entry of Object.values(v))collect(entry,out,account,depth+1)}else collect(v,out,account,depth+1)}}
+}
+export async function discoverNango(ng,account,goal,queries=[],fetcher=fetch){
+ return scoped(ng,account,null,async rpc=>{
+  const list=await rpc('tools/list',{}),out=new Map();collect(list,out,account);
+  if((list.tools||[]).some(t=>t.name==='nango_tool_search')){
+   // Nango provides semantic search; only inspect returned metadata.
+   const result=await rpc('tools/call',{name:'nango_tool_search',arguments:{queries:[...new Set([goal,...queries].map(q=>str(q,240)).filter(Boolean))].slice(0,5),goal:str(goal,1000)}});
+   collect(unwrap(result),out,account);
+  }
+  return [...out.values()];
+ },fetcher);
+}
+export async function executeNango(ng,a,params,account,fetcher=fetch){
+ if(a.configKey!==account.configKey||a.provider!=='nango')throw Error('The authorized account does not match the action.');
+ const payload=nangoPayload(a,params);
+ return scoped(ng,account,a.key,async rpc=>{
+  const list=await rpc('tools/list',{}),raw=(list.tools||[]).find(x=>x.name===a.sessionName),confirmed=normalize(raw||{},account);
+  if(!confirmed||stable(confirmed.schema)!==stable(a.schema)||(!a.write&&confirmed.write))throw Error('Nango tool schema or approval classification changed. Rebuild the workflow.');
+  const result=unwrap(await rpc('tools/call',{name:a.sessionName,arguments:payload}));assertSuccess(result);
+  if(result===undefined||result===null||Array.isArray(result)&&!result.length)throw Error('Nango returned no tool result.');
+  return safeResult(result);
+ },fetcher);
+}

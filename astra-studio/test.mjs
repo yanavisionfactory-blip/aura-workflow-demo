@@ -149,3 +149,34 @@ test('Nango cross-catalog audit keeps documented DCR, managed OAuth, credentials
  assert.equal(report.counts.documentedDcr,1);assert.equal(report.counts.managedOAuth,1);assert.equal(report.counts.eitherKeyless,2);assert.equal(report.counts.nangoCredentials,1);assert.equal(report.counts.automaticOAuthCandidate,1);assert.equal(report.counts.pipedreamCredentialsWithKeyless,1);assert.equal(report.rows[0].preferred.provider,'canva-mcp');assert.equal(report.rows[3].preferred,null);assert.equal(report.rows[4].matches.length,0);
  assert.ok(!JSON.stringify(n).includes('"scopes"'));
 });
+
+test('Nango dynamic discovery and exact approved scoped MCP calls',async()=>{
+ const {discoverNango,executeNango,nangoPayload}=await import('./nango-tools.mjs');
+ const a={provider:'nango',configKey:'demo-mcp',id:'owned-account',slug:'demo_mcp',name:'Example'};
+ const schema={type:'object',properties:{name:{type:'string',minLength:1},tags:{type:'array',items:{type:'string'}}},required:['name']};
+ const item={name:'demo-mcp__create-item',description:'Create item',inputSchema:schema,annotations:{readOnlyHint:false}};
+ const read={name:'demo-mcp__list-items',inputSchema:{type:'object',properties:{}},annotations:{readOnlyHint:true}};
+ let request,closed=0,called=[];
+ const ng=async(p,o)=>{if(p==='/sessions'){request=JSON.parse(o.body);assert.deepEqual(request.tenant.connections.pinned,[{integration_id:'demo-mcp',connection_id:'owned-account'}]);assert.equal(request.meta_tools.nango_proxy,false);assert.equal(request.meta_tools.nango_execute,false);return {data:{session_id:'s',session_token:'private-token',mcp_url:'https://api.nango.dev/mcp/session'}}}assert.equal(p,'/sessions/s');closed++;return {}};
+ const mock=async(url,o)=>{assert.equal(o.headers.Authorization,'Bearer private-token');const rpc=JSON.parse(o.body);assert.equal(url,'https://api.nango.dev/mcp/session');
+  if(rpc.method==='notifications/initialized')return new Response(null,{status:202});
+  let result;if(rpc.method==='initialize')result={protocolVersion:'2025-03-26'};
+  else if(rpc.method==='tools/list')result={tools:request.meta_tools.nango_tool_search?[{name:'nango_tool_search'}]:[item]};
+  else if(rpc.params.name==='nango_tool_search'){result={content:[{type:'text',text:JSON.stringify({results:[{matches:[item,read,{...item,name:'other__create-item'},{...item,name:'demo-mcp__raw-http'}]}]})}]}}
+  else{assert.deepEqual(request.toolset,{'demo-mcp':{allow:{tools:['create-item']}}});assert.deepEqual(request.pinned_tools,{'demo-mcp':['create-item']});called.push(rpc.params);result={structuredContent:{id:'real-item',name:rpc.params.arguments.name,access_token:'hidden'}}}
+  return new Response(JSON.stringify({jsonrpc:'2.0',id:rpc.id,result}),{headers:{'content-type':'application/json'}});
+ };
+ const options=await discoverNango(ng,a,'create item',['create item'],mock);
+ assert.equal(options.length,2);assert.equal(called.length,0);assert.equal(closed,1);
+ const create=options.find(x=>x.key==='create-item');assert.equal(create.write,true);assert.equal(options.find(x=>x.key==='list-items').write,false);
+ assert.throws(()=>nangoPayload(create,{name:'work',tags:[1]}));assert.throws(()=>nangoPayload(create,{name:'',token:'x'}));
+ await assert.rejects(executeNango(ng,create,{name:'edited'}, {...a,configKey:'wrong'},mock));
+ const result=await executeNango(ng,create,{name:'edited',tags:['approved']},a,mock);assert.equal(called.length,1);assert.deepEqual(called[0].arguments,{name:'edited',tags:['approved']});assert.equal(result.id,'real-item');assert.ok(!JSON.stringify(result).includes('hidden'));assert.equal(closed,2);
+});
+
+test('marketplace adds distinct Nango-only keyless apps rather than claiming every match is keyless',async()=>{
+ const {reconcile}=await import('./nango-audit.mjs');
+ const p=(provider,name,mode)=>({provider,name,mode,mcp:provider.includes('mcp'),toolCount:1});
+ const r=reconcile([{slug:'canva',name:'Canva',authClass:'oauth_client_listed'}],{complete:true,entries:[p('canva-mcp','Canva (MCP)','documented_dcr'),p('unlisted-mcp','Unlisted (MCP)','documented_dcr'),p('unlisted','Unlisted','managed_oauth'),p('key-only','Key Only','user_credentials')]});
+ assert.equal(r.counts.eitherKeyless,1);assert.equal(r.counts.additionalKeyless,1);assert.equal(r.counts.totalKeyless,2);assert.equal(r.additionalRows[0].name,'Unlisted');assert.equal(r.additionalRows[0].matches.length,2);
+});
