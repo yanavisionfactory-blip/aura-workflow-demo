@@ -24,6 +24,11 @@ def broker(*pages):
 def test_count_selector_preserves_scope():
     args = {"q": "is:unread in:inbox newer_than:1d", "maxResults": 100}
     assert gmail_count.count_query(PROMPT, OP, CAP, args) == args["q"]
+    current_args = {**args, "format": "metadata", "fields": ["subject", "sender", "date"],
+                    "includeSpamTrash": False, "labelIds": ["INBOX", "UNREAD"],
+                    "bodyChars": 5000, "includeLinks": True}
+    assert gmail_count.count_query(PROMPT, OP, CAP, current_args) == args["q"]
+    assert gmail_count.count_query(PROMPT, OP, CAP, {**current_args, "labelIds": ["Client/Name"]}) is None
     assert gmail_count.count_query("Find emails and summarize them", OP, CAP, args) is None
     assert gmail_count.count_query(PROMPT, OP, {**CAP, "permission_scope": "write"}, args) is None
     assert gmail_count.count_query(PROMPT, OP, CAP, {**args, "extra": True}) is None
@@ -34,7 +39,10 @@ async def test_complete_count_uses_paginated_ids_and_exact_query():
     client = broker({"messages": [{"id": "first"}], "nextPageToken": "next",
                      "resultSizeEstimate": 20},
                     {"messages": [{"id": "second"}], "resultSizeEstimate": 20})
-    result = await gmail_count.execute(client, "owner", "acct", query)
+    result = await gmail_count.execute(
+        client, "owner", "acct", query, label_ids=["INBOX", "UNREAD"],
+        include_spam_trash=False,
+    )
     assert result["collection_evidence"]["matched_count"] == 2
     assert result["collection_evidence"]["count_kind"] == "exact"
     assert result["collection_evidence"]["pagination_complete"] is True
@@ -45,6 +53,8 @@ async def test_complete_count_uses_paginated_ids_and_exact_query():
     assert urlsplit(target).netloc == "gmail.googleapis.com"
     assert parse_qs(urlsplit(target).query)["q"] == [query]
     assert parse_qs(urlsplit(target).query)["pageToken"] == ["next"]
+    assert parse_qs(urlsplit(target).query)["labelIds"] == ["INBOX", "UNREAD"]
+    assert parse_qs(urlsplit(target).query)["includeSpamTrash"] == ["false"]
     client.verify_account.assert_awaited_once_with("owner", "gmail", "acct")
 
 
