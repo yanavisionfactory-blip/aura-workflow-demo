@@ -233,7 +233,7 @@ export async function createConnectorBrokerSession(provider, connectionId = null
   // These are distinct OAuth apps, even when they share a Google login.
   // Check refreshed sessions too, before the SDK can open another provider.
   if (googleApps[provider] && (session.provider !== provider
-    || (provider === "google-slides" && options.marketplaceBackend === "pipedream" && session.backend !== "pipedream")
+    || (["google-slides", "google-docs"].includes(provider) && options.marketplaceBackend === "pipedream" && session.backend !== "pipedream")
     || (session.backend === "pipedream" && session.app !== googleApps[provider]))) {
     throw new Error("AURA received a connection for a different app. Please retry the app you selected.");
   }
