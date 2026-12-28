@@ -237,6 +237,15 @@ def intent_bounded_tool_inventory(
             external_matches.add(index)
 
     selected = set(external_matches)
+    # "Email me" can name the destination without naming Gmail. A match
+    # for the source app must not crowd delivery out of either planning pass.
+    from .request_contracts import requested_external_operations
+
+    if external_matches and "gmail.send" in requested_external_operations(prompt):
+        selected.update(
+            index for index, item in enumerate(inventory)
+            if {"gmail.send", "gmail.send-email"}.intersection(item.get("allowed_operations") or [])
+        )
     # An explicitly requested operation must survive provider-name filtering.
     # Saved result/reference data was removed above by user_request_text; this
     # only keeps an existing catalog capability, never creates an account grant.

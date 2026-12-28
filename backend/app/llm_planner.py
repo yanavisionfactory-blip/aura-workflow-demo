@@ -153,19 +153,33 @@ class SelectedAppRepair(BaseModel):
                                    steps=[by_key[key] for key in self.step_order])
 
 
-def _selected_repair_format(inventory: list[dict], names):
+def _selected_repair_format(inventory: list[dict], names, effects=()):
     """Constrain generation to exact pairs from the final budgeted catalog."""
     from .selected_tools import selected_tool_targets
 
     targets = selected_tool_targets(names, inventory)
+    # An app read cannot satisfy a required write. Pin repair slots to
+    # the intersection of validated effect targets and the packed catalog.
+    visible = {
+        (item["slug"], op) for item in inventory for op in item.get("allowed_operations", [])
+    }
+    obligations = []
+    for effect in effects:
+        pairs = {(t["tool_slug"], t["operation"]) for t in effect["targets"]} & visible
+        if pairs:
+            obligations.append((effect["effect"], pairs))
     fields = {}
-    covered = set()
     # Prefer the narrower route. Overlapping aliases must never force duplicate
     # calls. The compiler still verifies every original selection independently.
-    for name, pairs in sorted(targets.items(), key=lambda item: (len(item[1]), item[0])):
-        if pairs & covered:
-            continue
-        covered.update(pairs)
+    slots = []
+    for name, pairs in sorted(obligations + list(targets.items()), key=lambda item: (len(item[1]), item[0])):
+        for index, (label, existing) in enumerate(slots):
+            if pairs & existing:
+                slots[index] = (label, pairs & existing)
+                break
+        else:
+            slots.append((name, pairs))
+    for name, pairs in slots:
         choices = {}
         for slug, operation in sorted(pairs):
             choices.setdefault(slug, []).append(operation)
@@ -732,11 +746,13 @@ async def create_llm_plan(
         "For revisions, honor the latest change and remove replaced providers."
     )
     # Keep both model transports on the exact same visible catalog and schema.
-    if reference_repair and "missing_selected_apps" in reference_repair:
-        output_format = _selected_repair_format(planning_data["operations"], sorted(requested_tool_names))
+    if reference_repair and ("missing_selected_apps" in reference_repair or effects):
+        output_format = _selected_repair_format(
+            planning_data["operations"], sorted(requested_tool_names), effects,
+        )
         instructions += (
             " Rebuild the rejected workflow around the original objective. Each selected_app_N "
-            "field is one required, relevant provider call for the app named in its description. "
+            "field is one required provider call for the action or app in its description. "
             "Keep useful valid steps. Put all remaining calls, including any additional actions "
             "for those apps, in other_steps. Never duplicate a call or invent a write for coverage. "
             "List all step keys exactly once in step_order, dependencies first. Return a proposal only."

@@ -1229,9 +1229,13 @@ async def _create_compiled_plan(
             "a replacement source or a new crawl. " + AUDIT_SOURCE_MESSAGE
         )
     if draft_only_email:
+        from .request_contracts import draft_planning_inventory
+
+        inventory = draft_planning_inventory(inventory, manifests_by_slug)
         repair_requirements.append(
-            "The user asked for finished email DRAFTS, not delivery. For customer "
-            "follow-ups, use gmail.threads.read to examine multiple conversation histories "
+            "For an explicit request to save drafts in Gmail, use gmail.create-draft "
+            "if available, with the requested links or attachments. Do not send. "
+            "For customer follow-ups, use gmail.threads.read to examine multiple conversation histories "
             "and sent follow-ups; gmail.list returns IDs and one gmail.get is insufficient. "
             "Synthesize grounded recipients, subjects and full bodies from the retrieved "
             "conversations in the final result. "
@@ -2481,9 +2485,22 @@ async def _plan_run(run_id: str, workspace_id: str) -> None:
                 # must not enter the agent-style supervisor retry loop. Leave
                 # the visible proposal intact and offer an explicit retry.
                 scope_error = str(exc) if str(exc).startswith("Unrequested ") else None
+                public_message = None
+                if isinstance(exc, (SelectedToolError, PlanPreflightError, ProofingSourceError,
+                                    SourcePresentationPlanError)):
+                    public_message = planning_error_message(exc)
+                elif str(exc).startswith("Requested external action is absent from the executable plan:"):
+                    public_message = (
+                        "AURA left a required action out of the plan. Nothing ran. "
+                        "Retry planning or specify the app and action in a separate sentence."
+                    )
+                elif str(exc).startswith("The user requested email drafts only."):
+                    public_message = (
+                        "AURA proposed sending an email when you requested drafts only. "
+                        "The plan was blocked. Nothing was sent."
+                    )
                 pause_direct_planning_failure(
-                    run, scope_error=scope_error,
-                    public_message=planning_error_message(exc) if isinstance(exc, (SelectedToolError, PlanPreflightError, ProofingSourceError, SourcePresentationPlanError)) else None,
+                    run, scope_error=scope_error, public_message=public_message,
                 )
             else:
                 await recover_planning_failure(
