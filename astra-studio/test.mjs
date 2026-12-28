@@ -180,3 +180,22 @@ test('marketplace adds distinct Nango-only keyless apps rather than claiming eve
  const r=reconcile([{slug:'canva',name:'Canva',authClass:'oauth_client_listed'}],{complete:true,entries:[p('canva-mcp','Canva (MCP)','documented_dcr'),p('unlisted-mcp','Unlisted (MCP)','documented_dcr'),p('unlisted','Unlisted','managed_oauth'),p('key-only','Key Only','user_credentials')]});
  assert.equal(r.counts.eitherKeyless,1);assert.equal(r.counts.additionalKeyless,1);assert.equal(r.counts.totalKeyless,2);assert.equal(r.additionalRows[0].name,'Unlisted');assert.equal(r.additionalRows[0].matches.length,2);
 });
+
+test('Nango catalog fallback resolves local references and calls only a named tool on the selected account',async()=>{
+ const {discoverNango,executeNango}=await import('./nango-tools.mjs');
+ const account={provider:'nango',providerSlug:'google-mail',configKey:'google-mail',id:'verified-mail-account',name:'Gmail',slug:'gmail'};
+ const schema={$ref:'#/definitions/Input',definitions:{Input:{type:'object',properties:{name:{type:'string',minLength:1}},required:['name']}}};
+ const entry={name:'create-label',enabled:true,source:'tools-catalog'};
+ let writes=0,sessions=0,request;
+ const ng=async(p,o)=>{if(p==='/sessions'){sessions++;request=JSON.parse(o.body);return {data:{session_id:'s'+sessions,session_token:'server-only',mcp_url:'https://api.nango.dev/mcp/session'}}}
+  if(p.startsWith('/sessions/'))return {};
+  if(p.startsWith('/integrations/google-mail/functions?'))return {data:[entry]};
+  if(p==='/catalog/google-mail/functions/create-label?type=tool')return {data:{type:'tool',name:'create-label',description:'Create a label',meta:{tags:{read_only_hint:'false'}},input_json_schema:schema}};
+  if(p==='/connections/verified-mail-account/tools/create-label/calls'){writes++;assert.equal(o.headers['Provider-Config-Key'],'google-mail');assert.ok(o.headers['Nango-Dedup-Key']);assert.deepEqual(JSON.parse(o.body),{input:{name:'AURA-QA'}});return {id:'label-verified',name:'AURA-QA'}}
+  throw Error('Unexpected endpoint '+p)
+ };
+ const fetcher=async(u,o)=>{const call=JSON.parse(o.body);if(call.method==='notifications/initialized')return new Response(null,{status:202});const result=call.method==='initialize'?{protocolVersion:'2025-03-26'}:call.method==='tools/list'?{tools:request.meta_tools.nango_tool_search?[{name:'nango_tool_search'}]:[]}: {structuredContent:{results:[{matches:[{tool:'google-mail__create-label',integration:'google-mail',description:'Create label',input:'compact metadata'}]}]}};return new Response(JSON.stringify({jsonrpc:'2.0',id:call.id,result}),{headers:{'content-type':'application/json'}})};
+ const options=await discoverNango(ng,account,'create label',[],fetcher);
+ assert.equal(options.length,1);const action=options[0];assert.equal(action.transport,'catalog');assert.equal(action.write,true);assert.equal(writes,0);
+ const result=await executeNango(ng,action,{name:'AURA-QA'},account,fetcher);assert.equal(writes,1);assert.equal(result.id,'label-verified');
+});
