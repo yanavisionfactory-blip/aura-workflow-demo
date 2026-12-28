@@ -1114,6 +1114,17 @@ class PipedreamClient:
 
             return await discover_materials(self, external_user_id, account_id, arguments)
 
+        # Use the same account-bound Slides API as populated imports. The
+        # generic component may return an action envelope without the deck.
+        if (transport_type == "pipedream_action" and provider == "google-slides"
+                and capability.get("name") == "google-slides.get-presentation"
+                and capability.get("permission_scope") == "read"
+                and capability.get("requires_approval") is False
+                and set(arguments) == {"presentationId"}):
+            from .slides_materials import read_presentation
+
+            return await read_presentation(self, external_user_id, account_id, arguments["presentationId"])
+
         if (transport_type == "pipedream_action" and provider == "google-slides"
                 and capability.get("name") == "google-slides.create-presentation"
                 and "presentation" in arguments):

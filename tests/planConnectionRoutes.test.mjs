@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { alternativePlanConnection, planConnectionRevision } from "../src/lib/planConnectionRoutes.mjs";
+import { alternativePlanConnection, planConnectionRevision, docsRecoveryChoice } from "../src/lib/planConnectionRoutes.mjs";
 
 const tool = { name: "Google Sheets", provider: "google" };
 const entry = { name: "Google Sheets", provider: "google-sheets", connectable: true,
@@ -35,4 +35,22 @@ test("switching creates a review instruction and preserves other explicit route 
   assert.match(revision.instruction, /review before any external action/);
   assert.match(revision.instruction, /verification read/);
   assert.throws(() => planConnectionRevision(tool, "google"), /not available/);
+});
+
+test("Docs recovery creates a new dedicated draft and never substitutes a dispatched write", () => {
+  const recovery = { toolSlug: "google-docs-composio", blockerAction: "reconnect_account" };
+  const run = { id: "saved", prompt: "Summarize one document", steps: [
+    { status: "pending", consequential: true }], inputs: { connection_routes: { sheets: "google-sheets" } } };
+  const before = JSON.stringify(run);
+  assert.deepEqual(docsRecoveryChoice(recovery, run).connectionRoutes, { docs: "google-docs", sheets: "google-sheets" });
+  assert.equal(JSON.stringify(run), before);
+  assert.equal(docsRecoveryChoice({ ...recovery, toolSlug: "google-drive-composio" }, run), null);
+  assert.equal(docsRecoveryChoice({ ...recovery, blockerAction: "review_result" }, run), null);
+  for (const status of ["completed", "running", "failed", "uncertain"]) {
+    assert.equal(docsRecoveryChoice(recovery, { ...run, steps: [{ consequential: true, status }] }), null);
+  }
+  const docs = { name: "Google Docs", provider: recovery.toolSlug };
+  assert.equal(alternativePlanConnection(docs, [entry]), null);
+  assert.equal(alternativePlanConnection(docs, [{ ...entry, name: docs.name,
+    routes: [{ provider: "google-docs", connectionBackend: "pipedream", connectable: true }] }]), "google-docs");
 });

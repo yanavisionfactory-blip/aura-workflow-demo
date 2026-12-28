@@ -13,6 +13,7 @@ export default function ErrorView({
   onEdit,
   onSkip,
   onAlternative,
+  onDedicatedDocs,
   alternativeLabel = "Ask AURA for another solution",
   onSuggest,
   onLater,
@@ -147,6 +148,11 @@ export default function ErrorView({
         {onCheck && error.canRetry === false && (
           <Button size="sm" onClick={onCheck} disabled={busy}>
             {busy ? "Checking…" : "Check latest status"}
+          </Button>
+        )}
+        {onDedicatedDocs && (
+          <Button variant="outline" size="sm" onClick={onDedicatedDocs} disabled={busy}>
+            Review a new plan with Google Docs via Pipedream
           </Button>
         )}
         {onAlternative && (

@@ -168,7 +168,7 @@ export default function PlanView({
   const planTools = useMemo(() => buildPlanConnectionTools(steps, plan),
     [steps, plan.connectionChecklist, plan.connectionRequirements, connectionsReady, connectionCatalogRevision]);
   const connectionRouteLookup = connectionsReady && onRevisePlan
-    ? [...new Set(planTools.filter((tool) => ["google", "google-workspace"].includes(tool.provider)
+    ? [...new Set(planTools.filter((tool) => ["google", "google-workspace", "google-docs-composio"].includes(tool.provider)
       && ["Google Sheets", "Google Docs"].includes(tool.name)).map((tool) => tool.name))].sort().join("|")
     : "";
   useEffect(() => {
