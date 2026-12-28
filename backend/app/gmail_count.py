@@ -16,10 +16,10 @@ def count_query(prompt, operation, capability, arguments):
         return None
     # Only replace the normal action when the requested output is exclusively
     # a count, not when later steps might depend on message bodies or samples.
-    if not (re.search(r"\b(?:count|how many)\b", prompt, re.I)
-            and re.search(r"\b(?:emails?|messages?)\b", prompt, re.I)
-            and re.search(r"\b(?:return|report|give|show)\s+only\s+(?:the\s+)?count\b", prompt, re.I)
-            and not re.search(r"\b(?:first|top|up to|at most|limit to|sample)\b", prompt, re.I)):
+    if not (re.search(r"\b(?:count|how many)\b", prompt, re.IGNORECASE)
+            and re.search(r"\b(?:emails?|messages?)\b", prompt, re.IGNORECASE)
+            and re.search(r"\b(?:return|report|give|show)\s+only\s+(?:the\s+)?count\b", prompt, re.IGNORECASE)
+            and not re.search(r"\b(?:first|top|up to|at most|limit to|sample)\b", prompt, re.IGNORECASE)):
         return None
     q = arguments.get("q")
     return q if isinstance(q, str) and q.strip() else None
