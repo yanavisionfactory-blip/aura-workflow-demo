@@ -129,10 +129,22 @@ export function unmatchedWriteTools(visibleSteps = [], executableSteps = [], too
   ])];
 }
 
+// Make the output contract explicit for simple single-total requests. Keep
+// the original filters and safety constraints verbatim. Never narrow a
+// multi-part request, a grouped count, or a revision to a scalar result.
+function singleTotalPrompt(intent) {
+  const request = intent
+    .replace(/\s*Read[- ]only(?:, do not (?:modify|send|change|delete)(?: or (?:modify|send|change|delete))?(?: any)? (?:emails|messages|records|items|files))?\.?$/i, "")
+    .replace(/\s*(?:Return|Report|Show) (?:the )?(?:exact )?number of matching (?:messages|records|items)\.?$/i, "")
+    .trim();
+  const simpleCount = /^(?:please )?(?:count (?:the )?|how many )(?:unread |open |new )?(?:emails?|messages?|tickets?|issues?|tasks?|events?|records?|files?)(?: are there)?(?: in (?:my |the )?(?:[a-z0-9]+ )?(?:inbox|calendar|folder|queue))?(?: received| created| opened)?(?: (?:in|from|over|during) the (?:last|past) \d+ (?:hours?|days?|weeks?)| today| yesterday)?[.?]?$/i;
+  return simpleCount.test(request) ? `${intent}\n\nReturn only the count. Check all pages before reporting an exact total.` : intent;
+}
+
 export function planningRequestPrompt(confirmedIntent, revisionInstruction = "", reviewedSteps = []) {
   const intent = String(confirmedIntent || "").trim();
   const revision = String(revisionInstruction || "").trim();
-  if (!revision) return intent;
+  if (!revision) return singleTotalPrompt(intent);
   const steps = Array.isArray(reviewedSteps) ? reviewedSteps.map((step, index) => ({
     position: index + 1,
     key: step.key,
