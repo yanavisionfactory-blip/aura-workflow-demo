@@ -4362,7 +4362,8 @@ async def _execute_run(run_id: str, workspace_id: str) -> None:
                             )
                             confirm_provider_arguments(arguments)
                             await mark_provider_dispatched()
-                            from .gmail_count import count_query, execute as execute_gmail_count
+                            from .gmail_count import count_query
+                            from .gmail_count import execute as execute_gmail_count
 
                             broker = pipedream_client_for_tool(active_tool)
                             query = count_query(run.prompt, operation, capability, arguments)
