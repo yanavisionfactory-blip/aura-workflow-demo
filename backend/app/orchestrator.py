@@ -4373,7 +4373,12 @@ async def _execute_run(run_id: str, workspace_id: str) -> None:
                                 for item in steps
                             )
                             if query is not None and count_only_plan:
-                                action = execute_gmail_count(broker, external_user_id, account_id, query)
+                                logger.info("Using complete Gmail count transport run_id=%s", run.id)
+                                action = execute_gmail_count(
+                                    broker, external_user_id, account_id, query,
+                                    label_ids=arguments.get("labelIds") or (),
+                                    include_spam_trash=arguments.get("includeSpamTrash", False),
+                                )
                             else:
                                 action = broker.run_action(
                                     external_user_id, account_id, capability, arguments
