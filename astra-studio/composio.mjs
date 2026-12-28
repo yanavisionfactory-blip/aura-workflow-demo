@@ -1,3 +1,4 @@
+import {safeLogoUrl} from './app-logos.mjs';
 // Composio adapter. Never expose project keys, connected-account credentials,
 // meta tools, sandbox or raw HTTP execution to Astra or the browser.
 import crypto from 'node:crypto';
@@ -18,7 +19,7 @@ export function normalizeToolkit(t){
  const slug=str(t?.slug),name=str(t?.name||t?.app);
  if(!id.test(slug)||!name||t.is_local_toolkit||t.type&&t.type!=='native'||t.no_auth===true||['composio','http','code','shell'].includes(slug))return null;
  const managed=(Array.isArray(t.composio_managed_auth_schemes)?t.composio_managed_auth_schemes:[]).filter(oauth);
- return {slug,name,managed:managed.length>0,auth:Array.isArray(t.auth_schemes)?t.auth_schemes.map(String):[],category:str(t.meta?.categories?.[0]?.name||'Marketplace',80),description:str(t.meta?.description,190),tools:Number(t.meta?.tools_count)||0};
+ return {slug,name,logo:safeLogoUrl(t.meta?.logo),managed:managed.length>0,auth:Array.isArray(t.auth_schemes)?t.auth_schemes.map(String):[],category:str(t.meta?.categories?.[0]?.name||'Marketplace',80),description:str(t.meta?.description,190),tools:Number(t.meta?.tools_count)||0};
 }
 export async function scanComposio(cp){
  const rows=new Map(),seen=new Set();let cursor='',expected=null,rawCount=0;
@@ -44,7 +45,7 @@ export function reconcileComposio(baseRows,scan){
   const match=exact|| (opts.length===1?opts[0]:null);
   if(match){matched.set(r.slug,match);represented.add(match.slug)}
  }
- const extras=managed.filter(t=>!represented.has(t.slug)).map(t=>({slug:'composio_'+t.slug,name:t.name,valid:true,featuredWeight:0,hasActions:t.tools>0,app:{slug:'composio_'+t.slug,name:t.name,icon:t.name.slice(0,2),description:t.description||'Connect with managed OAuth',category:t.category,pipedream:false,registry:false,nangoIntegrations:[],authType:'oauth',authClass:'oauth_client_listed'}}));
+ const extras=managed.filter(t=>!represented.has(t.slug)).map(t=>({slug:'composio_'+t.slug,name:t.name,valid:true,featuredWeight:0,hasActions:t.tools>0,app:{slug:'composio_'+t.slug,name:t.name,icon:t.name.slice(0,2),logo:t.logo,description:t.description||'Connect your account',category:t.category,pipedream:false,registry:false,nangoIntegrations:[],authType:'oauth',authClass:'oauth_client_listed'}}));
  for(const r of extras)matched.set(r.slug,managed.find(t=>'composio_'+t.slug===r.slug));
  return {matched,extras,managedCount:managed.length};
 }

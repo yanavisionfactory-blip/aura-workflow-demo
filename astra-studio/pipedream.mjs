@@ -1,3 +1,4 @@
+import {safeLogoUrl} from './app-logos.mjs';
 // Public registry metadata and typed action payloads. Account auth is injected by
 // the server; neither the model nor the browser supplies a credential.
 const trim=(x,n=300)=>String(x??'').slice(0,n);
@@ -12,7 +13,7 @@ export function appEntry(a){
  if(!id.test(slug)||!/[a-z0-9]/i.test(slug)||blockedKey.test(slug)||!name)return null;
  const auth=trim(a.auth_type??a.authType,40).toLowerCase();
  const noAuth=/^(?:none|no[_ -]?auth|no[_ -]?authentication|public)$/.test(auth);
- return {slug,name,icon:name.slice(0,2),description:trim(a.description||'Pipedream integration',190),category:trim(a.categories?.[0]||'Marketplace',80),authType:auth,pipedream:!noAuth,noAuth,registry:true,execution:null,nangoIntegrations:[]};
+ return {slug,name,icon:name.slice(0,2),logo:safeLogoUrl(a.img_src??a.imgSrc),description:trim(a.description||'Connect your account',190),category:trim(a.categories?.[0]||'Marketplace',80),authType:auth,pipedream:!noAuth,noAuth,registry:true,execution:null,nangoIntegrations:[]};
 }
 export function normalizeAction(a,app){
  const key=trim(a?.key,160),name=trim(a?.name,120),version=trim(a?.version,40),slug=app.slug;

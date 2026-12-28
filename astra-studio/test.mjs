@@ -297,3 +297,14 @@ test('marketplace OAuth filters split routes without duplication and preserve se
   const state=await (await fetch(base+'/api/state',{headers:{cookie}})).json();assert.equal(state.user.email,email);assert.ok(!Object.hasOwn(state,'model'));assert.ok(!Object.hasOwn(state,'providers'));
  }finally{proc.kill();await wait(100);await rm(data,{recursive:true,force:true})}
 });
+
+test('marketplace logos use trusted public asset metadata, paginate, and keep labels and routing intact',async()=>{
+ const {safeLogoUrl,scanRegistryLogos,seedLogos}=await import('./app-logos.mjs');
+ const gmail=seedLogos.get('gmail'),canvas='https://logos.composio.dev/api/canva';
+ assert.equal(safeLogoUrl(gmail),gmail);assert.equal(safeLogoUrl(canvas),canvas);
+ for(const value of ['javascript:alert(1)','https://logos.composio.dev.evil.example/api/gmail','https://assets.pipedream.net@evil.example/s.v0/app_123/logo/orig','https://assets.pipedream.net/s.v0/app_123/logo/orig?token=secret','http://logos.composio.dev/api/gmail','https://logos.composio.dev/api/../secret'])assert.equal(safeLogoUrl(value),null);
+ let pages=0;const seen=[];const logos=await scanRegistryLogos(async p=>{pages++;return p.has('after')?{data:[{name_slug:'empty'},{name_slug:'canva',img_src:canvas}],page_info:{total_count:3}}:{data:[{name_slug:'gmail',img_src:gmail}],page_info:{total_count:3,end_cursor:'next'}}},page=>seen.push(page.size));
+ assert.equal(pages,2);assert.deepEqual(seen,[1,1]);assert.deepEqual([...logos],[['gmail',gmail],['canva',canvas]]);
+ const html=await readFile(new URL('index.html',import.meta.url),'utf8');
+ assert.doesNotMatch(html,/Easy sign-in|data-auth=|marketAuth/);assert.match(html,/All apps/);assert.match(html,/appLogo\(x.name,x.logo\)/);assert.match(html,/e\(x.name\)/);
+});

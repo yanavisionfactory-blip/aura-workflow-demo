@@ -1,3 +1,4 @@
+import {safeLogoUrl,seedLogos,scanRegistryLogos} from './app-logos.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -189,6 +190,22 @@ if(cpReady)try{const saved=JSON.parse(fs.readFileSync(cpAuditFile,'utf8'));if(sa
 async function refreshComposio(){
  if(!cpReady||cpScan)return cpScan;
  cpScan=(async()=>{try{const report=await scanComposio(cp);cpAudit=report;cpToolkits=new Map(report.rows.map(x=>[x.slug,x]));rebuildMarketplaceIndex();fs.writeFileSync(cpAuditFile+'.tmp',JSON.stringify(report),{mode:0o600});fs.renameSync(cpAuditFile+'.tmp',cpAuditFile);console.info('Composio catalog: '+report.total+' toolkits; '+report.rows.filter(x=>x.managed).length+' managed OAuth.')}catch(e){console.warn('Composio catalog refresh failed: '+clean(e.message,160))}finally{cpScan=null}})();return cpScan;
+}
+const logosFile=path.join(DATA,'app-logos-v1.json');
+let registryLogos=new Map(seedLogos),logoRefresh=null,logosUpdated=0;
+try{const saved=JSON.parse(fs.readFileSync(logosFile,'utf8'));for(const [slug,src] of saved.rows||[]){const logo=safeLogoUrl(src);if(logo)registryLogos.set(slug,logo)}logosUpdated=Number(saved.updated)||0}catch{}
+function logoFor(x){
+ const slug=x.slug,cpSlug=x.composioToolkit||cpRoutes.get(slug)?.slug||x.providerSlug||slug;
+ return safeLogoUrl(x.logo)||registryLogos.get(slug)||registryLogos.get(x.providerSlug)||registryLogos.get(canonicalSlug(slug))||(canonicalSlug(slug)==='slack'?registryLogos.get('slack_v2'):null)||safeLogoUrl(cpToolkits.get(cpSlug)?.logo)||null;
+}
+async function refreshLogos(){
+ if(logoRefresh||!pdReady)return;
+ logoRefresh=(async()=>{try{
+  const logos=await scanRegistryLogos(async params=>{for(let i=0;i<3;i++){try{return await pd(PD_APPS+'?'+params)}catch(e){if(![429,502,503,504].includes(e.providerStatus)||i===2)throw e;await sleep(2500*(i+1))}}},page=>{for(const [slug,logo] of page)registryLogos.set(slug,logo)},160);
+  registryLogos=new Map([...seedLogos,...logos]);logosUpdated=Date.now();
+  fs.writeFileSync(logosFile+'.tmp',JSON.stringify({updated:logosUpdated,rows:[...registryLogos]}),{mode:0o600});fs.renameSync(logosFile+'.tmp',logosFile);
+  console.info('Marketplace logos: '+registryLogos.size+' public assets');
+ }catch(e){console.warn('Marketplace logo refresh failed: '+clean(e.message,160))}finally{logoRefresh=null}})();return logoRefresh;
 }
 const nangoAuditFile=path.join(DATA,'nango-audit-v3.json');
 let nangoAudit=null,nangoScan=null,nangoProgress={phase:'waiting'},nangoRows=new Map();
@@ -571,7 +588,7 @@ const server=http.createServer(async(req,res)=>{
     else if(x.authClass==='credentials_required'&&options.some(a=>a.mode==='user_credentials')){x.preferredProvider='nango';x.nangoAuthMode='user_credentials';}
    }}
    if(cpReady&&cpAudit?.complete){for(const x of entries){const t=cpRoutes.get(x.slug);if(t){x.composioToolkit=t.slug;x.composioAuthMode='managed_oauth';x.preferredProvider='composio';x.hasActions=t.tools>0||x.hasActions;}}}
-   return json(res,200,{entries,dynamic,next,total,remoteError,oauth});
+   return json(res,200,{entries:entries.map(x=>({...x,logo:logoFor(x)})),dynamic,next,total,remoteError,oauth});
   }
   if(p==='/api/composio-tools'&&m==='GET'){
    if(!session.authenticated)throw Error('Sign in to AURA first.');
@@ -595,7 +612,7 @@ const server=http.createServer(async(req,res)=>{
    const list=await pdActions(app,clean(u.searchParams.get('q'),100));
    return json(res,200,{app,actions:list.map(({op,title,description,write,fields})=>({op,title,description,write,fields}))});
   }
-  if(p==='/api/connections'&&m==='GET')return json(res,200,await connections(s));
+  if(p==='/api/connections'&&m==='GET'){const result=await connections(s);return json(res,200,{...result,list:result.list.map(x=>({...x,logo:logoFor(x)}))})}
   if(p==='/api/nango-integrations'&&m==='GET'){
    if(!session.authenticated)throw Error('Sign in with Google to connect accounts.');
    return json(res,200,{integrations:await nangoIntegrations()});
@@ -717,4 +734,6 @@ if(nangoReady&&pdReady&&env.ASTRA_DISABLE_CATALOG_AUDIT!=='true'){
  setTimeout(next,2500).unref();setInterval(next,60000).unref();
 }
 
-if(cpReady&&env.ASTRA_DISABLE_CATALOG_AUDIT!=='true'){const next=()=>{if(!cpAudit?.complete||Date.now()-Date.parse(cpAudit.generatedAt)>86400000)void refreshComposio();};setTimeout(next,100).unref();setInterval(next,60000).unref();}
+if(cpReady&&env.ASTRA_DISABLE_CATALOG_AUDIT!=='true'){const next=()=>{if(!cpAudit?.complete||cpAudit.rows.some(x=>!Object.hasOwn(x,'logo'))||Date.now()-Date.parse(cpAudit.generatedAt)>86400000)void refreshComposio();};setTimeout(next,100).unref();setInterval(next,60000).unref();}
+
+if(pdReady&&env.ASTRA_DISABLE_CATALOG_AUDIT!=='true'){const next=()=>{if(Date.now()-logosUpdated>86400000)void refreshLogos()};setTimeout(next,500).unref();setInterval(next,3600000).unref();}
