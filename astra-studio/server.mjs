@@ -531,7 +531,7 @@ const server=http.createServer(async(req,res)=>{
     const configured=s.user?await nangoIntegrations().catch(()=>[]):[];
     // Expose catalog-based options as lazy configuration, and exact pre-existing integrations as well.
     for(const p of options){const found=configured.find(a=>a.provider===p.provider);const key=found?.key||'auto:'+p.provider;if(!x.nangoIntegrations.some(a=>a.key===key))x.nangoIntegrations.push({key,name:p.name,mode:p.mode});else Object.assign(x.nangoIntegrations.find(a=>a.key===key),{mode:p.mode});}
-    if(row.preferred){const preferred=configured.find(a=>a.provider===row.preferred.provider)?.key||'auto:'+row.preferred.provider;x.nangoIntegrations.sort((a,b)=>(a.key===preferred?-1:b.key===preferred?1:0));x.preferredProvider='nango';x.nangoAuthMode=row.preferred.mode;}
+    if(row.preferred){const preferred=configured.find(a=>a.provider===row.preferred.provider)?.key||'auto:'+row.preferred.provider;x.nangoIntegrations.sort((a,b)=>(a.key===preferred?-1:b.key===preferred?1:0));x.preferredProvider='nango';x.nangoAuthMode=row.preferred.mode;x.preferredNangoIntegration=preferred;}
     else if(x.authClass==='credentials_required'&&options.some(a=>a.mode==='user_credentials')){x.preferredProvider='nango';x.nangoAuthMode='user_credentials';}
    }}
    return json(res,200,{entries,dynamic,next,total,remoteError});
@@ -574,13 +574,23 @@ const server=http.createServer(async(req,res)=>{
     }
     const link=new URL(d.connect_link_url||d.connectLinkUrl);link.searchParams.set('app',app.slug);if(link.protocol!=='https:'||!(link.hostname==='pipedream.com'||link.hostname.endsWith('.pipedream.com')))throw Error('Unexpected connection URL.');return json(res,200,{url:link.href,attempt});
    }
-   if(b.provider==='nango'){
-    let app={slug};try{if(pdReady)app=await pdApp(slug)}catch{}const options=(await nangoIntegrations()).filter(a=>integrationMatches(a,app));let selected=b.integration?options.find(a=>a.key===b.integration):options[0];const available=eligibleNangoOptions(slug);
+   if(b.provider==='nango'||b.provider==='nango-default'){
+    const available=eligibleNangoOptions(slug),preferred=nangoRows.get(slug)?.preferred;
+    let selected;
+    if(b.provider==='nango-default'||(!b.integration&&preferred&&nangoAudit?.complete)){
+     // The marketplace default is decided by the audited server-side route,
+     // not by a browser-supplied integration or a similarly named Pipedream app.
+     if(!preferred||!available.some(p=>p.provider===preferred.provider&&['documented_dcr','managed_oauth'].includes(p.mode)))throw Error('This app does not have a verified Nango OAuth default. Open connection options.');
+     if(b.integration)throw Error('The default authorization route cannot be overridden.');
+     selected=await provisionNango(preferred);
+    }else{
+     let app={slug};try{if(pdReady)app=await pdApp(slug)}catch{}const options=(await nangoIntegrations()).filter(a=>integrationMatches(a,app));selected=b.integration?options.find(a=>a.key===b.integration):options[0];
     if(!selected&&b.integration&&!String(b.integration).startsWith('auto:')){const valid=(await nangoIntegrations()).find(a=>a.key===b.integration&&available.some(p=>p.provider===a.provider));if(valid)selected=valid}
     if(!selected&&String(b.integration||'').startsWith('auto:')){const provider=String(b.integration).slice(5),p=available.find(x=>x.provider===provider);if(!p)throw Error('This Nango integration is not eligible for automatic setup.');selected=await provisionNango(p)}
+    }
     if(!selected)throw Error('Nango is not configured for this tool. Choose Pipedream or ask the workspace administrator to configure it.');const key=selected.key;
     const d=await ng('/connect/sessions',{method:'POST',body:JSON.stringify({tags:{end_user_id:enduser(s)},allowed_integrations:[key]})});
-    const link=new URL(d.data?.connect_link||d.connect_link);if(link.protocol!=='https:'||!(link.hostname==='nango.dev'||link.hostname.endsWith('.nango.dev')))throw Error('Unexpected connection URL.');return json(res,200,{url:link.href,attempt:uuid(),integration:key});
+    const link=new URL(d.data?.connect_link||d.connect_link);if(link.protocol!=='https:'||!(link.hostname==='nango.dev'||link.hostname.endsWith('.nango.dev')))throw Error('Unexpected connection URL.');return json(res,200,{url:link.href,attempt:uuid(),integration:key,provider:'nango'});
    }throw Error('Unknown provider.');
   }
   if(p==='/api/runs'&&m==='POST'){

@@ -30,10 +30,13 @@ test('anonymous demo: plan then preview, no live writes; legacy code disabled',a
 });
 test('Google OIDC, Nango-first multi-tool execution, Pipedream fallback, and external action gate (mock providers)',async()=>{
  const data=await mkdtemp(path.join(os.tmpdir(),'astra-oidc-test-')),stub=path.join(data,'mock.mjs');
+ const managed={provider:'google-mail',name:'Gmail',mode:'managed_oauth'},dcr={provider:'notion-mcp',name:'Notion (MCP)',mode:'documented_dcr'};
+ await writeFile(path.join(data,'nango-audit-v3.json'),JSON.stringify({complete:true,rows:[{slug:'gmail',name:'Gmail',matches:[managed],preferred:managed},{slug:'notion',name:'Notion',matches:[dcr],preferred:dcr}],additionalRows:[]}));
  await writeFile(stub,`
  import crypto from 'node:crypto';import fs from 'node:fs';
  const pair=crypto.generateKeyPairSync('rsa',{modulusLength:2048});const pub=pair.publicKey.export({format:'jwk'});pub.kid='test-key';pub.alg='RS256';
  const b=x=>Buffer.from(JSON.stringify(x)).toString('base64url');const original=globalThis.fetch;
+ const integrations=[{unique_key:'google-mail',provider:'google-mail',display_name:'Gmail'},{unique_key:'slack',provider:'slack'}];
  const respond=x=>new Response(JSON.stringify(x),{status:200,headers:{'Content-Type':'application/json'}});
  globalThis.fetch=async (url,opt={})=>{
   const u=String(url);
@@ -63,8 +66,8 @@ test('Google OIDC, Nango-first multi-tool execution, Pipedream fallback, and ext
    if(p.id==='linear-create-issue'){if(p.configured_props.linear.authProvisionId!=='apn_linear'||p.configured_props.priority!==2||!Array.isArray(p.configured_props.tags))throw Error('Bad write account or typed value');return respond({ret:{id:'issue-real-1',title:p.configured_props.title},exports:{}})}throw Error('Unknown action');}
 
   if(u.includes('api.nango.dev/connections?')){const id=new URL(u).searchParams.get('tags[end_user_id]');return respond({connections:[{connection_id:'ng-mock',provider:'google-mail',provider_config_key:'google-mail',tags:{end_user_id:id}},{connection_id:'slack-ng',provider:'slack',provider_config_key:'slack',tags:{end_user_id:id}},{connection_id:'unowned',provider:'gmail',provider_config_key:'gmail',tags:{end_user_id:'someone-else'}}]})}
-  if(u.endsWith('api.nango.dev/integrations'))return respond({data:[{unique_key:'google-mail',provider:'google-mail',display_name:'Gmail'},{unique_key:'slack',provider:'slack'}]});
-  if(u.includes('api.nango.dev/connect/sessions'))return respond({data:{connect_link:'https://connect.nango.dev/test-link'}});
+  if(u.endsWith('api.nango.dev/integrations')){if(opt.method==='POST'){const p=JSON.parse(opt.body);if(p.provider!=='notion-mcp'||p.unique_key!=='notion-mcp')throw Error('Unexpected provisioned integration');integrations.push({unique_key:p.unique_key,provider:p.provider});return respond({data:{unique_key:p.unique_key}})}return respond({data:integrations});}
+  if(u.includes('api.nango.dev/connect/sessions')){const p=JSON.parse(opt.body);if(p.allowed_integrations.length!==1||!p.tags.end_user_id.startsWith('astra-studio-u-'))throw Error('Connection session not pinned');fs.appendFileSync(process.env.ASTRA_DATA_DIR+'/connect.log',JSON.stringify(p)+'\\n');return respond({data:{connect_link:'https://connect.nango.dev/test-link'}});}
   if(u.includes('/tokens')){const p=JSON.parse(opt.body);if(!p.external_user_id.startsWith('astra-studio-u-')||p.scope!=='connect:accounts:write'||!p.app_id||p.oauth_app_id||p.expires_in!==900)throw Error('Connect token scope is wrong');
    const success=new URL(p.success_redirect_uri),error=new URL(p.error_redirect_uri);if(success.origin!=='https://astra.example.com'||success.searchParams.get('connect_return')!=='success'||error.searchParams.get('connect_return')!=='error'||success.searchParams.get('connect_attempt')!==error.searchParams.get('connect_attempt'))throw Error('Invalid return callback');
    return respond({connect_link_url:'https://pipedream.com/_static/connect?token=test'})}
@@ -91,6 +94,19 @@ test('Google OIDC, Nango-first multi-tool execution, Pipedream fallback, and ext
   const rareLink=(await call('/api/connect',{provider:'pipedream',slug:'rare_app'})).data;assert.equal(new URL(rareLink.url).searchParams.get('app'),'rare_app');assert.match(rareLink.attempt,/^[a-f0-9-]{36}$/);
   const market=(await call('/api/catalog')).data;assert.equal(market.dynamic,true);assert.equal(market.total,5000);assert.ok(market.next);const catalog=market.entries;assert.equal(catalog.find(x=>x.slug==='gmail').nangoIntegrations[0].key,'google-mail');assert.ok(catalog.some(x=>x.slug==='figma'));assert.equal((await call('/api/catalog?q=Linear')).data.entries.find(x=>x.slug==='linear').name,'Linear');assert.equal((await call('/api/tools?slug=notion')).data.actions[0].write,false);
   assert.match((await call('/api/connect',{provider:'pipedream',slug:'gmail'})).data.url,/pipedream.com/);assert.match((await call('/api/connect',{provider:'nango',slug:'gmail'})).data.url,/nango.dev/);assert.equal((await call('/api/connect',{provider:'nango',slug:'gmail',integration:'slack'})).status,400);
+  // Nango defaults pin the audited route rather than a Pipedream app or
+  // browser-supplied integration; missing config is provisioned on demand.
+  const gmailDefault=(await call('/api/catalog?q=Gmail')).data.entries.find(x=>x.slug==='gmail');
+  assert.equal(gmailDefault.preferredProvider,'nango');assert.equal(gmailDefault.preferredNangoIntegration,'google-mail');
+  const notionDefault=(await call('/api/catalog?q=Notion')).data.entries.find(x=>x.slug==='notion');
+  assert.equal(notionDefault.preferredNangoIntegration,'auto:notion-mcp');
+  const route=await call('/api/connect',{slug:'notion',provider:'nango-default'});
+  assert.equal(route.status,200);assert.equal(route.data.integration,'notion-mcp');assert.equal(route.data.provider,'nango');
+  assert.equal((await call('/api/connect',{slug:'gmail',provider:'nango-default'})).data.integration,'google-mail');
+  assert.equal((await call('/api/connect',{slug:'gmail',provider:'nango-default',integration:'slack'})).status,400);
+  assert.equal((await call('/api/connect',{slug:'rare_app',provider:'nango-default'})).status,400);
+  const sessions=(await readFile(path.join(data,'connect.log'),'utf8')).trim().split('\n').map(JSON.parse);
+  assert.deepEqual(sessions.at(-2).allowed_integrations,['notion-mcp']);assert.deepEqual(sessions.at(-1).allowed_integrations,['google-mail']);
   assert.equal((await call('/api/qa-test',{provider:'nango'})).status,410);
   let r=(await call('/api/runs',{prompt:'Check Gmail and GitHub, summarize, then post to Slack after approval'})).data;
   assert.equal(r.status,'plan');assert.equal(r.steps[0].provider,'nango');assert.equal(r.steps[1].provider,'pipedream');assert.equal(r.steps[3].provider,'nango');assert.ok(r.steps.every(x=>x.preview===null));

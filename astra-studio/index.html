@@ -35,7 +35,7 @@ button{font-weight:500;border-radius:8px;border-color:#ffffff14;background:var(-
 <div id="overlay"></div><div id="toast" class="toast hidden"></div>
 <script>
 const $=s=>document.querySelector(s), app=$('#app'), overlay=$('#overlay');
-let state={},view='home',run=null,tab='monitor',draftPlan=[],catalog=[],connected=[],category='All tools',search='',loading=false,poll=null,lastApproval='',toastTimer,pollEpoch=0,monitorSince=0,marketNext=null,marketTotal=null,marketDynamic=false,marketError='',marketEpoch=0,marketTimer=null,marketLoading=false,marketCategories=new Set(),pendingConnection=null,connectionMessage='',connectionTimer=null,connectionChecking=false;
+let state={},view='home',run=null,tab='monitor',draftPlan=[],catalog=[],connected=[],category='All tools',search='',loading=false,poll=null,lastApproval='',toastTimer,pollEpoch=0,monitorSince=0,marketNext=null,marketTotal=null,marketDynamic=false,marketError='',marketEpoch=0,marketTimer=null,marketLoading=false,marketCategories=new Set(),pendingConnection=null,connectionMessage='',connectionTimer=null,connectionChecking=false,connectionStarting=false;
 const MIN_MONITOR_MS=1800;
 const e=t=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function api(path,body){let r=await fetch('/api'+path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});let d=await r.json();if(!r.ok)throw Error(d.error||'Request failed');return d}
@@ -155,6 +155,19 @@ function canon(s){const a=String(s||'').toLowerCase().replace(/[- ]/g,'_');retur
 function sameTool(c,slug){return !!slug&&[c.slug,c.configKey,c.providerSlug].some(v=>canon(v)===canon(slug))}
 function appAccount(c,x){return (c.provider==='pipedream'&&x.registry?c.providerSlug===x.slug:sameTool(c,x.slug))||(c.provider==='nango'&&(x.nangoIntegrations||[]).some(a=>a.key===c.configKey))}
 function connectedTo(x){return connected.some(c=>appAccount(c,x))}
+function keylessNango(x){return x?.preferredProvider==='nango'&&!!x.preferredNangoIntegration&&['documented_dcr','managed_oauth'].includes(x.nangoAuthMode)}
+function preferredConnected(x){return connected.some(c=>c.provider==='nango'&&c.configKey===x.preferredNangoIntegration)}
+function connectMarketplace(x){
+ if(!x)return;if(!state.user)return rememberSignIn(x);
+ if(keylessNango(x)&&!preferredConnected(x))return startConnection(x,'nango',undefined,true);
+ return connectDialog(x);
+}
+function connectButtonLabel(x){
+ if(!state.user)return 'Sign in to connect';
+ if(!canConnect(x))return x.noAuth?'No sign-in':'Unavailable';
+ if(keylessNango(x)&&!preferredConnected(x))return 'Connect via Nango';
+ return connectedTo(x)?'Manage':'Connect';
+}
 function toolBadges(x){const accounts=connected.filter(c=>appAccount(c,x));return accounts.length?[...new Set(accounts.map(c=>c.provider))].map(p=>badge((p==='nango'?'Nango':'Pipedream')+' connected','green')).join(' '):''}
 function authLabel(x){if(x.nangoAuthMode==='documented_dcr')return 'OAuth · automatic registration';if(x.nangoAuthMode==='managed_oauth')return 'OAuth · Nango managed';if(x.nangoAuthMode==='user_credentials')return 'Guided credential setup';if(x.authClass==='unknown')return 'Setup unverified';if(x.authClass==='credentials_required'&&!/key/i.test(x.authType||''))return 'Credentials required';return x.noAuth?'No account required':/oauth/i.test(x.authType||'')?'OAuth':/key/i.test(x.authType||'')?'API key':x.pipedream?'Hosted setup':x.nangoIntegrations?.length?'Nango OAuth':'Setup unavailable'}
 function canConnect(x){return !!(x.pipedream||x.nangoIntegrations?.length)}
@@ -166,13 +179,14 @@ function market(){
  (connectionMessage?'<div class="callout" role="status">'+e(connectionMessage)+(pendingConnection?' '+button('check-connection','Check connection','quiet')+' '+button('retry-connection','Connection options','quiet'):'')+'</div>':'')+
  (connected.length?'<div class="panel" style="padding:14px;margin-bottom:16px"><h3>Your connected accounts</h3><div class="tool-line">'+connected.map(c=>badge(c.name+' · '+(c.provider==='nango'?'Nango':'Pipedream'),'green')).join(' ')+'</div></div>':'')+
  '<div class="market-controls"><input class="search" id="market-search" placeholder="Search apps, CRM, email, analytics…" value="'+e(search)+'"><div id="market-status" class="subtle" role="status">'+(marketLoading?'Searching marketplace…':(marketDynamic?(marketTotal!==null?marketTotal.toLocaleString()+' marketplace results':catalog.length+' apps loaded'):catalog.length+' tools listed')+' · '+connected.length+' connected')+'</div></div>'+
- '<div class="categories">'+cats.map(c=>'<button data-category="'+e(c)+'" class="'+(c===category?'active':'')+'">'+e(c)+'</button>').join('')+'</div><div class="catalog">'+list.map(x=>'<div class="app-card"><div class="app-row"><div class="app-icon">'+e(x.icon)+'</div><div><h3>'+e(x.name)+'</h3><div class="subtle">'+e(x.category)+'</div></div></div><div class="subtle">'+e(x.description)+'</div><footer>'+toolBadges(x)+badge(authLabel(x),'gray')+(x.hasActions===false?badge('No registered actions','gray'):'')+((x.registry||x.preferredProvider==='nango')?'<button class="quiet" data-actions="'+e(x.slug)+'">Actions</button>':'')+'<button data-connect="'+e(x.slug)+'" '+(state.user&&!canConnect(x)?'disabled':'')+'>'+(connectedTo(x)?'Manage':state.user&&!canConnect(x)?(x.noAuth?'No sign-in':'Unavailable'):state.user?'Connect':'Sign in to connect')+'</button></footer></div>').join('')+'</div>'+
+ '<div class="categories">'+cats.map(c=>'<button data-category="'+e(c)+'" class="'+(c===category?'active':'')+'">'+e(c)+'</button>').join('')+'</div><div class="catalog">'+list.map(x=>'<div class="app-card"><div class="app-row"><div class="app-icon">'+e(x.icon)+'</div><div><h3>'+e(x.name)+'</h3><div class="subtle">'+e(x.category)+'</div></div></div><div class="subtle">'+e(x.description)+'</div><footer>'+toolBadges(x)+badge(authLabel(x),'gray')+(x.hasActions===false?badge('No registered actions','gray'):'')+((x.registry||x.preferredProvider==='nango')?'<button class="quiet" data-actions="'+e(x.slug)+'">Actions</button>':'')+'<button data-connect="'+e(x.slug)+'" '+(state.user&&!canConnect(x)?'disabled':'')+'>'+e(connectButtonLabel(x))+'</button>'+(state.user&&keylessNango(x)&&!preferredConnected(x)&&connectedTo(x)?'<button class="quiet" data-manage="'+e(x.slug)+'">Manage</button>':'')+'</footer></div>').join('')+'</div>'+
  (list.length?'':'<div class="empty">'+(marketLoading?'Searching…':'No apps match this search. Try another name or clear the category.')+'</div>')+
  (marketNext?'<div class="action-row">'+button('more-apps','Load more apps','secondary')+'</div>':'')+
  (run?'<div class="action-row">'+button('back-run',run.status==='plan'?'← Back to plan':'← Back to active workflow','secondary')+'</div>':'');
  $('#market-search').oninput=ev=>{search=ev.target.value;category='All tools';marketEpoch++;marketNext=null;clearTimeout(marketTimer);$('#market-status').textContent='Searching marketplace…';const more=$('#more-apps');if(more)more.disabled=true;marketTimer=setTimeout(()=>loadCatalog(false),300)};
  document.querySelectorAll('[data-category]').forEach(b=>b.onclick=()=>{category=b.dataset.category;clearTimeout(marketTimer);marketNext=null;loadCatalog(false)});
- document.querySelectorAll('[data-connect]').forEach(b=>b.onclick=()=>connectDialog(catalog.find(x=>x.slug===b.dataset.connect)));
+ document.querySelectorAll('[data-connect]').forEach(b=>b.onclick=()=>connectMarketplace(catalog.find(x=>x.slug===b.dataset.connect)));
+ document.querySelectorAll('[data-manage]').forEach(b=>b.onclick=()=>connectDialog(catalog.find(x=>x.slug===b.dataset.manage)));
  document.querySelectorAll('[data-actions]').forEach(b=>b.onclick=()=>showActions(catalog.find(x=>x.slug===b.dataset.actions)));
  handle('refresh-connections',()=>loadCatalog(false));handle('market-retry',()=>loadCatalog(false));handle('more-apps',()=>loadCatalog(true));handle('market-signin',()=>rememberSignIn());handle('check-connection',()=>checkConnection(true));handle('retry-connection',()=>{if(pendingConnection)connectDialog(pendingConnection.app)});
  handle('back-run',()=>{if(run.status==='plan'){for(const step of draftPlan){const slug=step.slug||specFor(step.op)?.slug||opSlugs[step.op.split('.')[0]];if(slug&&connected.some(c=>sameTool(c,slug)&&(!specFor(step.op)||c.provider===specFor(step.op).provider)&&(!specFor(step.op)?.configKey||c.configKey===specFor(step.op).configKey)))step.connectionRequired=false;}navigate('plan')}else openExecution()});
@@ -195,22 +209,24 @@ function connectDialog(x){
  '<p class="hint">Some apps require an administrator, subscription, or API key. No workflows are run when you connect an account.</p>');
  handle('connect-live',()=>startConnection(x,'pipedream'));handle('connect-nango',()=>startConnection(x,'nango',$('#nango-key')?.value||ng[0]?.key));
 }
-async function startConnection(x,provider,integration){
+async function startConnection(x,provider,integration,useDefault=false){
+ if(connectionStarting)return;connectionStarting=true;
  stopConnectionCheck();
  const btns=[...overlay.querySelectorAll('button')];btns.forEach(b=>b.disabled=true);
  // Pipedream uses a same-tab hosted redirect (no popup blocker). Nango uses
  // a popup where available, plus a manual check and browser-back recovery.
  const popup=provider==='nango'?window.open('about:blank','astra-oauth','popup,width=630,height=760'):null;
+ if(useDefault)connectionStatus('Starting '+x.name+' authorization with Nango…');
  try{
   const before=await api('/connections');if(before.errors?.length&&!before.list?.length)throw Error('Could not check existing connections. Retry before connecting.');
   connected=before.list||[];
-  const result=await api('/connect',{provider,slug:x.slug,integration});
+  const result=await api('/connect',{provider:useDefault?'nango-default':provider,slug:x.slug,...(!useDefault&&integration?{integration}:{})});
   if(provider==='nango'&&result.integration){x={...x,nangoIntegrations:[...(x.nangoIntegrations||[]),{key:result.integration,name:x.name}]};integration=result.integration;}
-  const p={app:x,provider,integration,attempt:result.attempt,oldIds:connected.filter(c=>appAccount(c,x)&&c.provider===provider).map(c=>c.id),search:search||x.name,runId:run?.id||null,draft:run?.status==='plan'?draftPlan:null,created:Date.now(),returned:null};
+  const p={app:x,provider,integration,attempt:result.attempt,oldIds:connected.filter(c=>c.provider===provider&&(provider==='nango'?c.configKey===integration:appAccount(c,x))).map(c=>c.id),search:search||x.name,runId:run?.id||null,draft:run?.status==='plan'?draftPlan:null,created:Date.now(),returned:null};
   recordPending(p);closeModal();connectionStatus('Finish '+x.name+' authorization with '+providerTitle(provider)+'. AURA will check the connection automatically.');
   if(popup){popup.location.replace(result.url);scheduleCheck(3000)}
   else window.location.assign(result.url);
- }catch(err){popup?.close();btns.forEach(b=>b.disabled=false);connectionStatus('Could not start '+providerTitle(provider)+' authorization. '+(err.message||'Try again.'));const box=overlay.querySelector('.modal');if(box){const msg=document.createElement('p');msg.className='callout';msg.setAttribute('role','alert');msg.textContent=err.message||'Connection could not start.';box.appendChild(msg)}}
+ }catch(err){popup?.close();btns.forEach(b=>b.disabled=false);if(useDefault)connectDialog(x);connectionStatus('Could not start '+providerTitle(provider)+' authorization. '+(err.message||'Try again.'));const box=overlay.querySelector('.modal');if(box){const msg=document.createElement('p');msg.className='callout';msg.setAttribute('role','alert');msg.textContent=err.message||'Connection could not start.';box.appendChild(msg)}}finally{connectionStarting=false}
 }
 function scheduleCheck(ms=3000){stopConnectionCheck();connectionTimer=setTimeout(()=>checkConnection(false),ms)}
 async function checkConnection(manual=false){
@@ -219,7 +235,7 @@ async function checkConnection(manual=false){
  try{
   const res=await api('/connections');if(pendingConnection?.attempt!==p.attempt)return;
   if(!res.errors?.length)connected=res.list||[];else connected=[...new Map([...connected,...(res.list||[])].map(c=>[c.provider+':'+c.id,c])).values()];
-  const matches=(res.list||[]).filter(c=>c.provider===p.provider&&appAccount(c,p.app));
+  const matches=(res.list||[]).filter(c=>c.provider===p.provider&&(p.provider==='nango'?c.configKey===p.integration:appAccount(c,p.app)));
   if(matches.some(c=>!p.oldIds.includes(c.id))||(p.returned==='success'&&matches.length)){
    recordPending(null);connectionStatus(p.app.name+' · '+providerTitle(p.provider)+' connection verified. Workflow support depends on the app’s available actions.');return;
   }
