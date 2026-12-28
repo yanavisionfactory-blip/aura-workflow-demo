@@ -6810,7 +6810,7 @@ def _run_blocker(
         from .review_failures import saved_review_failure
 
         failed = next((step for step in steps if step.status == StepStatus.failed), None)
-        if (failed and not failed.consequential and operation_scope(failed.operation) == "read"
+        if (failed and getattr(failed, "consequential", None) is False and operation_scope(failed.operation) == "read"
                 and isinstance(failed.output, dict) and failed.output.get("provider_result") is not None
                 and isinstance(failed.output.get("critic"), dict)
                 and failed.output["critic"].get("action") != "accept"
@@ -6899,6 +6899,11 @@ def _run_blocker(
                 }
                 for reason in reasons
             )
+            if len(steps) == 1 and steps[0].operation == "drive.files.search":
+                from .providers import drive_review_artifact
+
+                receipt = drive_review_artifact(steps[0].output or {})
+                review_retryable |= bool(receipt.get("drive_search_scope", {}).get("pagination_complete"))
             incomplete_gmail_read = (
                 {step.operation for step in steps} == {"gmail.list", "gmail.get"}
                 and any(word in run.prompt.casefold() for word in ("customer", "follow-up", "follow up"))

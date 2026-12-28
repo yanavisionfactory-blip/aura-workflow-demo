@@ -64,3 +64,20 @@ def test_saved_read_review_after_automatic_handoff(case):
         assert public["retryable"]
     else:
         assert (blocker or {}).get("action") != "recheck_saved_result"
+
+
+@pytest.mark.parametrize("extra,complete", [({}, True), ({"nextPageToken": "more"}, False),
+    ({"incompleteSearch": True}, False)])
+def test_native_drive_review_preserves_scope_and_pagination(extra, complete):
+    from app.providers import drive_review_artifact
+
+    output = {"tool": "google-drive-composio", "operation": "drive.files.search",
+              "resolved_arguments": {"query": "example"}, "provider_result": {"files": [], **extra}}
+    scope = drive_review_artifact(output)["drive_search_scope"]
+    assert scope == {"file_name": "example", "name_match": "exact", "trashed": False,
+                     "metadata_only": True, "pagination_complete": complete, "returned_file_count": 0}
+    assert "drive_search_scope" not in output
+    assert "drive_search_scope" not in drive_review_artifact({**output, "provider_result": {}})
+    assert "drive_search_scope" not in drive_review_artifact({**output, "tool": "unrelated"})
+    output["resolved_arguments"]["name_match"] = "contains"
+    assert drive_review_artifact(output)["drive_search_scope"]["name_match"] == "contains"
