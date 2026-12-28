@@ -589,7 +589,10 @@ const server=http.createServer(async(req,res)=>{
     if(!selected&&String(b.integration||'').startsWith('auto:')){const provider=String(b.integration).slice(5),p=available.find(x=>x.provider===provider);if(!p)throw Error('This Nango integration is not eligible for automatic setup.');selected=await provisionNango(p)}
     }
     if(!selected)throw Error('Nango is not configured for this tool. Choose Pipedream or ask the workspace administrator to configure it.');const key=selected.key;
-    const d=await ng('/connect/sessions',{method:'POST',body:JSON.stringify({tags:{end_user_id:enduser(s)},allowed_integrations:[key]})});
+    let d;try{d=await ng('/connect/sessions',{method:'POST',body:JSON.stringify({tags:{end_user_id:enduser(s)},allowed_integrations:[key]})})}catch(err){
+     if(err.providerCode==='resource_capped')throw Object.assign(Error('Nango connection capacity has been reached. AURA must increase its Nango workspace limit before new accounts can connect. Your existing accounts remain connected.'),{status:503});
+     throw err;
+    }
     const link=new URL(d.data?.connect_link||d.connect_link);if(link.protocol!=='https:'||!(link.hostname==='nango.dev'||link.hostname.endsWith('.nango.dev')))throw Error('Unexpected connection URL.');return json(res,200,{url:link.href,attempt:uuid(),integration:key,provider:'nango'});
    }throw Error('Unknown provider.');
   }

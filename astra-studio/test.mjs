@@ -67,7 +67,7 @@ test('Google OIDC, Nango-first multi-tool execution, Pipedream fallback, and ext
 
   if(u.includes('api.nango.dev/connections?')){const id=new URL(u).searchParams.get('tags[end_user_id]');return respond({connections:[{connection_id:'ng-mock',provider:'google-mail',provider_config_key:'google-mail',tags:{end_user_id:id}},{connection_id:'slack-ng',provider:'slack',provider_config_key:'slack',tags:{end_user_id:id}},{connection_id:'unowned',provider:'gmail',provider_config_key:'gmail',tags:{end_user_id:'someone-else'}}]})}
   if(u.endsWith('api.nango.dev/integrations')){if(opt.method==='POST'){const p=JSON.parse(opt.body);if(p.provider!=='notion-mcp'||p.unique_key!=='notion-mcp')throw Error('Unexpected provisioned integration');integrations.push({unique_key:p.unique_key,provider:p.provider});return respond({data:{unique_key:p.unique_key}})}return respond({data:integrations});}
-  if(u.includes('api.nango.dev/connect/sessions')){const p=JSON.parse(opt.body);if(p.allowed_integrations.length!==1||!p.tags.end_user_id.startsWith('astra-studio-u-'))throw Error('Connection session not pinned');fs.appendFileSync(process.env.ASTRA_DATA_DIR+'/connect.log',JSON.stringify(p)+'\\n');return respond({data:{connect_link:'https://connect.nango.dev/test-link'}});}
+  if(u.includes('api.nango.dev/connect/sessions')){if(fs.existsSync(process.env.ASTRA_DATA_DIR+'/cap-connect'))return new Response(JSON.stringify({error:{code:'resource_capped',message:'Reached maximum number of allowed connections.'}}),{status:400});const p=JSON.parse(opt.body);if(p.allowed_integrations.length!==1||!p.tags.end_user_id.startsWith('astra-studio-u-'))throw Error('Connection session not pinned');fs.appendFileSync(process.env.ASTRA_DATA_DIR+'/connect.log',JSON.stringify(p)+'\\n');return respond({data:{connect_link:'https://connect.nango.dev/test-link'}});}
   if(u.includes('/tokens')){const p=JSON.parse(opt.body);if(!p.external_user_id.startsWith('astra-studio-u-')||p.scope!=='connect:accounts:write'||!p.app_id||p.oauth_app_id||p.expires_in!==900)throw Error('Connect token scope is wrong');
    const success=new URL(p.success_redirect_uri),error=new URL(p.error_redirect_uri);if(success.origin!=='https://astra.example.com'||success.searchParams.get('connect_return')!=='success'||error.searchParams.get('connect_return')!=='error'||success.searchParams.get('connect_attempt')!==error.searchParams.get('connect_attempt'))throw Error('Invalid return callback');
    return respond({connect_link_url:'https://pipedream.com/_static/connect?token=test'})}
@@ -107,6 +107,11 @@ test('Google OIDC, Nango-first multi-tool execution, Pipedream fallback, and ext
   assert.equal((await call('/api/connect',{slug:'rare_app',provider:'nango-default'})).status,400);
   const sessions=(await readFile(path.join(data,'connect.log'),'utf8')).trim().split('\n').map(JSON.parse);
   assert.deepEqual(sessions.at(-2).allowed_integrations,['notion-mcp']);assert.deepEqual(sessions.at(-1).allowed_integrations,['google-mail']);
+  await writeFile(path.join(data,'cap-connect'),'1');
+  const capped=await call('/api/connect',{slug:'notion',provider:'nango-default'});
+  assert.equal(capped.status,503);assert.match(capped.data.error,/Nango connection capacity has been reached/);assert.equal((await call('/api/connections')).data.list.length,6);
+  await rm(path.join(data,'cap-connect'));
+
   assert.equal((await call('/api/qa-test',{provider:'nango'})).status,410);
   let r=(await call('/api/runs',{prompt:'Check Gmail and GitHub, summarize, then post to Slack after approval'})).data;
   assert.equal(r.status,'plan');assert.equal(r.steps[0].provider,'nango');assert.equal(r.steps[1].provider,'pipedream');assert.equal(r.steps[3].provider,'nango');assert.ok(r.steps.every(x=>x.preview===null));
