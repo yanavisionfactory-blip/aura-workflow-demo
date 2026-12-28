@@ -723,6 +723,9 @@ def build_agents() -> dict[str, Agent]:
             email is not proof of a customer relationship. If no identifiable customer
             conversation qualifies, say so plainly and do not invent a recipient or draft.
             If a search has coverage_limited=true, state the reviewed scope explicitly.
+            For collection_evidence, use matched_count with count_kind exactly as recorded.
+            An exact count requires pagination_complete; a provider estimate must be labeled.
+            Do not independently count a truncated evidence preview or treat it as the entire result.
             Calendar canonical_time_summary is calculated from the provider timestamp by the
             application. Use its named-zone display and UTC instant when comparing a requested
             meeting time; two offsets showing the same instant are not a mismatch. An accepted
@@ -1979,7 +1982,8 @@ def _verified_pilot_receipts(artifacts: list[dict]) -> bool:
 
 
 async def synthesize_result(prompt: str, accepted_artifacts: list[dict],
-                            prepared_evidence: object | None = None) -> UnifiedDeliverable:
+                            prepared_evidence: object | None = None, *,
+                            review_feedback: list[str] | None = None) -> UnifiedDeliverable:
     from .pilot_template import PILOT_PREFIX
 
     if prompt.startswith(PILOT_PREFIX) and _verified_pilot_receipts(accepted_artifacts):
@@ -2005,6 +2009,8 @@ async def synthesize_result(prompt: str, accepted_artifacts: list[dict],
         )
     payload = {"original_request": prompt, "temporal_context": planning_temporal_context(), "accepted_artifacts":
                accepted_artifacts if prepared_evidence is None else prepared_evidence}
+    if review_feedback:
+        payload = _review_again(payload, 0, review_feedback) or payload
     for attempt in range(3):
         try:
             payload = await _prepare_action_evidence(payload, "accepted_artifacts")
@@ -2040,6 +2046,38 @@ async def synthesize_result(prompt: str, accepted_artifacts: list[dict],
         validation_passed=False,
         required_fixes=["Final response synthesis is unavailable; review the preserved receipts and retry synthesis."],
     )
+
+
+async def recover_final_review(prompt, plan, artifacts, prepared_evidence, synthesis, verification):
+    """Attempt one evidence-only deliverable correction after final review.
+
+    Deterministic safety failures, missing actions, and model outages remain
+    unresolved. No provider calls, action arguments, or approvals change.
+    """
+    if verification.status != "unverified" or not artifacts:
+        return synthesis, verification, False
+    if any(item.get("critic", {}).get("action") != "accept" for item in artifacts):
+        return synthesis, verification, False
+    if synthesis.validation_passed:
+        # Only model semantic reviews that cite accepted evidence qualify.
+        if not verification.evidence_step_ids or not verification.required_fixes:
+            return synthesis, verification, False
+        feedback = verification.reasons + verification.required_fixes
+    else:
+        feedback = synthesis.required_fixes
+        if not feedback or any("unavailable" in item.lower() for item in feedback):
+            return synthesis, verification, False
+    revised = await synthesize_result(
+        prompt, artifacts, prepared_evidence, review_feedback=feedback
+    )
+    if not revised.validation_passed:
+        return synthesis, verification, True
+    reviewed = await verify_outcome(
+        prompt, plan, artifacts, revised.model_dump(mode="json"), prepared_evidence
+    )
+    if reviewed.status == "verified":
+        return revised, reviewed, True
+    return synthesis, verification, True
 
 
 async def materialize_action_arguments(

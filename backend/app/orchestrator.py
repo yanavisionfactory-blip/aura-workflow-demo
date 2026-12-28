@@ -4362,15 +4362,23 @@ async def _execute_run(run_id: str, workspace_id: str) -> None:
                             )
                             confirm_provider_arguments(arguments)
                             await mark_provider_dispatched()
-                            result = await asyncio.wait_for(
-                                pipedream_client_for_tool(active_tool).run_action(
-                                    external_user_id,
-                                    account_id,
-                                    capability,
-                                    arguments,
-                                ),
-                                timeout=execution_timeout,
+                            from .gmail_count import count_query
+                            from .gmail_count import execute as execute_gmail_count
+
+                            broker = pipedream_client_for_tool(active_tool)
+                            query = count_query(run.prompt, operation, capability, arguments)
+                            # Do not replace results consumed by other workflow operations.
+                            count_only_plan = all(
+                                item.operation in {"gmail.get-current-user", "gmail.find-email"}
+                                for item in steps
                             )
+                            if query is not None and count_only_plan:
+                                action = execute_gmail_count(broker, external_user_id, account_id, query)
+                            else:
+                                action = broker.run_action(
+                                    external_user_id, account_id, capability, arguments
+                                )
+                            result = await asyncio.wait_for(action, timeout=execution_timeout)
                             output_failures = list(
                                 Draft202012Validator(
                                     capability.get("output_schema") or {}
@@ -5208,6 +5216,21 @@ async def _execute_run(run_id: str, workspace_id: str) -> None:
                     synthesis.model_dump(mode="json"),
                     prepared_evidence,
                 )
+            # A verifier can identify a fixable presentation defect even when
+            # all provider work is already accepted. Revise the deliverable once
+            # using only those same receipts, never rerun an external action.
+            if (run.plan.get("planning_artifacts") or {}).get("planner_recovery_mode") != "content_review_v1":
+                from .agent_runtime import recover_final_review
+
+                synthesis, verification, recovered = await recover_final_review(
+                    run.prompt, run.plan, outputs, prepared_evidence,
+                    synthesis, verification,
+                )
+                if recovered:
+                    await audit(
+                        session, workspace_id, "run.final_review_recovery",
+                        {"status": verification.status}, run.id, actor="outcome-verifier",
+                    )
             await audit(
                 session,
                 workspace_id,
