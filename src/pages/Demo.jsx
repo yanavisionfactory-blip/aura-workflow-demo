@@ -18,6 +18,7 @@ import HistoryPanel from "@/components/aura/HistoryPanel";
 import EditRunReviewModal from "@/components/aura/EditRunReviewModal";
 import { detectNewConsequential } from "@/lib/editRunDetect";
 import { requestNotifyPermission, notifyWorkflowComplete, notifyWorkflowError } from "@/lib/auraNotify";
+import { docsRecoveryChoice } from "@/lib/planConnectionRoutes.mjs";
 import { connectTool } from "@/lib/connectService";
 import { catalogEntryFor } from "@/lib/toolCatalog";
 import { reconcileToolOmissions } from "@/lib/toolOmissions.mjs";
@@ -625,7 +626,9 @@ export default function Demo({ initialRecoveryRun = null }) {
     // remains available from Back but never requires a second click.
     setInterpretation(prompt);
     setInterpretationLoading(false);
-    handleConfirmRef.current?.(prompt);
+    if (resources?.connectionRoutes) {
+      handleConfirmRef.current?.(prompt, "", { connectionRoutes: resources.connectionRoutes });
+    } else handleConfirmRef.current?.(prompt);
   }, []);
 
   const handlePilotSubmit = useCallback((prompt) => {
@@ -633,10 +636,10 @@ export default function Demo({ initialRecoveryRun = null }) {
     handleSubmit(prompt);
   }, [handleSubmit]);
 
-  const startAlternativePlan = useCallback((run, userApproach = "") => {
+  const startAlternativePlan = useCallback((run, userApproach = "", connectionRoutes = null) => {
     if (!run) return;
     const prompt = alternativeRecoveryPrompt(run, userApproach);
-    const resources = { documents: attachedDocumentsFromRun(run) };
+    const resources = { documents: attachedDocumentsFromRun(run), connectionRoutes };
     reset();
     window.setTimeout(() => handleSubmit(prompt, [], resources), 0);
   }, [handleSubmit, reset]);
@@ -1910,6 +1913,7 @@ Generate a results summary in plain, human-friendly language (not technical).
     }
   }
   const activeRecovery = recoveryRun ? recoveryForRun(recoveryRun) : null;
+  const docsChoice = docsRecoveryChoice(activeRecovery, recoveryRun);
   const renderedPlanningRunId = pythonRunIdRef.current;
 
   return (
@@ -2042,6 +2046,9 @@ Generate a results summary in plain, human-friendly language (not technical).
                     setPlan(uiPlanFromRun(recoveryRun));
                     setPhase("plan");
                   } : undefined}
+                  onDedicatedDocs={docsChoice ? () => startAlternativePlan(
+                    recoveryRun, docsChoice.instruction, docsChoice.connectionRoutes,
+                  ) : undefined}
                   error={activeRecovery || mock.errorStep}
                   step={execSteps[recoveryRun ? activeRecovery.index : mock.errorStep.index]}
                   runSteps={execSteps}
