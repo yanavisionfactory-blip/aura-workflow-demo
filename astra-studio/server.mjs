@@ -127,21 +127,26 @@ async function pd(url,opt={}){return external(url,{...opt,headers:{Authorization
 async function ng(endpoint,opt={}){if(!nangoReady)throw Error('Nango is not configured.');return external('https://api.nango.dev'+endpoint,{...opt,headers:{Authorization:'Bearer '+env.NANGO_API_KEY,...opt.headers}})}
 const enduser=s=>'astra-studio-'+s.id;
 function slugOf(s){return String(s||'').toLowerCase().replace(/[- ]/g,'_')}
-const aliases={google_mail:'gmail',google_gmail:'gmail',googlecalendar:'google_calendar',googlesheets:'google_sheets',googledrive:'google_drive',google_docs:'google_docs',github_oauth:'github',jira_oauth:'jira'};
+const aliases={google_mail:'gmail',google_gmail:'gmail',googlecalendar:'google_calendar',googlesheets:'google_sheets',googledrive:'google_drive',google_docs:'google_docs',github_oauth:'github',jira_oauth:'jira',slack_v2:'slack'};
 function canonicalSlug(s){const a=slugOf(s);return aliases[a]||a}
 function matchSlug(c,slug){return [c.slug,c.providerSlug,c.configKey,c.key,c.provider].some(a=>canonicalSlug(a)===canonicalSlug(slug))}
-async function nangoIntegrations(){const d=await ng('/integrations');return (d.integrations||d.configs||d.data||[]).map(x=>({key:x.unique_key||x.provider_config_key||x.id||x.key,provider:x.provider||x.provider_name||'',name:x.display_name||x.provider||x.unique_key})).filter(x=>x.key)}
+async function nangoIntegrations(){return cached('nango-integrations',async()=>{const d=await ng('/integrations');return (d.integrations||d.configs||d.data||[]).map(x=>({key:x.unique_key||x.provider_config_key||x.id||x.key,provider:x.provider||x.provider_name||'',name:x.display_name||x.provider||x.unique_key})).filter(x=>x.key)},90000)}
+const nameKey=x=>String(x||'').toLowerCase().replace(/[^a-z0-9]/g,'');
+function integrationMatches(a,app){return matchSlug({slug:a.provider,configKey:a.key},app.slug)||!!(app.name&&nameKey(a.name)===nameKey(app.name))}
+const searchAliases={'googlemail':'Gmail','g mail':'Gmail','gdrive':'Google Drive','google drive files':'Google Drive','gsheets':'Google Sheets','g sheets':'Google Sheets','ms teams':'Microsoft Teams','ms outlook':'Outlook','ga4':'Google Analytics','meta ads':'Facebook Ads','twitter':'Twitter','twitter x':'Twitter','x (twitter)':'Twitter'};
+const searchQuery=q=>searchAliases[q.toLowerCase()]||q;
+const appMatches=(a,q)=>!q||nameKey([a.name,a.slug,a.key,a.provider,a.description].filter(Boolean).join(' ')).includes(nameKey(q));
 async function connections(s){
  if(!s.user)return {list:[],errors:[]};
  const list=[],errors=[];
  await Promise.all([
   (async()=>{if(!nangoReady)return;try{const d=await ng('/connections?'+new URLSearchParams({'tags[end_user_id]':enduser(s),limit:'100'}));for(const a of d.connections||[]){if(a.tags?.end_user_id!==enduser(s)&&a.end_user?.id!==enduser(s)&&a.endUser?.id!==enduser(s))continue;const key=a.provider_config_key||a.providerConfigKey;const slug=canonicalSlug(a.provider||key);const id=a.connection_id||a.connectionId;if(!key||!id)continue;list.push({provider:'nango',slug,name:catalog.find(x=>x.slug===slug)?.name||key,id,configKey:key})}}catch(e){errors.push(e.message)}})(),
-  (async()=>{if(!pdReady)return;try{const d=await pd(pdBase()+'/users/'+encodeURIComponent(enduser(s))+'/accounts');for(const a of (Array.isArray(d)?d:d.data||d.accounts||[])){if(a.dead||a.healthy===false||!a.id||a.external_id&&a.external_id!==enduser(s))continue;list.push({provider:'pipedream',slug:canonicalSlug(a.app?.name_slug),providerSlug:a.app?.name_slug,name:a.app?.name||a.name||'Connected account',id:a.id})}}catch(e){if(e.providerStatus!==404)errors.push(e.message)}})()
+  (async()=>{if(!pdReady)return;try{let after='';for(let i=0;i<20;i++){const d=await pd(pdBase()+'/users/'+encodeURIComponent(enduser(s))+'/accounts'+(after?'?after='+encodeURIComponent(after):''));const items=Array.isArray(d)?d:d.data||d.accounts||[];for(const a of items){if(a.dead||a.healthy===false||!a.id||a.external_id&&a.external_id!==enduser(s))continue;list.push({provider:'pipedream',slug:canonicalSlug(a.app?.name_slug),providerSlug:a.app?.name_slug,name:a.app?.name||a.name||'Connected account',id:a.id})}const next=d.page_info?.end_cursor||d.pageInfo?.endCursor;if(!next||next===after||!items.length||items.length>=(d.page_info?.total_count||Infinity))break;after=next}}catch(e){if(e.providerStatus!==404)errors.push(e.message)}})()
  ]);list.sort((a,b)=>(a.provider==='nango'?0:1)-(b.provider==='nango'?0:1));return {list,errors};
 }
-function pickConnection(list,slug,provider,connectionId){let a=list.filter(c=>matchSlug(c,slug)&&(!provider||c.provider===provider)&&(!connectionId||c.id===connectionId));if(!provider&&!connectionId&&a.some(c=>c.provider==='nango'))a=a.filter(c=>c.provider==='nango');return a}
-async function connectionFor(s,slug,provider,connectionId){const {list,errors}=await connections(s);const a=pickConnection(list,slug,provider,connectionId);if(!a.length)throw Error('Connect '+(catalog.find(x=>x.slug===slug)?.name||slug)+(provider?' via '+provider:'')+' in the marketplace first. '+errors.join(' '));if(a.length>1)throw Error('Multiple matching accounts found. Select the specific account in your plan before executing.');return a[0]}
-function assignConnections(steps,list,registry={}){for(const step of steps){const a=operation(step.op,registry);if(!a?.slug)continue;const c=pickConnection(list,a.slug,a.provider||step.provider,step.connectionId);if(c.length===1){step.provider=c[0].provider;step.connectionId=c[0].id;step.connectionRequired=false;step.accountSelectionRequired=false}else{if(step.connectionId)throw Error('The selected account is not authorized for this operation.');step.connectionRequired=c.length===0;step.accountSelectionRequired=c.length>1}}return steps}
+function pickConnection(list,slug,provider,connectionId,exact=false){let a=list.filter(c=>(exact&&c.provider==='pipedream'?c.providerSlug===slug:matchSlug(c,slug))&&(!provider||c.provider===provider)&&(!connectionId||c.id===connectionId));if(!provider&&!connectionId&&a.some(c=>c.provider==='nango'))a=a.filter(c=>c.provider==='nango');return a}
+async function connectionFor(s,slug,provider,connectionId,exact=false){const {list,errors}=await connections(s);const a=pickConnection(list,slug,provider,connectionId,exact);if(!a.length)throw Error('Connect '+(catalog.find(x=>x.slug===slug)?.name||slug)+(provider?' via '+provider:'')+' in the marketplace first. '+errors.join(' '));if(a.length>1)throw Error('Multiple matching accounts found. Select the specific account in your plan before executing.');return a[0]}
+function assignConnections(steps,list,registry={}){for(const step of steps){const a=operation(step.op,registry);if(!a?.slug)continue;const c=pickConnection(list,a.slug,a.provider||step.provider,step.connectionId,a.type==='dynamic');if(c.length===1){step.provider=c[0].provider;step.connectionId=c[0].id;step.connectionRequired=false;step.accountSelectionRequired=false}else{if(step.connectionId)throw Error('The selected account is not authorized for this operation.');step.connectionRequired=c.length===0;step.accountSelectionRequired=c.length>1}}return steps}
 // Registry searches are independent of Astra billing, cached and bounded.
 // Never accept a URL or an action definition from the browser/model.
 const PD_APPS='https://api.pipedream.com/v1/connect/apps',registryCache=new Map();
@@ -151,9 +156,13 @@ async function cached(key,load,ttl=180000){
  const value=await load();registryCache.set(key,{value,expires:Date.now()+ttl});return value;
 }
 const validSlug=x=>typeof x==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,159}$/.test(x);
-async function pdApps(q='',after=''){
- return cached('apps:'+q+':'+after,async()=>{
-  const params=new URLSearchParams({limit:'36',sort_key:'featured_weight',sort_direction:'desc',has_actions:'true',...(q?{q}:{}),...(after?{after}:{})});
+let guestRegistryWindow={start:0,count:0};
+function reserveGuestRegistry(){if(Date.now()-guestRegistryWindow.start>=60000)guestRegistryWindow={start:Date.now(),count:0};if(guestRegistryWindow.count>=80)throw Error('Public catalog is busy. Sign in or retry shortly.');guestRegistryWindow.count++}
+async function pdApps(q='',after='',category='',actionsOnly=false,guest=false){
+ q=searchQuery(q.trim());
+ return cached('apps:'+JSON.stringify([q,after,category,actionsOnly]),async()=>{
+  if(guest)reserveGuestRegistry();
+  const params=new URLSearchParams({limit:'36',sort_key:'featured_weight',sort_direction:'desc',...(actionsOnly?{has_actions:'true'}:{}),...(q?{q}:{}),...(after?{after}:{}),...(category?{category_name:category}:{})});
   const d=await pd(PD_APPS+'?'+params),raw=d.data||d.apps||[];
   if(!Array.isArray(raw))throw Error('Pipedream returned an invalid marketplace response.');
   const page=d.page_info||d.pageInfo||{},next=page.end_cursor||page.endCursor;
@@ -190,7 +199,7 @@ async function discover(s,goal,accounts){
  }catch(e){if(e.message.includes('Astra is'))throw e;warnings.push('Application selection failed; using connected apps.')}
  const selected=new Map();
  for(const x of requested){const hit=known.find(a=>[a.slug,a.name].some(v=>v.toLowerCase()===x.toLowerCase()));if(hit){selected.set(hit.slug,hit);continue}
-  try{const search=await pdApps(x);const match=search.entries.find(a=>a.name.toLowerCase()===x.toLowerCase()||a.slug.toLowerCase()===x.toLowerCase())||search.entries[0];if(match)selected.set(match.slug,match);else warnings.push('No Pipedream application found for '+x+'.')}catch(e){warnings.push('Pipedream search unavailable for '+x+'.')}
+  try{const search=await pdApps(x,'','',true);const match=search.entries.find(a=>a.name.toLowerCase()===x.toLowerCase()||a.slug.toLowerCase()===x.toLowerCase())||search.entries[0];if(match)selected.set(match.slug,match);else warnings.push('No Pipedream application found for '+x+'.')}catch(e){warnings.push('Pipedream search unavailable for '+x+'.')}
  }
  for(const a of known)if(selected.size<5)selected.set(a.slug,a);
  const registry={};
@@ -270,7 +279,7 @@ function validateWrite(step,p){
 async function executeWrite(s,step,p,preflightConnection,registry={}){
  if(!s.live)return {simulated:true,summary:'Demo approval recorded. Nothing was sent or changed.'};
  const a=operation(step.op,registry);if(!a)throw Error('Action is not registered.');
- const c=preflightConnection||await connectionFor(s,a.slug,step.provider,step.connectionId);
+ const c=preflightConnection||await connectionFor(s,a.slug,step.provider,step.connectionId,a.type==='dynamic');
  if(a.type==='dynamic'){
   const data=await runPDAction(s,a,p,c);
   return {summary:'Pipedream returned a successful result for the approved action.',provider:'pipedream',action:a.key,verified:true,data};
@@ -294,7 +303,7 @@ async function executeWrite(s,step,p,preflightConnection,registry={}){
 }
 async function prepare(s,r,step){
  const context=contextFor(r);
- const action=operation(step.op,r.registry);if(!action)throw Error('Action is not registered.');let c=null;if(r.live&&action.slug){c=await connectionFor(s,action.slug,step.provider,step.connectionId);step.provider=c.provider;step.connectionId=c.id;step.connectionRequired=false;step.accountSelectionRequired=false;event(s,r,'Using '+c.provider+' connection for '+action.tool);}
+ const action=operation(step.op,r.registry);if(!action)throw Error('Action is not registered.');let c=null;if(r.live&&action.slug){c=await connectionFor(s,action.slug,step.provider,step.connectionId,action.type==='dynamic');step.provider=c.provider;step.connectionId=c.id;step.connectionRequired=false;step.accountSelectionRequired=false;event(s,r,'Using '+c.provider+' connection for '+action.tool);}
  if(action.type==='dynamic'){if(!r.live||!c)throw Error('Dynamic actions require a live connected account.');return prepareDynamic(s,r,step,action,c)}
  if(step.write){if(!r.live)return demoPreview(r,step);
   // Generate the exact editable payload, not the external action.
@@ -379,13 +388,15 @@ const server=http.createServer(async(req,res)=>{
    const guest=newSession();save(guest);setCookie(req,res,guest.id);return json(res,200,publicState(guest));
   }
   if(p==='/api/catalog'&&m==='GET'){
-   const q=clean(u.searchParams.get('q'),100).trim(),after=clean(u.searchParams.get('after'),300);
-   let entries=catalog.map(x=>({...x,nangoIntegrations:[],pipedream:pdReady})),remoteError=null,next=null,total=null,dynamic=false;
-   if(pdReady&&s.user){try{const result=await pdApps(q,after);entries=result.entries;next=result.next;total=result.total;dynamic=true;}catch(e){remoteError=e.message}}
-   if(!dynamic&&q){const term=q.toLowerCase();entries=entries.filter(x=>(x.name+' '+x.slug+' '+x.description+' '+x.category).toLowerCase().includes(term))}
-   if(s.user&&nangoReady&&!after){try{for(const a of await nangoIntegrations()){
-    const slug=canonicalSlug(a.provider||a.key);let x=entries.find(x=>matchSlug({slug,configKey:a.key},x.slug));
-    if(!x&&(!q||[slug,a.name,a.key].join(' ').toLowerCase().includes(q.toLowerCase()))){x={slug,name:a.name||a.key,icon:(a.name||a.key).slice(0,2),description:'Configured Nango integration',category:'Marketplace',execution:supported.has(slug),nangoIntegrations:[],pipedream:false};entries.unshift(x)}
+   const q=clean(u.searchParams.get('q'),100).trim(),after=clean(u.searchParams.get('after'),300),category=clean(u.searchParams.get('category'),80);
+   let entries=catalog.map(x=>({...x,nangoIntegrations:[],pipedream:false,registry:false})),remoteError=null,next=null,total=null,dynamic=false;
+   if(pdReady){try{const result=await pdApps(q,after,category,false,!s.user);entries=result.entries;next=result.next;total=result.total;dynamic=true;}catch(e){remoteError=e.message}}
+   if(!dynamic){if(after)entries=[];else entries=entries.filter(x=>appMatches(x,searchQuery(q))&&(!category||x.category===category))}
+   if(s.user&&nangoReady){try{for(const a of await nangoIntegrations()){
+    const slug=canonicalSlug(a.provider||a.key);let x=entries.find(x=>integrationMatches(a,x));
+    // Do not add duplicates just because the Pipedream app is on another page.
+    // Nango-only matches are surfaced for a focused search or a registry outage.
+    if(!x&&!after&&!category&&(!dynamic||q)&&appMatches({...a,slug},searchQuery(q))){x={slug,name:a.name||a.key,icon:(a.name||a.key).slice(0,2),description:'Configured Nango integration',category:'Marketplace',execution:supported.has(slug),nangoIntegrations:[],pipedream:false,registry:false};if(!entries.some(y=>y.slug===x.slug))entries.unshift(x);else x=entries.find(y=>y.slug===x.slug)}
     if(x)x.nangoIntegrations.push({key:a.key,name:a.name});
    }}catch(e){remoteError=remoteError||e.message}}
    return json(res,200,{entries,dynamic,next,total,remoteError});
@@ -406,14 +417,23 @@ const server=http.createServer(async(req,res)=>{
    const b=await reqBody(req),slug=clean(b.slug,160);
    if(!/^[\w-]+$/.test(slug))throw Error('Invalid integration.');
    if(b.provider==='pipedream'){
-    if(!catalog.some(x=>x.slug===slug))await pdApp(slug);
-    const d=await pd(pdBase()+'/tokens',{method:'POST',body:JSON.stringify({external_user_id:enduser(s),scope:'connect:accounts:write'})});
-    const link=new URL(d.connect_link_url||d.connectLinkUrl);link.searchParams.set('app',slug);if(link.protocol!=='https:'||!(link.hostname==='pipedream.com'||link.hostname.endsWith('.pipedream.com')))throw Error('Unexpected connection URL.');return json(res,200,{url:link.href});
+    const app=await pdApp(slug);
+    if(!app.pipedream)throw Error('This integration does not use account authorization.');
+    const attempt=uuid(),callback=outcome=>origin+'/?connect_return='+outcome+'&connect_attempt='+attempt;
+    // Pin the link to the official provider client for this exact app, not a guessed slug
+    // or our AURA Google sign-in client. Use managed auth + short-lived, app-scoped token.
+    let d;try{d=await pd(pdBase()+'/tokens',{method:'POST',body:JSON.stringify({external_user_id:enduser(s),scope:'connect:accounts:write',app_id:app.slug,expires_in:900,success_redirect_uri:callback('success'),error_redirect_uri:callback('error')})})}catch(err){
+     if(err.providerStatus===403||err.providerStatus===402)throw Error('Pipedream refused account authorization. The workspace plan, production environment, or app permissions may require administrator setup.');
+     if(err.providerStatus===429)throw Error('Pipedream is temporarily limiting authorization requests. Try again in a minute.');
+     if(err.providerStatus===400)throw Error('Pipedream could not create an authorization session for this app. Try again, or use Nango if available.');
+     throw err;
+    }
+    const link=new URL(d.connect_link_url||d.connectLinkUrl);link.searchParams.set('app',app.slug);if(link.protocol!=='https:'||!(link.hostname==='pipedream.com'||link.hostname.endsWith('.pipedream.com')))throw Error('Unexpected connection URL.');return json(res,200,{url:link.href,attempt});
    }
    if(b.provider==='nango'){
-    const options=(await nangoIntegrations()).filter(a=>matchSlug({slug:a.provider,configKey:a.key},slug));const selected=b.integration?options.find(a=>a.key===b.integration):options[0];if(!selected)throw Error('Nango is not configured for this tool. Choose Pipedream or ask the workspace administrator to configure it.');const key=selected.key;
+    let app={slug};try{if(pdReady)app=await pdApp(slug)}catch{}const options=(await nangoIntegrations()).filter(a=>integrationMatches(a,app));const selected=b.integration?options.find(a=>a.key===b.integration):options[0];if(!selected)throw Error('Nango is not configured for this tool. Choose Pipedream or ask the workspace administrator to configure it.');const key=selected.key;
     const d=await ng('/connect/sessions',{method:'POST',body:JSON.stringify({tags:{end_user_id:enduser(s)},allowed_integrations:[key]})});
-    const link=new URL(d.data?.connect_link||d.connect_link);if(link.protocol!=='https:'||!(link.hostname==='nango.dev'||link.hostname.endsWith('.nango.dev')))throw Error('Unexpected connection URL.');return json(res,200,{url:link.href});
+    const link=new URL(d.data?.connect_link||d.connect_link);if(link.protocol!=='https:'||!(link.hostname==='nango.dev'||link.hostname.endsWith('.nango.dev')))throw Error('Unexpected connection URL.');return json(res,200,{url:link.href,attempt:uuid()});
    }throw Error('Unknown provider.');
   }
   if(p==='/api/runs'&&m==='POST'){
@@ -450,7 +470,7 @@ const server=http.createServer(async(req,res)=>{
    if(!step)throw Error('No step is awaiting a decision.');
    if(cmd==='approve'){
     if(r.status!=='approval'||step.status!=='approval'||b.stepId!==step.id||busy.has(r.id))throw Error('This approval is no longer current.');
-    const a=operation(step.op,r.registry);if(!a||!a.write)throw Error('This step is not an approval-gated action.');const payload=a.type==='dynamic'?actionPayload(a,b.payload):normalizePreview(step,b.payload,r.registry);let preflightConnection=null;if(r.live){if(a.type!=='dynamic')validateWrite(step,payload);if(r.qa&&payload.to.toLowerCase()!==r.qa.recipient.toLowerCase())throw Error('Verification emails must be addressed to your own verified Google account.');preflightConnection=await connectionFor(s,a.slug,step.provider,step.connectionId);}
+    const a=operation(step.op,r.registry);if(!a||!a.write)throw Error('This step is not an approval-gated action.');const payload=a.type==='dynamic'?actionPayload(a,b.payload):normalizePreview(step,b.payload,r.registry);let preflightConnection=null;if(r.live){if(a.type!=='dynamic')validateWrite(step,payload);if(r.qa&&payload.to.toLowerCase()!==r.qa.recipient.toLowerCase())throw Error('Verification emails must be addressed to your own verified Google account.');preflightConnection=await connectionFor(s,a.slug,step.provider,step.connectionId,a.type==='dynamic');}
     if(r.status!=='approval'||step.status!=='approval'||busy.has(r.id))throw Error('This approval is no longer current.');
     step.preview=payload;step.status='executing';r.status='running';event(s,r,'User approved exact payload: '+step.title,'approval');busy.add(r.id);
     void (async()=>{try{step.output=await executeWrite({...s,live:r.live},step,payload,preflightConnection,r.registry);step.status='completed';event(s,r,'Approved action '+(r.live?'confirmed by provider':'simulated')+'.','success')}catch(e){step.status='uncertain';step.error=clean(e.message,300);r.status='blocked';event(s,r,step.error+' Verify provider before re-running.','error')}finally{busy.delete(r.id);save(s);if(r.status==='running')void advance(s,r)}})();

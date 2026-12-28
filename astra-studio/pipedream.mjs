@@ -10,8 +10,9 @@ const types=new Set(['string','integer','number','boolean','string[]','integer[]
 export function appEntry(a){
  const slug=trim(a?.name_slug??a?.nameSlug,160),name=trim(a?.name,120);
  if(!id.test(slug)||!name)return null;
- const auth=trim(a.auth_type??a.authType,40);
- return {slug,name,icon:name.slice(0,2),description:trim(a.description||'Pipedream integration',190),category:trim(a.categories?.[0]||'Marketplace',80),authType:auth,pipedream:true,registry:true,execution:null,nangoIntegrations:[]};
+ const auth=trim(a.auth_type??a.authType,40).toLowerCase();
+ const noAuth=/^(?:none|no[_ -]?auth|no[_ -]?authentication|public)$/.test(auth);
+ return {slug,name,icon:name.slice(0,2),description:trim(a.description||'Pipedream integration',190),category:trim(a.categories?.[0]||'Marketplace',80),authType:auth,pipedream:!noAuth,noAuth,registry:true,execution:null,nangoIntegrations:[]};
 }
 export function normalizeAction(a,app){
  const key=trim(a?.key,160),name=trim(a?.name,120),version=trim(a?.version,40),slug=app.slug;
