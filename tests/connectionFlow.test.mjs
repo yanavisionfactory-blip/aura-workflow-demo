@@ -818,3 +818,20 @@ test("Slides creation rejects read-only redirects and mismatched OAuth apps befo
     }), /different app/);
   }
 });
+
+test("a dedicated Docs draft cannot reopen read-only or unrelated Google consent", async () => {
+  const requests = googleConnectionSelection([
+    { id: "existing", slug: "google-docs-composio", display_name: "Google Docs", enabled: true },
+  ], { name: "Google Docs", provider: "google-docs" });
+  await assert.rejects(flow.connectTool("Google Docs", {
+    provider: "google-docs", requiredPermissions: ["google-docs.get-document"],
+  }), /Stop before consent/);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].pathname, "/v1/connector-broker/google-docs/session");
+  assert.equal(requests[0].searchParams.get("marketplace_backend"), "pipedream");
+  assert.equal(requests[0].searchParams.get("marketplace_selection"), "true");
+  assert.equal(requests[0].searchParams.has("connection_id"), false);
+  globalThis.fetch = async () => Response.json({ backend: "composio", provider: "google-docs-composio" });
+  await assert.rejects(flow.createConnectorBrokerSession("google-docs", null,
+    { marketplaceSelection: true, marketplaceBackend: "pipedream" }), /different app/);
+});
