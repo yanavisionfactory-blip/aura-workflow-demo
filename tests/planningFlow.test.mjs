@@ -146,7 +146,7 @@ test("the UI displays the validated backend LLM plan without a second browser pl
   assert.equal(planViewSource.includes('!readinessPassed'), true);
 });
 
-test("Start opts into reviewed-plan execution and completed tool output review", () => {
+test("Start selects output review from the actual plan and review preference", () => {
   const source = readFileSync(
     new URL("../src/pages/Demo.jsx", import.meta.url),
     "utf8",
@@ -159,7 +159,8 @@ test("Start opts into reviewed-plan execution and completed tool output review",
   assert.equal(source.includes("VITE_STAGED_ACTION_REVIEW_ENABLED"), false);
   assert.equal(source.includes("startPythonPreparation"), false);
   assert.equal(source.includes("hasImmediateActionPreview(steps, autoApprove)"), false);
-  assert.equal(source.includes("approvePythonPlan(runId, editedSteps, false, { reviewToolOutputs: true, executeReviewedPlan: true, reviewBetweenTools })"), true);
+  assert.ok(source.includes("const options = planReviewOptions(editedSteps ?? pythonPlanRef.current?.steps, reviewBetweenTools)"));
+  assert.ok(source.includes("approvePythonPlan(runId, editedSteps, false, options)"));
   assert.equal(source.includes("const editedSteps = editedUiSteps?.length"), true);
   assert.equal(source.includes('setPhase("preview")'), true);
   assert.equal(source.includes("startPythonExecution(editedSteps, prepared)"), true);

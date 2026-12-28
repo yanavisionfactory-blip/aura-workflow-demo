@@ -63,7 +63,7 @@ test("non-consequential reads can finish without optional output approval across
 test("mixed plans, required checkpoints and unknown risk keep review", () => {
   const read = { consequential: false };
   for (const steps of [undefined, [], [{}], [read, { consequential: true }],
-    [read, { ...read, review_checkpoint: "after" }]]) {
+    [read, { ...read, review_checkpoint: "output" }]]) {
     assert.deepEqual(planReviewOptions(steps, false),
       { reviewToolOutputs: true, executeReviewedPlan: true, reviewBetweenTools: false });
   }
