@@ -1233,6 +1233,7 @@ async def _create_compiled_plan(
 
         inventory = draft_planning_inventory(inventory, manifests_by_slug)
         repair_requirements.append(
+            "The user asked for finished email DRAFTS, not delivery. "
             "For an explicit request to save drafts in Gmail, use gmail.create-draft "
             "if available, with the requested links or attachments. Do not send. "
             "For customer follow-ups, use gmail.threads.read to examine multiple conversation histories "
