@@ -62,7 +62,7 @@ import { operationProviderName } from "@/lib/providerDisplay.mjs";
 import { savedRunResults } from "@/lib/savedRunResults.mjs";
 import { normalizeResultSuggestions, resultSuggestionsPrompt, RESULT_SUGGESTIONS_SCHEMA } from "@/lib/resultSuggestions.mjs";
 import { alignExecutionSteps } from "@/lib/executionSteps.mjs";
-import { continueReviewedPlan } from "@/lib/reviewedPlanExecution.mjs";
+import { continueReviewedPlan, planReviewOptions } from "@/lib/reviewedPlanExecution.mjs";
 import { jiraReceiptTasks } from "@/lib/jiraReceipt.mjs";
 import {
   editedArgumentsForStep,
@@ -1409,7 +1409,8 @@ Write ONE clear, conversational sentence restating what they want — but offer 
           );
         }
       } else {
-        await approvePythonPlan(runId, editedSteps, false, { reviewToolOutputs: true, executeReviewedPlan: true, reviewBetweenTools });
+        const options = planReviewOptions(editedSteps ?? pythonPlanRef.current?.steps, reviewBetweenTools);
+        await approvePythonPlan(runId, editedSteps, false, options);
       }
       // The backend run is durable. Synchronize the optional history view
       // after dispatch so its extra data requests cannot gate execution.
