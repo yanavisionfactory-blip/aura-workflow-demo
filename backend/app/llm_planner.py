@@ -14,9 +14,9 @@ from .agent_runtime import (
     CompactPlanStep,
     CompactWorkflowPlan,
     _expand_compact_plan,
+    count_temporal_context,
     intent_bounded_tool_inventory,
     normalize_plan_graph,
-    count_temporal_context,
 )
 from .config import get_settings
 from .model_inputs import ModelInputTooLarge, bounded_input

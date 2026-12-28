@@ -4,10 +4,10 @@ from datetime import UTC, datetime, timedelta
 
 
 def count_window(prompt: str, now: datetime) -> dict:
-    if not re.search(r"\b(count|how many)\b", prompt, re.I):
+    if not re.search(r"\b(count|how many)\b", prompt, re.IGNORECASE):
         return {}
-    hours = re.findall(r"\b(?:last|past|previous)\s+([1-9]\d{0,3})\s+hours?\b", prompt, re.I)
-    if len(hours) != 1 or re.search(r"\b(?:at execution|at delivery|as of completion)\b", prompt, re.I):
+    hours = re.findall(r"\b(?:last|past|previous)\s+([1-9]\d{0,3})\s+hours?\b", prompt, re.IGNORECASE)
+    if len(hours) != 1 or re.search(r"\b(?:at execution|at delivery|as of completion)\b", prompt, re.IGNORECASE):
         return {}
     if now.tzinfo is None:
         raise ValueError("Count reference must be timezone-aware")
