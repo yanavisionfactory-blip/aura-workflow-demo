@@ -81,7 +81,7 @@ test('Google OIDC, Nango-first multi-tool execution, Pipedream fallback, and ext
   const start=await call('/api/auth/google/start');assert.equal(start.status,303);let u=new URL(start.location);assert.equal(u.hostname,'accounts.google.com');assert.equal(u.searchParams.get('code_challenge_method'),'S256');assert.ok(u.searchParams.get('nonce'));assert.equal(u.searchParams.get('scope'),'openid email profile');
   assert.match((await call('/api/auth/google/callback?state=bad&code=bad')).location,/auth_error/);assert.equal((await call('/api/state')).data.live,false);
   async function login(c,user,email){const init=await c('/api/auth/google/start'),q=new URL(init.location).searchParams;const code=Buffer.from(JSON.stringify({nonce:q.get('nonce'),user,email})).toString('base64url');const cb=await c('/api/auth/google/callback?'+new URLSearchParams({state:q.get('state'),code}));assert.equal(cb.location,'/');return (await c('/api/state')).data}
-  state=await login(call,'user-one','tester@example.com');assert.equal(state.live,true);assert.equal(state.user.email,'tester@example.com');
+  state=await login(call,'user-one','tester@example.com');assert.equal(state.live,true);assert.equal(state.user.email,'tester@example.com');assert.ok(!Object.hasOwn(state,'model'));assert.ok(!Object.hasOwn(state,'providers'));
   const accounts=(await call('/api/connections')).data.list;assert.equal(accounts.length,6);assert.equal(accounts[0].provider,'nango');assert.ok(accounts.some(x=>x.slug==='gmail'&&x.configKey==='google-mail'));assert.ok(!accounts.some(x=>x.id==='unowned'));
   const guest=client(base);const publicSearch=(await guest('/api/catalog?q=Rare%20App')).data;assert.equal(publicSearch.dynamic,true);assert.equal(publicSearch.entries[0].slug,'rare_app');assert.equal((await guest('/api/connect',{provider:'pipedream',slug:'rare_app'})).status,400);
   const search=(await call('/api/catalog?q=Rare%20App')).data;assert.equal(search.entries[0].slug,'rare_app');assert.equal(search.total,1);
@@ -89,27 +89,27 @@ test('Google OIDC, Nango-first multi-tool execution, Pipedream fallback, and ext
   const filtered=(await call('/api/catalog?category=Communication')).data;assert.equal(filtered.entries[0].slug,'slack_v2');assert.equal(filtered.entries[0].nangoIntegrations[0].key,'slack');
   const slack=(await call('/api/catalog?q=Slack')).data.entries;assert.equal(slack.length,1);assert.equal(slack[0].nangoIntegrations[0].key,'slack');
   const page=(await call('/api/catalog?after=next-page')).data;assert.equal(page.next,null);assert.ok(page.entries.length);
-  const noAuth=(await call('/api/catalog?q=Public%20App')).data.entries[0];assert.equal(noAuth.noAuth,true);assert.equal(noAuth.pipedream,false);assert.equal((await call('/api/connect',{provider:'pipedream',slug:'public_app'})).status,400);
-  assert.equal((await call('/api/connect',{provider:'pipedream',slug:'not-in-registry'})).status,400);
-  const rareLink=(await call('/api/connect',{provider:'pipedream',slug:'rare_app'})).data;assert.equal(new URL(rareLink.url).searchParams.get('app'),'rare_app');assert.match(rareLink.attempt,/^[a-f0-9-]{36}$/);
+  const noAuth=(await call('/api/catalog?q=Public%20App')).data.entries[0];assert.equal(noAuth.noAuth,true);assert.equal(noAuth.pipedream,false);assert.equal((await call('/api/connect',{slug:'public_app'})).status,400);
+  assert.equal((await call('/api/connect',{slug:'not-in-registry'})).status,400);
+  const rareLink=(await call('/api/connect',{slug:'rare_app'})).data;assert.equal(new URL(rareLink.url).searchParams.get('app'),'rare_app');assert.match(rareLink.attempt,/^[a-f0-9-]{36}$/);
   const market=(await call('/api/catalog')).data;assert.equal(market.dynamic,true);assert.equal(market.total,5000);assert.ok(market.next);const catalog=market.entries;assert.equal(catalog.find(x=>x.slug==='gmail').nangoIntegrations[0].key,'google-mail');assert.ok(catalog.some(x=>x.slug==='figma'));assert.equal((await call('/api/catalog?q=Linear')).data.entries.find(x=>x.slug==='linear').name,'Linear');assert.equal((await call('/api/tools?slug=notion')).data.actions[0].write,false);
-  assert.match((await call('/api/connect',{provider:'pipedream',slug:'gmail'})).data.url,/pipedream.com/);assert.match((await call('/api/connect',{provider:'nango',slug:'gmail'})).data.url,/nango.dev/);assert.equal((await call('/api/connect',{provider:'nango',slug:'gmail',integration:'slack'})).status,400);
+  assert.equal((await call('/api/connect',{provider:'pipedream',slug:'gmail'})).status,400);assert.match((await call('/api/connect',{slug:'gmail'})).data.url,/nango.dev/);assert.equal((await call('/api/connect',{provider:'nango',slug:'gmail',integration:'slack'})).status,400);
   // Nango defaults pin the audited route rather than a Pipedream app or
   // browser-supplied integration; missing config is provisioned on demand.
   const gmailDefault=(await call('/api/catalog?q=Gmail')).data.entries.find(x=>x.slug==='gmail');
   assert.equal(gmailDefault.preferredProvider,'nango');assert.equal(gmailDefault.preferredNangoIntegration,'google-mail');
   const notionDefault=(await call('/api/catalog?q=Notion')).data.entries.find(x=>x.slug==='notion');
   assert.equal(notionDefault.preferredNangoIntegration,'auto:notion-mcp');
-  const route=await call('/api/connect',{slug:'notion',provider:'nango-default'});
+  const route=await call('/api/connect',{slug:'notion'});
   assert.equal(route.status,200);assert.equal(route.data.integration,'notion-mcp');assert.equal(route.data.provider,'nango');
-  assert.equal((await call('/api/connect',{slug:'gmail',provider:'nango-default'})).data.integration,'google-mail');
+  assert.equal((await call('/api/connect',{slug:'gmail'})).data.integration,'google-mail');
   assert.equal((await call('/api/connect',{slug:'gmail',provider:'nango-default',integration:'slack'})).status,400);
   assert.equal((await call('/api/connect',{slug:'rare_app',provider:'nango-default'})).status,400);
   const sessions=(await readFile(path.join(data,'connect.log'),'utf8')).trim().split('\n').map(JSON.parse);
   assert.deepEqual(sessions.at(-2).allowed_integrations,['notion-mcp']);assert.deepEqual(sessions.at(-1).allowed_integrations,['google-mail']);
   await writeFile(path.join(data,'cap-connect'),'1');
-  const capped=await call('/api/connect',{slug:'notion',provider:'nango-default'});
-  assert.equal(capped.status,503);assert.match(capped.data.error,/Nango connection capacity has been reached/);assert.equal((await call('/api/connections')).data.list.length,6);
+  const capped=await call('/api/connect',{slug:'notion'});
+  assert.equal(capped.status,503);assert.match(capped.data.error,/New connections for this app are temporarily unavailable/);assert.equal((await call('/api/connections')).data.list.length,6);
   await rm(path.join(data,'cap-connect'));
 
   assert.equal((await call('/api/qa-test',{provider:'nango'})).status,410);
@@ -264,7 +264,23 @@ test('marketplace OAuth filters split routes without duplication and preserve se
  const gmail={provider:'google-mail',name:'Gmail',mode:'managed_oauth'};
  await writeFile(path.join(data,'nango-audit-v3.json'),JSON.stringify({complete:true,rows:[{slug:'notion',name:'Notion',preferred,matches:[preferred]},{slug:'gmail',name:'Gmail',preferred:gmail,matches:[gmail]}],additionalRows:[]}));
  await writeFile(path.join(data,'composio-catalog-v1.json'),JSON.stringify({complete:true,rows:[{slug:'gmail',name:'Gmail',managed:true,tools:1},{slug:'canva',name:'Canva',managed:true,tools:1},{slug:'key_only',name:'Key Only',managed:false}]}));
- const {proc,base}=await start(data,18976,{NANGO_API_KEY:'test',COMPOSIO_API_KEY:'test',PIPEDREAM_CLIENT_ID:'test',PIPEDREAM_CLIENT_SECRET:'test',PIPEDREAM_PROJECT_ID:'test'});
+ const stub=path.join(data,'mock-composio-route.mjs');
+ await writeFile(stub,`
+  import assert from 'node:assert/strict';
+  const fetchOriginal=globalThis.fetch;
+  globalThis.fetch=async(url,opt={})=>{
+   const u=new URL(String(url));if(u.hostname==='backend.composio.dev'){
+    const body=JSON.parse(opt.body),reply=data=>new Response(JSON.stringify(data),{status:200});
+    if(u.pathname.endsWith('/tool_router/session')){assert.deepEqual(body.toolkits.enable,['gmail']);assert.ok(body.user_id.startsWith('astra-studio-u-'));return reply({session_id:'session_test'})}
+    if(u.pathname.endsWith('/session_test/link')){assert.equal(body.toolkit,'gmail');assert.equal(new URL(body.callback_url).origin,'https://astra.example.com');return reply({redirect_url:'https://connect.composio.dev/test',connected_account_id:'ca_test'})}
+   }
+   return fetchOriginal(url,opt);
+  };`);
+ const crypto=await import('node:crypto'),sid=crypto.randomUUID(),workspace='u-'+'a'.repeat(64),email='test@example.com';
+ await writeFile(path.join(data,workspace+'.json'),JSON.stringify({id:workspace,user:{email},runs:[]}));
+ await writeFile(path.join(data,'auth-'+sid+'.json'),JSON.stringify({workspaceId:workspace,email,expiresAt:Date.now()+600000}));
+ const cookie='astra_session='+sid+'.'+crypto.createHmac('sha256','test-secret').update(sid).digest('base64url');
+ const {proc,base}=await start(data,18976,{NANGO_API_KEY:'test',COMPOSIO_API_KEY:'test',PIPEDREAM_CLIENT_ID:'test',PIPEDREAM_CLIENT_SECRET:'test',PIPEDREAM_PROJECT_ID:'test',GOOGLE_CLIENT_ID:'test',GOOGLE_CLIENT_SECRET:'test',ASTRA_PUBLIC_ORIGIN:'https://astra.example.com',ASTRA_ALLOW_PUBLIC_SIGNIN:'true'},['--import',stub]);
  try{
   const call=client(base),all=(await call('/api/catalog')).data,easy=(await call('/api/catalog?auth=easy')).data,cp=(await call('/api/catalog?auth=composio')).data,ng=(await call('/api/catalog?auth=nango')).data;
   assert.equal(all.total,4);assert.deepEqual(easy.oauth,{ready:true,composio:2,nango:1,easy:3,composioAudited:true,nangoAudited:true});
@@ -274,5 +290,10 @@ test('marketplace OAuth filters split routes without duplication and preserve se
   assert.equal((await call('/api/catalog?auth=easy&q=Key%20Only')).data.total,0);
   assert.equal((await call('/api/catalog?auth=composio&q=Canva&category=Design')).data.entries[0].slug,'canva');
   assert.equal((await call('/api/catalog?auth=nango&q=Gmail')).data.total,0);
+  const post=body=>fetch(base+'/api/connect',{method:'POST',headers:{cookie,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const route=await post({slug:'gmail'});assert.equal(route.status,200);assert.equal((await route.json()).provider,'composio');
+  assert.equal((await post({slug:'gmail',provider:'nango'})).status,400);
+  assert.equal((await post({slug:'gmail',integration:'other'})).status,400);
+  const state=await (await fetch(base+'/api/state',{headers:{cookie}})).json();assert.equal(state.user.email,email);assert.ok(!Object.hasOwn(state,'model'));assert.ok(!Object.hasOwn(state,'providers'));
  }finally{proc.kill();await wait(100);await rm(data,{recursive:true,force:true})}
 });
