@@ -137,3 +137,15 @@ test('full directory audit walks every page, reconciles actions/triggers, and ve
  assert.ok(!JSON.stringify(r).includes('MUST_NOT_LEAK'));assert.ok(!JSON.stringify(r).includes('metadata-only'));assert.match(auditCSV(r),/'=Formula/);
  const partial=await scanRegistry(async p=>({data:apps.slice(0,2),page_info:{total_count:8,end_cursor:'repeated'}}),{pageSize:2});assert.equal(partial.complete,false);assert.equal(buildSearchIndex(partial),null);
 });
+
+test('Nango cross-catalog audit keeps documented DCR, managed OAuth, credentials and unknown modes separate',async()=>{
+ const {scanNango,reconcile}=await import('./nango-audit.mjs');
+ const all=[{name:'canva-mcp',display_name:'Canva (MCP)',auth_mode:'MCP_OAUTH2',setup:{type:'none'}},{name:'canva',display_name:'Canva',auth_mode:'OAUTH2',setup:{type:'required'}},{name:'google-mail',display_name:'Gmail',auth_mode:'OAUTH2',setup:{type:'nango-managed-app',scopes:['mail']}},
+ {name:'rare-key',display_name:'Rare Key',auth_mode:'API_KEY',setup:{type:'none'}},{name:'not-verified-mcp',display_name:'Not Verified (MCP)',auth_mode:'OAUTH2',setup:{type:'none'}},
+ ...Array.from({length:100},(_,i)=>({name:'extra-'+i,display_name:'Extra '+i,auth_mode:'API_KEY',setup:{type:'none'}}))];
+ const n=await scanNango(async p=>({data:all.slice(+p.get('page')*100,(+p.get('page')+1)*100),pagination:{total:all.length}}));
+ assert.equal(n.complete,true);assert.equal(n.pages,2);
+ const report=reconcile([{slug:'canva',name:'Canva',authClass:'credentials_required'},{slug:'gmail',name:'Gmail'},{slug:'rare_key',name:'Rare Key'},{slug:'not_verified',name:'Not Verified'},{slug:'canva_enterprise',name:'Canva Enterprise'}],n);
+ assert.equal(report.counts.documentedDcr,1);assert.equal(report.counts.managedOAuth,1);assert.equal(report.counts.eitherKeyless,2);assert.equal(report.counts.nangoCredentials,1);assert.equal(report.counts.automaticOAuthCandidate,1);assert.equal(report.counts.pipedreamCredentialsWithKeyless,1);assert.equal(report.rows[0].preferred.provider,'canva-mcp');assert.equal(report.rows[3].preferred,null);assert.equal(report.rows[4].matches.length,0);
+ assert.ok(!JSON.stringify(n).includes('"scopes"'));
+});

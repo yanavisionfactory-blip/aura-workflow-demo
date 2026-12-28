@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {appEntry,normalizeAction,actionPayload,configuredProps,safeResult} from './pipedream.mjs';
 import {scanRegistry,buildSearchIndex,verifySearchCoverage,auditCSV} from './catalog-audit.mjs';
+import {scanNango,reconcile} from './nango-audit.mjs';
 import {randomToken,hashValue,same,authorizationUrl,exchangeGoogleCode} from './auth.mjs';
 const dir=path.dirname(fileURLToPath(import.meta.url));
 const env=process.env;
@@ -174,6 +175,37 @@ async function refreshCatalogAudit(){
   finally{auditScan=null}
  })();
  await auditScan;
+}
+// Nango and Pipedream catalog scan is read-only. Configuration happens lazily on a user's Connect click.
+const nangoAuditFile=path.join(DATA,'nango-audit-v1.json');
+let nangoAudit=null,nangoScan=null,nangoProgress={phase:'waiting'},nangoRows=new Map();
+function setNangoReport(report){nangoAudit=report;nangoRows=new Map(report.rows.map(r=>[r.slug,r]))}
+try{const saved=JSON.parse(fs.readFileSync(nangoAuditFile,'utf8'));if(saved.complete&&Array.isArray(saved.rows)){setNangoReport(saved);nangoProgress={phase:'ready'}}}catch{}
+async function refreshNangoAudit(){
+ if(!nangoReady||!catalogAudit?.coverage?.all?.complete||nangoScan)return;
+ nangoProgress={phase:'scanning Nango'};
+ nangoScan=(async()=>{try{
+   const scanned=await scanNango(p=>ng('/catalog?'+p),p=>{nangoProgress={phase:'scanning Nango',...p}});
+   const report=reconcile(catalogAudit.rows,scanned);
+   if(report.complete){setNangoReport(report);fs.writeFileSync(nangoAuditFile+'.tmp',JSON.stringify(report),{mode:0o600});fs.renameSync(nangoAuditFile+'.tmp',nangoAuditFile)}
+   else if(!nangoAudit)setNangoReport(report);
+   nangoProgress={phase:report.complete?'ready':'incomplete',collected:scanned.entries.length,expected:scanned.expected};
+ }catch(e){nangoProgress={phase:'failed',error:clean(e.message,180)}}finally{nangoScan=null}})();
+ await nangoScan;
+}
+const provisionLocks=new Map();
+function eligibleNangoOptions(slug){if(!nangoAudit?.complete)return [];return (nangoRows.get(slug)?.matches||[]).filter(p=>['documented_dcr','managed_oauth','user_credentials'].includes(p.mode))}
+async function provisionNango(p){
+ // Reuse an existing provider configuration; never create a config for a client-supplied arbitrary provider.
+ const key=p.provider;let existing=(await nangoIntegrations()).find(x=>x.provider===p.provider);
+ if(existing)return existing;
+ if(provisionLocks.has(key))return provisionLocks.get(key);
+ const work=(async()=>{
+  try{const d=await ng('/integrations',{method:'POST',body:JSON.stringify({provider:p.provider,unique_key:key,...(p.mode==='managed_oauth'?{credentials:{type:'NANGO_MANAGED'}}:{})})});
+   const created=d.data||d;if(created.unique_key!==key)throw Error('Nango did not confirm the integration ID.');
+   registryCache.delete('nango-integrations');return {key,provider:p.provider,name:p.name};
+  }catch(e){registryCache.delete('nango-integrations');const found=(await nangoIntegrations()).find(x=>x.provider===p.provider);if(found)return found;throw e}
+ })();provisionLocks.set(key,work);try{return await work}finally{provisionLocks.delete(key)}
 }
 function marketplaceFromIndex(q,after,category){
  if(!auditIndex||after&&!/^catalog:\d{1,6}$/.test(after))return null;
@@ -399,6 +431,7 @@ const server=http.createServer(async(req,res)=>{
  try{
   const u=new URL(req.url,'http://localhost');const p=u.pathname,m=req.method;
   if(p==='/health')return json(res,200,{ok:true,service:'astra-studio'});
+  if(p==='/nango-audit'&&m==='GET'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY'});return res.end(fs.readFileSync(path.join(dir,'nango-audit.html'),'utf8'))}
   if(p==='/catalog-audit'&&m==='GET'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY'});return res.end(auditFrontend)}
   if(p==='/'&&m==='GET'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY'});return res.end(frontend)}
   if(!p.startsWith('/api/'))return json(res,404,{error:'Not found'});
@@ -439,6 +472,23 @@ const server=http.createServer(async(req,res)=>{
    if(!catalogAudit)return json(res,503,{error:'Catalog scan is still running.'});
    res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="aura-catalog-audit.csv"','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});return res.end(auditCSV(catalogAudit));
   }
+  if(p==='/api/nango-audit'&&m==='GET'){
+   if(!session.authenticated)return json(res,401,{error:'Sign in to AURA to view the integration audit.'});
+   const {rows,...summary}=nangoAudit||{};return json(res,200,{report:nangoAudit?summary:null,progress:nangoProgress,running:!!nangoScan});
+  }
+  if(p==='/api/nango-audit/rows'&&m==='GET'){
+   if(!session.authenticated)return json(res,401,{error:'Sign in to AURA first.'});
+   const q=clean(u.searchParams.get('q'),100).toLowerCase(),mode=clean(u.searchParams.get('mode'),60),offset=Math.min(100000,Math.max(0,Number.parseInt(u.searchParams.get('offset')||'0',10)||0));
+   const rows=(nangoAudit?.rows||[]).filter(r=>(!q||[r.name,r.slug,...r.matches.map(a=>a.provider)].join(' ').toLowerCase().includes(q))&&(!mode||(mode==='unmatched'?!r.matches.length:mode==='keyless'?!!r.preferred:r.matches.some(a=>a.mode===mode))));
+   return json(res,200,{entries:rows.slice(offset,offset+100),total:rows.length,offset,next:offset+100<rows.length?offset+100:null});
+  }
+  if(p==='/api/nango-audit.csv'&&m==='GET'){
+   if(!session.authenticated)return json(res,401,{error:'Sign in to AURA first.'});
+   if(!nangoAudit)return json(res,503,{error:'Nango scan pending.'});
+   const quote=x=>'"'+String(x??'').replace(/^[=+\-@\t\r]/,"'$&").replace(/"/g,'""')+'"';
+   const rows=[['App','Pipedream slug','Pipedream authentication','Nango matches (provider / auth / setup / assessment)','Preferred Nango provider','Authorization tested'],...nangoAudit.rows.map(r=>[r.name,r.slug,r.pipedreamAuth,r.matches.map(a=>a.provider+' / '+a.auth+' / '+a.setup+' / '+a.mode).join('; '),r.preferred?.provider||'','Not individually tested'])];
+   res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="aura-nango-audit.csv"','Cache-Control':'no-store'});return res.end(rows.map(r=>r.map(quote).join(',')).join('\r\n'));
+  }
   if(p==='/api/catalog'&&m==='GET'){
    const q=clean(u.searchParams.get('q'),100).trim(),after=clean(u.searchParams.get('after'),300),category=clean(u.searchParams.get('category'),80);
    let entries=catalog.map(x=>({...x,nangoIntegrations:[],pipedream:false,registry:false})),remoteError=null,next=null,total=null,dynamic=false;
@@ -451,6 +501,14 @@ const server=http.createServer(async(req,res)=>{
     if(!x&&!after&&!category&&(!dynamic||q)&&appMatches({...a,slug},searchQuery(q))){x={slug,name:a.name||a.key,icon:(a.name||a.key).slice(0,2),description:'Configured Nango integration',category:'Marketplace',execution:supported.has(slug),nangoIntegrations:[],pipedream:false,registry:false};if(!entries.some(y=>y.slug===x.slug))entries.unshift(x);else x=entries.find(y=>y.slug===x.slug)}
     if(x)x.nangoIntegrations.push({key:a.key,name:a.name});
    }}catch(e){remoteError=remoteError||e.message}}
+   if(nangoReady&&nangoAudit?.complete){for(const x of entries){
+    const options=eligibleNangoOptions(x.slug),row=nangoRows.get(x.slug);if(!options.length)continue;
+    const configured=s.user?await nangoIntegrations().catch(()=>[]):[];
+    // Expose catalog-based options as lazy configuration, and exact pre-existing integrations as well.
+    for(const p of options){const found=configured.find(a=>a.provider===p.provider);const key=found?.key||'auto:'+p.provider;if(!x.nangoIntegrations.some(a=>a.key===key))x.nangoIntegrations.push({key,name:p.name,mode:p.mode});else Object.assign(x.nangoIntegrations.find(a=>a.key===key),{mode:p.mode});}
+    if(row.preferred){const preferred=configured.find(a=>a.provider===row.preferred.provider)?.key||'auto:'+row.preferred.provider;x.nangoIntegrations.sort((a,b)=>(a.key===preferred?-1:b.key===preferred?1:0));x.preferredProvider='nango';x.nangoAuthMode=row.preferred.mode;}
+    else if(x.authClass==='credentials_required'&&options.some(a=>a.mode==='user_credentials')){x.preferredProvider='nango';x.nangoAuthMode='user_credentials';}
+   }}
    return json(res,200,{entries,dynamic,next,total,remoteError});
   }
   if(p==='/api/tools'&&m==='GET'){
@@ -483,9 +541,12 @@ const server=http.createServer(async(req,res)=>{
     const link=new URL(d.connect_link_url||d.connectLinkUrl);link.searchParams.set('app',app.slug);if(link.protocol!=='https:'||!(link.hostname==='pipedream.com'||link.hostname.endsWith('.pipedream.com')))throw Error('Unexpected connection URL.');return json(res,200,{url:link.href,attempt});
    }
    if(b.provider==='nango'){
-    let app={slug};try{if(pdReady)app=await pdApp(slug)}catch{}const options=(await nangoIntegrations()).filter(a=>integrationMatches(a,app));const selected=b.integration?options.find(a=>a.key===b.integration):options[0];if(!selected)throw Error('Nango is not configured for this tool. Choose Pipedream or ask the workspace administrator to configure it.');const key=selected.key;
+    let app={slug};try{if(pdReady)app=await pdApp(slug)}catch{}const options=(await nangoIntegrations()).filter(a=>integrationMatches(a,app));let selected=b.integration?options.find(a=>a.key===b.integration):options[0];const available=eligibleNangoOptions(slug);
+    if(!selected&&b.integration&&!String(b.integration).startsWith('auto:')){const valid=(await nangoIntegrations()).find(a=>a.key===b.integration&&available.some(p=>p.provider===a.provider));if(valid)selected=valid}
+    if(!selected&&String(b.integration||'').startsWith('auto:')){const provider=String(b.integration).slice(5),p=available.find(x=>x.provider===provider);if(!p)throw Error('This Nango integration is not eligible for automatic setup.');selected=await provisionNango(p)}
+    if(!selected)throw Error('Nango is not configured for this tool. Choose Pipedream or ask the workspace administrator to configure it.');const key=selected.key;
     const d=await ng('/connect/sessions',{method:'POST',body:JSON.stringify({tags:{end_user_id:enduser(s)},allowed_integrations:[key]})});
-    const link=new URL(d.data?.connect_link||d.connect_link);if(link.protocol!=='https:'||!(link.hostname==='nango.dev'||link.hostname.endsWith('.nango.dev')))throw Error('Unexpected connection URL.');return json(res,200,{url:link.href,attempt:uuid()});
+    const link=new URL(d.data?.connect_link||d.connect_link);if(link.protocol!=='https:'||!(link.hostname==='nango.dev'||link.hostname.endsWith('.nango.dev')))throw Error('Unexpected connection URL.');return json(res,200,{url:link.href,attempt:uuid(),integration:key});
    }throw Error('Unknown provider.');
   }
   if(p==='/api/runs'&&m==='POST'){
@@ -550,4 +611,9 @@ if(pdReady&&env.ASTRA_DISABLE_CATALOG_AUDIT!=='true'){
  const stale=()=>!catalogAudit?.complete||!catalogAudit?.generatedAt||Date.now()-Date.parse(catalogAudit.generatedAt)>24*60*60*1000;
  if(stale())setTimeout(()=>void refreshCatalogAudit(),1800).unref();
  setInterval(()=>{if(stale())void refreshCatalogAudit()},60*60*1000).unref();
+}
+
+if(nangoReady&&pdReady&&env.ASTRA_DISABLE_CATALOG_AUDIT!=='true'){
+ const next=()=>{if(catalogAudit?.coverage?.all?.complete&&(!nangoAudit?.complete||Date.now()-Date.parse(nangoAudit.generatedAt)>86400000||nangoAudit.marketplaceTotal!==catalogAudit.rows.length))void refreshNangoAudit()};
+ setTimeout(next,2500).unref();setInterval(next,60000).unref();
 }
