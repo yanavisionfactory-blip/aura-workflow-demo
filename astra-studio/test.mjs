@@ -328,3 +328,18 @@ test('Clerk identity migration is tied to a verified exact Google subject and ne
  assert.equal(clerkIdentity({...user,emailAddresses:[{id:'em1',emailAddress:'test@example.com',verification:{status:'unverified'}}]}),null);
  assert.equal(clerkFrontendDomain('pk_live_'+Buffer.from('clerk.studio.example.com$').toString('base64')),'clerk.studio.example.com');assert.equal(clerkFrontendDomain('pk_test_'+Buffer.from('test.clerk.accounts.dev$').toString('base64')),null);
 });
+
+test('Clerk production mode redirects the old hostname to the canonical domain without leaking arbitrary query values',async()=>{
+ const data=await mkdtemp(path.join(os.tmpdir(),'astra-clerk-host-'));
+ const key='pk_live_'+Buffer.from('clerk.studio.example.com$').toString('base64');
+ const {proc,base}=await start(data,18977,{ASTRA_AUTH_MODE:'clerk',ASTRA_PUBLIC_ORIGIN:'https://studio.example.com',ASTRA_ALLOW_PUBLIC_SIGNIN:'true',CLERK_PUBLISHABLE_KEY:key,CLERK_SECRET_KEY:'sk_live_test'});
+ try{
+  const r=await fetch(base+'/?view=market&app=canva&untrusted_token=private',{redirect:'manual'});
+  assert.equal(r.status,303);assert.equal(r.headers.get('location'),'https://studio.example.com/?view=market&app=canva');
+  const page=await fetch(base+'/',{headers:{'x-forwarded-host':'studio.example.com'},redirect:'manual'});assert.equal(page.status,200);
+  const config=await (await fetch(base+'/api/auth/config')).json();assert.equal(config.mode,'clerk');assert.equal(config.ready,true);assert.equal(config.publishableKey,key);assert.equal(Object.hasOwn(config,'secretKey'),false);
+  const html=await readFile(new URL('index.html',import.meta.url),'utf8');
+  const i=html.indexOf("state=await api('/auth/logout',{})");assert.ok(i>=0);
+  assert.ok(html.indexOf('recordPending(null)',i)<html.indexOf('clerkClient.signOut(',i));
+ }finally{proc.kill();await wait(100);await rm(data,{recursive:true,force:true})}
+});
