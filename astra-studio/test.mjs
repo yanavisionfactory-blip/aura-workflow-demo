@@ -220,3 +220,37 @@ test('Nango catalog fallback resolves local references and calls only a named to
  assert.equal(options.length,1);const action=options[0];assert.equal(action.transport,'catalog');assert.equal(action.write,true);assert.equal(writes,0);
  const result=await executeNango(ng,action,{name:'AURA-QA'},account,fetcher);assert.equal(writes,1);assert.equal(result.id,'label-verified');
 });
+
+test('Composio catalog chooses only managed OAuth, preserves Nango/other routes, adds distinct apps',async()=>{
+ const {scanComposio,reconcileComposio}=await import('./composio.mjs');
+ const rows=[{slug:'gmail',name:'Gmail',type:'native',composio_managed_auth_schemes:['OAUTH2'],meta:{tools_count:10}},{slug:'canva',name:'Canva',type:'native',composio_managed_auth_schemes:[],auth_schemes:['OAUTH2']},{slug:'sketch',name:'Sketch',type:'native',composio_managed_auth_schemes:['API_KEY']},{slug:'new_app',name:'New App',type:'native',composio_managed_auth_schemes:['OAuth2']}];
+ const scan=await scanComposio(async()=>({items:rows,total_items:rows.length}));assert.equal(scan.total,4);
+ const result=reconcileComposio([{slug:'gmail',name:'Gmail'},{slug:'canva',name:'Canva'},{slug:'sketch',name:'Sketch'}],scan);
+ assert.equal(result.managedCount,2);assert.equal(result.matched.get('gmail').slug,'gmail');assert.ok(!result.matched.has('canva'));assert.ok(!result.matched.has('sketch'));assert.equal(result.extras[0].slug,'composio_new_app');
+});
+
+test('Composio exact managed link and approved tool execution are pinned to the user and account',async()=>{
+ const {composioAccounts,openComposio,normalizeComposioTool,composioPayload,executeComposio}=await import('./composio.mjs');
+ const requests=[],owner='astra-studio-u-test';
+ const cp=async(path,opt={})=>{const b=opt.body?JSON.parse(opt.body):null;requests.push({path,b,method:opt.method});
+  if(path.startsWith('/connected_accounts?')){assert.equal(new URL('https://test.example'+path).searchParams.get('user_ids'),owner);return {items:[{id:'ca_owned',user_id:owner,toolkit:{slug:'gmail'},status:'ACTIVE'},{id:'ca_other',user_id:'other',toolkit:{slug:'gmail'},status:'ACTIVE'},{id:'ca_pend',user_id:owner,toolkit:{slug:'gmail'},status:'INITIALIZING'}]}}
+  if(path==='/tool_router/session'){assert.equal(b.user_id,owner);assert.deepEqual(b.toolkits.enable,['gmail']);assert.equal(b.instant,false);assert.equal(b.workbench.enable,false);assert.equal(b.proxy_execute.enable,false);return {session_id:'trs_1'}}
+  if(path.endsWith('/link')){assert.equal(b.toolkit,'gmail');return {redirect_url:'https://connect.composio.dev/link/test',connected_account_id:'ca_new'}}
+  if(path.endsWith('/execute')){assert.equal(b.tool_slug,'GMAIL_CREATE_LABEL');assert.equal(b.account,'ca_owned');assert.deepEqual(b.arguments,{name:'approved label'});return {result_type:'completed',data:{id:'label_1',name:'approved label'},log_id:'log_1'}}
+  if(opt.method==='DELETE')return {};
+  throw Error('Unexpected '+path);
+ };
+ const accounts=await composioAccounts(cp,owner);assert.equal(accounts.length,1);const a=accounts[0];
+ await assert.rejects(()=>openComposio(cp,owner,{slug:'canva',managed:false},'https://example.com/'));
+ const link=await openComposio(cp,owner,{slug:'gmail',managed:true},'https://example.com/');assert.equal(link.accountId,'ca_new');assert.match(link.url,/connect.composio.dev/);
+ const raw={slug:'GMAIL_CREATE_LABEL',toolkit:{slug:'gmail'},input_parameters:{type:'object',properties:{name:{type:'string'}},required:['name']},tags:['writeHint']};
+ const tool=normalizeComposioTool(raw,a);assert.ok(tool.write);assert.equal(tool.provider,'composio');
+ assert.equal(normalizeComposioTool({...raw,slug:'GMAIL_LIST_LABELS',tags:['readOnlyHint']},a).write,false);
+ assert.equal(normalizeComposioTool({...raw,slug:'GMAIL_EXECUTE_CODE'},a),null);
+ assert.throws(()=>composioPayload(tool,{name:'x',secret:'bad'}));assert.throws(()=>composioPayload(tool,{}));
+ assert.equal(requests.filter(r=>r.path.endsWith('/execute')).length,0);
+ const result=await executeComposio(cp,owner,tool,{name:'approved label'},a);assert.equal(result.result.id,'label_1');
+ const pinned=requests.filter(r=>r.path==='/tool_router/session').at(-1).b;assert.deepEqual(pinned.connected_accounts,{gmail:['ca_owned']});assert.deepEqual(pinned.tools,{gmail:{enable:['GMAIL_CREATE_LABEL']}});
+ await assert.rejects(()=>executeComposio(cp,owner,tool,{name:'x'},{...a,providerSlug:'slack'}));
+ assert.equal(requests.filter(r=>r.path.endsWith('/execute')).length,1);
+});
