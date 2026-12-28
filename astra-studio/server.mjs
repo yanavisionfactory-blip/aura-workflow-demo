@@ -121,9 +121,9 @@ function validateWrite(step,p){
  if(step.op==='calendar.create'&&(!p.summary.trim()||!/[zZ]|[+-]\d\d:\d\d$/.test(p.start)||!/[zZ]|[+-]\d\d:\d\d$/.test(p.end)||!Number.isFinite(Date.parse(p.start))||Date.parse(p.end)<=Date.parse(p.start)))throw Error('Provide event title and valid start/end ISO times with time zone, and end after start.');
  if(step.op==='sheets.append'&&(!/^[\w-]+$/.test(p.spreadsheetId)||!p.range.trim()||!p.rows.trim()))throw Error('Enter spreadsheet ID, range, and rows.');
 }
-async function executeWrite(s,step,p){
+async function executeWrite(s,step,p,preflightConnection){
  if(!s.live)return {simulated:true,summary:'Demo approval recorded. Nothing was sent or changed.'};
- const c=await connectionFor(s,actions[step.op].slug);
+ const c=preflightConnection||await connectionFor(s,actions[step.op].slug);
  const send=(url,body,headers)=>proxy(s,c,url,'POST',body,headers);
  let result;
  if(step.op==='gmail.send'){
@@ -245,9 +245,10 @@ const server=http.createServer(async(req,res)=>{
    if(!step)throw Error('No step is awaiting a decision.');
    if(cmd==='approve'){
     if(r.status!=='approval'||step.status!=='approval'||b.stepId!==step.id||busy.has(r.id))throw Error('This approval is no longer current.');
-    const payload=normalizePreview(step,b.payload);if(r.live)validateWrite(step,payload);
+    const payload=normalizePreview(step,b.payload);let preflightConnection=null;if(r.live){validateWrite(step,payload);preflightConnection=await connectionFor(s,actions[step.op].slug);}
+    if(r.status!=='approval'||step.status!=='approval'||busy.has(r.id))throw Error('This approval is no longer current.');
     step.preview=payload;step.status='executing';r.status='running';event(s,r,'User approved exact payload: '+step.title,'approval');busy.add(r.id);
-    void (async()=>{try{step.output=await executeWrite({...s,live:r.live},step,payload);step.status='completed';event(s,r,'Approved action '+(r.live?'confirmed by provider':'simulated')+'.','success')}catch(e){step.status='uncertain';step.error=clean(e.message,300);r.status='blocked';event(s,r,step.error+' Verify provider before re-running.','error')}finally{busy.delete(r.id);save(s);if(r.status==='running')void advance(s,r)}})();
+    void (async()=>{try{step.output=await executeWrite({...s,live:r.live},step,payload,preflightConnection);step.status='completed';event(s,r,'Approved action '+(r.live?'confirmed by provider':'simulated')+'.','success')}catch(e){step.status='uncertain';step.error=clean(e.message,300);r.status='blocked';event(s,r,step.error+' Verify provider before re-running.','error')}finally{busy.delete(r.id);save(s);if(r.status==='running')void advance(s,r)}})();
     return json(res,200,r);
    }
    if(cmd==='reject'||cmd==='skip'){
