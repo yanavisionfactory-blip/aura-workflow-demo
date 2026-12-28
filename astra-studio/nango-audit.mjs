@@ -1,31 +1,31 @@
 // Conservative catalog matching: never infer OAuth from a similar product name or missing setup.
 const id=/^[a-z0-9][a-z0-9_-]{0,159}$/i;
 const norm=s=>String(s||'').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]/g,'');
-const mcpBase=s=>String(s||'').replace(/\s*\(MCP(?: OAuth)?\)\s*$/i,'').replace(/[-_ ]mcp(?:[-_ ]oauth)?$/i,'');
+const mcpBase=s=>String(s||'').replace(/\s*\(MCP(?: OAuth| EU| US)?\)\s*$/i,'').replace(/[-_ ]mcp(?:[-_ ](?:oauth|eu|us))?$/i,'');
 // DCR explicitly documented in provider guides, not inferred merely from the MCP label.
-export const documentedDcr=new Set('canva-mcp attio-mcp digits-mcp linear-mcp neon-mcp scrollstash-mcp aggregate-mcp cloudflare-mcp pleo-mcp dualentry-mcp pandadoc-mcp clay-mcp metaview-mcp wispr-flow-mcp hail-mcp notion-mcp inboxapp-mcp superhuman-mcp attentive-mcp sentry-mcp circleback-mcp faraday-mcp wordpress-mcp crustdata-mcp spotdraft-mcp productnow-mcp shuffle-mcp braze-mcp sanity-mcp fuse-mcp famulor-mcp paximal-mcp supabase-mcp-oauth netlify-mcp'.split(' '));
+export const documentedDcr=new Set('canva-mcp attio-mcp digits-mcp linear-mcp neon-mcp scrollstash-mcp aggregate-mcp cloudflare-mcp pleo-mcp dualentry-mcp pandadoc-mcp clay-mcp metaview-mcp wispr-flow-mcp hail-mcp notion-mcp inboxapp-mcp superhuman-mcp attentive-mcp sentry-mcp circleback-mcp faraday-mcp wordpress-mcp crustdata-mcp spotdraft-mcp productnow-mcp shuffle-mcp braze-mcp sanity-mcp fuse-mcp famulor-mcp paximal-mcp supabase-mcp-oauth netlify-mcp airtable-mcp amplitude-mcp amplitude-mcp-eu dropbox-mcp granola-mcp hex-mcp monday-mcp raindrop-mcp'.split(' '));
 const aliases={googlemail:'gmail',githubuseroauth:'github',jiraoauth:'jira',slackv2:'slack',wordpresscom:'wordpress'};
 const canon=s=>{const k=norm(s);return aliases[k]||k};
-export function nangoEntry(raw){
+export function nangoEntry(raw,registration={}){
  const provider=String(raw?.name||'');if(!id.test(provider)||!raw.display_name)return null;
  const name=String(raw.display_name).slice(0,160),auth=String(raw.auth_mode||'').slice(0,50),setup=String(raw.setup?.type||'unknown');
  const oauth=/oauth|^app$/i.test(auth)&&!/client.?cred/i.test(auth),credential=/key|basic|token|password|jwt|bearer|signature|custom/i.test(auth),mcp=/mcp/i.test(provider)||/\(mcp/i.test(name);
  let mode='unknown';
  if(setup==='nango-managed-app'&&oauth)mode='managed_oauth';
- else if(setup==='none'&&oauth&&documentedDcr.has(provider))mode='documented_dcr';
+ else if(setup==='none'&&oauth&&(registration.client_registration==='dynamic'||documentedDcr.has(provider)))mode='documented_dcr';
  else if(setup==='none'&&oauth&&mcp)mode='automatic_oauth_candidate';
  else if(setup==='none'&&credential)mode='user_credentials';
  else if(setup==='required')mode='developer_setup';
  else if(setup==='none'&&/^(?:none|no_auth|unauthenticated)$/i.test(auth))mode='no_auth';
  return {provider,name,auth,setup,mode,mcp,toolCount:Number(raw.function_counts?.tool)||0,docs:'https://www.nango.dev/docs/api-integrations/'+provider};
 }
-export async function scanNango(fetchPage,onProgress=()=>{}){
+export async function scanNango(fetchPage,onProgress=()=>{},registrationByProvider=new Map()){
  const entries=new Map();let expected=null,pages=0,warnings=[];
  for(let page=0;page<100;page++){
   const res=await fetchPage(new URLSearchParams({page:String(page),limit:'100'}));pages++;
   if(!Array.isArray(res.data)||!Number.isInteger(res.pagination?.total)){warnings.push('Invalid Nango catalog pagination');break}
   if(expected!==null&&expected!==res.pagination.total)warnings.push('Nango total changed during scan');expected=res.pagination.total;
-  for(const raw of res.data){const a=nangoEntry(raw);if(a){if(entries.has(a.provider))warnings.push('Duplicate Nango provider: '+a.provider);entries.set(a.provider,a)}else warnings.push('Invalid Nango entry')}
+  for(const raw of res.data){const a=nangoEntry(raw,registrationByProvider.get(raw.name));if(a){if(entries.has(a.provider))warnings.push('Duplicate Nango provider: '+a.provider);entries.set(a.provider,a)}else warnings.push('Invalid Nango entry')}
   onProgress({collected:entries.size,expected,pages});if(entries.size===expected)break;if(!res.data.length)break;
  }
  return {generatedAt:new Date().toISOString(),entries:[...entries.values()],expected,pages,complete:entries.size===expected&&!warnings.length,warnings:warnings.slice(0,20)};

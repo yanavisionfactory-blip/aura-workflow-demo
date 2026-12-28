@@ -177,7 +177,7 @@ async function refreshCatalogAudit(){
  await auditScan;
 }
 // Nango and Pipedream catalog scan is read-only. Configuration happens lazily on a user's Connect click.
-const nangoAuditFile=path.join(DATA,'nango-audit-v1.json');
+const nangoAuditFile=path.join(DATA,'nango-audit-v2.json');
 let nangoAudit=null,nangoScan=null,nangoProgress={phase:'waiting'},nangoRows=new Map();
 function setNangoReport(report){nangoAudit=report;nangoRows=new Map(report.rows.map(r=>[r.slug,r]))}
 try{const saved=JSON.parse(fs.readFileSync(nangoAuditFile,'utf8'));if(saved.complete&&Array.isArray(saved.rows)){setNangoReport(saved);nangoProgress={phase:'ready'}}}catch{}
@@ -185,7 +185,8 @@ async function refreshNangoAudit(){
  if(!nangoReady||!catalogAudit?.coverage?.all?.complete||nangoScan)return;
  nangoProgress={phase:'scanning Nango'};
  nangoScan=(async()=>{try{
-   const scanned=await scanNango(p=>ng('/catalog?'+p),p=>{nangoProgress={phase:'scanning Nango',...p}});
+   let registration=new Map();try{const providers=await ng('/providers');registration=new Map((providers.data||[]).map(p=>[p.name,{client_registration:p.client_registration}]));}catch{}
+   const scanned=await scanNango(p=>ng('/catalog?'+p),p=>{nangoProgress={phase:'scanning Nango',...p}},registration);
    const report=reconcile(catalogAudit.rows,scanned);
    if(report.complete){setNangoReport(report);fs.writeFileSync(nangoAuditFile+'.tmp',JSON.stringify(report),{mode:0o600});fs.renameSync(nangoAuditFile+'.tmp',nangoAuditFile)}
    else if(!nangoAudit)setNangoReport(report);
@@ -193,7 +194,8 @@ async function refreshNangoAudit(){
  }catch(e){nangoProgress={phase:'failed',error:clean(e.message,180)}}finally{nangoScan=null}})();
  await nangoScan;
 }
-const provisionLocks=new Map();
+const provisionLocks=new Map(),connectLimits=new Map();
+function reserveConnect(user){const now=Date.now();let a=connectLimits.get(user)||[];a=a.filter(t=>now-t<3600000);if(a.length>=12)throw Error('Hourly connection setup limit reached. Try again later.');a.push(now);connectLimits.set(user,a);if(connectLimits.size>5000)for(const [k,v] of connectLimits)if(v.every(t=>now-t>=3600000))connectLimits.delete(k)}
 function eligibleNangoOptions(slug){if(!nangoAudit?.complete)return [];return (nangoRows.get(slug)?.matches||[]).filter(p=>['documented_dcr','managed_oauth','user_credentials'].includes(p.mode))}
 async function provisionNango(p){
  // Reuse an existing provider configuration; never create a config for a client-supplied arbitrary provider.
@@ -525,7 +527,7 @@ const server=http.createServer(async(req,res)=>{
   if(p==='/api/connect'&&m==='POST'){
    if(!session.authenticated)throw Error('Sign in with Google to connect accounts.');
    const b=await reqBody(req),slug=clean(b.slug,160);
-   if(!validSlug(slug))throw Error('Invalid integration.');
+   if(!validSlug(slug))throw Error('Invalid integration.');reserveConnect(enduser(s));
    if(b.provider==='pipedream'){
     const app=await pdApp(slug);
     if(!app.pipedream)throw Error('This integration does not use account authorization.');
