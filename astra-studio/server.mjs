@@ -1,3 +1,4 @@
+import {clerkIdentity,chooseWorkspace,clerkFrontendDomain} from './clerk-identity.mjs';
 import {safeLogoUrl,seedLogos,scanRegistryLogos} from './app-logos.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -19,7 +20,9 @@ const origin=(env.ASTRA_PUBLIC_ORIGIN||'').replace(/\/$/,'');
 const clientId=env.GOOGLE_CLIENT_ID||'',clientSecret=env.GOOGLE_CLIENT_SECRET||'';
 const publicSignin=env.ASTRA_ALLOW_PUBLIC_SIGNIN==='true';
 const allowedEmails=new Set((env.ASTRA_ALLOWED_EMAILS||'').toLowerCase().split(',').map(x=>x.trim()).filter(Boolean));
-const authReady=!!(clientId&&clientSecret&&/^https:\/\/[^/]+$/.test(origin)&&(publicSignin||allowedEmails.size));
+const clerkMode=env.ASTRA_AUTH_MODE==='clerk',clerkKey=env.CLERK_PUBLISHABLE_KEY||'',clerkSecret=env.CLERK_SECRET_KEY||'',clerkDomain=clerkFrontendDomain(clerkKey);
+const clerkReady=!!(clerkMode&&clerkDomain&&clerkSecret.startsWith('sk_live_')&&/^https:\/\/[^/]+$/.test(origin)&&(publicSignin||allowedEmails.size));
+const authReady=clerkMode?clerkReady:!!(clientId&&clientSecret&&/^https:\/\/[^/]+$/.test(origin)&&(publicSignin||allowedEmails.size));
 const liveReady=!!env.OPENAI_API_KEY&&authReady;
 const redirectUri=origin+'/api/auth/google/callback';
 const eligible=email=>publicSignin||allowedEmails.has(email);
@@ -38,17 +41,52 @@ const workspacePath=id=>path.join(DATA,id+'.json');
 const setCookie=(req,res,id,isAuth=false)=>res.setHeader('Set-Cookie','astra_session='+id+'.'+hash(id)+'; HttpOnly; SameSite=Lax; Path=/; Max-Age='+(isAuth?43200:2592000)+(origin||req.headers['x-forwarded-proto']==='https'?'; Secure':''));
 function getWorkspace(id){try{return files.get(id)||JSON.parse(fs.readFileSync(workspacePath(id),'utf8'))}catch{return null}}
 function save(s){files.set(s.id,s);const dest=workspacePath(s.id);fs.writeFileSync(dest+'.tmp',JSON.stringify(s),{mode:0o600});fs.renameSync(dest+'.tmp',dest)}
-function readSession(req,res){
+function readLegacySession(req,res){
  const cookie=(req.headers.cookie||'').split('; ').find(x=>x.startsWith('astra_session='))?.slice(14)||'';
  const [id,sig]=cookie.split('.');let s;
  if(id&&/^[0-9a-f-]{36}$/.test(id)&&sig&&timing(sig,hash(id))){
-  try{const auth=JSON.parse(fs.readFileSync(sessionPath(id),'utf8'));if(auth.expiresAt>Date.now()&&authReady&&eligible(auth.email)&&/^u-[a-f0-9]{64}$/.test(auth.workspaceId)){s=getWorkspace(auth.workspaceId);if(s?.user?.email===auth.email){s.live=liveReady;return {s,sessionId:id,authenticated:true}}}}catch{}
+  try{const auth=JSON.parse(fs.readFileSync(sessionPath(id),'utf8'));if(auth.expiresAt>Date.now()&&authReady&&!clerkMode&&eligible(auth.email)&&/^u-[a-f0-9]{64}$/.test(auth.workspaceId)){s=getWorkspace(auth.workspaceId);if(s?.user?.email===auth.email){s.live=liveReady;return {s,sessionId:id,authenticated:true}}}}catch{}
   s=getWorkspace(id);
   // Legacy access-code sessions are deliberately invalidated, never promoted or exposed.
   if(s?.live||s?.user)s=null;
  }
  if(!s){s=newSession();setCookie(req,res,s.id);save(s)}
  return {s,sessionId:s.id,authenticated:false};
+}
+let clerkBackend=null;
+const clerkProfiles=new Map();
+async function getClerkBackend(){
+ if(!clerkBackend)clerkBackend=import('@clerk/backend').then(({createClerkClient})=>createClerkClient({secretKey:clerkSecret,publishableKey:clerkKey})).catch(e=>{clerkBackend=null;throw e});
+ return clerkBackend;
+}
+function clerkWorkspace(identity){
+ const binding=path.join(DATA,'clerk-binding-'+hashValue(identity.clerkId)+'.json');
+ let id;try{id=JSON.parse(fs.readFileSync(binding,'utf8')).workspaceId}catch{}
+ if(id&&!/^u-[a-f0-9]{64}$/.test(id))throw Error('Invalid account binding.');
+ if(!id)id=chooseWorkspace(identity,secret,getWorkspace);
+ let s=getWorkspace(id)||{id,runs:[],createdAt:now()};
+ if(s.user?.clerkId&&s.user.clerkId!==identity.clerkId)throw Error('Account already linked.');
+ if(s.user?.sub&&!s.user.clerkId&&s.user.sub!==identity.googleSub)throw Error('Original identity not verified.');
+ const user={sub:s.user?.sub||identity.clerkId,clerkId:identity.clerkId,email:identity.email,name:identity.name};
+ if(JSON.stringify(s.user)!==JSON.stringify(user)||s.live!==liveReady){s.user=user;s.live=liveReady;save(s)}
+ if(!fs.existsSync(binding))fs.writeFileSync(binding,JSON.stringify({workspaceId:id}),{mode:0o600,flag:'wx'});
+ return s;
+}
+async function readSession(req,res){
+ if(!clerkMode)return readLegacySession(req,res);
+ const token=req.headers.authorization;
+ if(!token)return readLegacySession(req,res);
+ if(!clerkReady||typeof token!=='string'||!/^Bearer [A-Za-z0-9_.-]{20,16000}$/.test(token))throw Object.assign(Error('Sign in to your AURA account.'),{status:401});
+ try{
+  const client=await getClerkBackend();
+  const authRequest=new Request(origin+req.url,{method:req.method,headers:{Authorization:token}});
+  const result=await client.authenticateRequest(authRequest,{acceptsToken:'session_token',authorizedParties:[origin]});
+  if(!result.isAuthenticated)throw Error('Invalid session.');
+  const auth=result.toAuth();if(!auth.userId||!auth.sessionId||auth.sessionClaims?.azp!==origin||auth.sessionClaims?.sts==='pending')throw Error('Invalid session.');
+  let cached=clerkProfiles.get(auth.userId);
+  if(!cached||cached.until<Date.now()){const identity=clerkIdentity(await client.users.getUser(auth.userId));if(!identity||!eligible(identity.email))throw Error('Verified email required.');cached={identity,until:Date.now()+30000};clerkProfiles.set(auth.userId,cached);if(clerkProfiles.size>2000)for(const [k,v] of clerkProfiles)if(v.until<Date.now())clerkProfiles.delete(k)}
+  return {s:clerkWorkspace(cached.identity),sessionId:auth.sessionId,authenticated:true,clerk:true};
+ }catch(e){console.warn('Clerk session rejected');throw Object.assign(Error('Your session could not be verified. Please sign in again.'),{status:401})}
 }
 function establishSession(req,res,identity){
  const workspaceId='u-'+hashValue('google:'+identity.sub+':'+secret);
@@ -491,7 +529,7 @@ function customerMessage(value){
  if(/insufficient_quota|API credits or quota|rate-limited by OpenAI/i.test(message))return 'Workflow execution is temporarily unavailable. Please try again later.';
  return message.replace(/\bAstra\b/g,'AURA').replace(/\b(?:Composio|Nango|Pipedream|OpenAI)\b/gi,'connection service');
 }
-function publicState(s){return {live:s.live,liveReady,authReady,user:s.user?{email:s.user.email,name:s.user.name}:null,runs:s.runs.map(({id,name,status,live,createdAt,updatedAt})=>({id,name,status,live,createdAt,updatedAt}))}}
+function publicState(s){return {live:s.live,liveReady,authReady,authMode:clerkMode?'clerk':'google',user:s.user?{email:s.user.email,name:s.user.name}:null,runs:s.runs.map(({id,name,status,live,createdAt,updatedAt})=>({id,name,status,live,createdAt,updatedAt}))}}
 function runFor(s,id){const r=s.runs.find(r=>r.id===id);if(!r)throw Object.assign(Error('Workflow not found.'),{status:404});return r}
 function reqBody(req){return new Promise((resolve,reject)=>{let b='';req.on('data',c=>{b+=c;if(b.length>100000){reject(Error('Request too large.'));req.destroy()}});req.on('end',()=>{try{resolve(JSON.parse(b||'{}'))}catch{reject(Error('Invalid request.'))}});req.on('error',reject)})}
 function json(res,status,data){res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(data))}
@@ -506,10 +544,12 @@ const server=http.createServer(async(req,res)=>{
   if(p==='/'&&m==='GET'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY'});return res.end(frontend)}
   if(!p.startsWith('/api/'))return json(res,404,{error:'Not found'});
   if(m!=='GET'){const origin=req.headers.origin,host=req.headers['x-forwarded-host']||req.headers.host;if(origin&&new URL(origin).host!==host)return json(res,403,{error:'Origin not allowed'});if(!String(req.headers['content-type']).includes('application/json'))return json(res,415,{error:'JSON required'})}
-  const session=readSession(req,res),s=session.s;
+  if(p==='/api/auth/config'&&m==='GET')return json(res,200,{mode:clerkMode?'clerk':'google',ready:authReady,...(clerkReady?{publishableKey:clerkKey,frontendDomain:clerkDomain}:{})});
+  const session=await readSession(req,res),s=session.s;
   if(p==='/api/state'&&m==='GET')return json(res,200,publicState(s));
   if(p==='/api/unlock'&&m==='POST')return json(res,410,{error:'Access codes have been retired. Sign in to your AURA account.'});
   if(p==='/api/auth/google/start'&&m==='GET'){
+   if(clerkMode)return redirect(res,'/');
    if(!authReady)return failAuth(res,'Account sign-in is temporarily unavailable.');
    const next=u.searchParams.get('next')==='market'?'market':'home';
    const selected=clean(u.searchParams.get('app'),160),app=next==='market'&&validSlug(selected)?selected:'';
@@ -520,6 +560,7 @@ const server=http.createServer(async(req,res)=>{
    return redirect(res,authorizationUrl(clientId,redirectUri,state,nonce,verifier));
   }
   if(p==='/api/auth/google/callback'&&m==='GET'){
+   if(clerkMode)return redirect(res,'/');
    const pending=s.oauth;delete s.oauth;save(s);
    if(!authReady||!pending||pending.expiresAt<Date.now()||!same(u.searchParams.get('state'),pending.state)||u.searchParams.has('error')||!u.searchParams.get('code'))return failAuth(res,'Sign-in was cancelled or expired. Please try again.');
    try{const identity=await exchangeGoogleCode({code:u.searchParams.get('code'),clientId,clientSecret,redirectUri,verifier:pending.verifier,nonce:pending.nonce});if(!eligible(identity.email))return failAuth(res,'This account is not authorized for the pilot.');
@@ -527,7 +568,7 @@ const server=http.createServer(async(req,res)=>{
    }catch(err){return failAuth(res,err.message)}
   }
   if(p==='/api/auth/logout'&&m==='POST'){
-   if(session.authenticated)try{fs.unlinkSync(sessionPath(session.sessionId))}catch{}
+   if(session.authenticated&&!session.clerk)try{fs.unlinkSync(sessionPath(session.sessionId))}catch{}
    const guest=newSession();save(guest);setCookie(req,res,guest.id);return json(res,200,publicState(guest));
   }
   if(p==='/api/catalog-audit'&&m==='GET'){

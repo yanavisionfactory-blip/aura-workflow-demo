@@ -316,3 +316,15 @@ test('account-first onboarding preserves explicit guest demo and resumes the sel
  assert.match(html,/if\(!state.user\)return rememberSignIn\(x\)/);assert.match(html,/if\(x\)connectDialog\(x\)/);
  assert.match(html,/Sign in to connect/);assert.match(html,/My account/);
 });
+
+test('Clerk identity migration is tied to a verified exact Google subject and new Clerk IDs',async()=>{
+ const {clerkIdentity,chooseWorkspace,clerkFrontendDomain}=await import('./clerk-identity.mjs');
+ const {hashValue}=await import('./auth.mjs'),secret='test-secret',old='u-'+hashValue('google:123:'+secret);
+ const user={id:'user_test123',primaryEmailAddressId:'em1',emailAddresses:[{id:'em1',emailAddress:'test@example.com',verification:{status:'verified'}}],externalAccounts:[{provider:'google',providerUserId:'123',verification:{status:'verified'}}]};
+ const identity=clerkIdentity(user);assert.equal(identity.googleSub,'123');
+ assert.equal(chooseWorkspace(identity,secret,id=>id===old?{user:{sub:'123'}}:null),old);
+ const unlinked=clerkIdentity({...user,externalAccounts:[]});assert.notEqual(chooseWorkspace(unlinked,secret,id=>id===old?{user:{sub:'123',email:'test@example.com'}}:null),old);
+ assert.notEqual(chooseWorkspace(identity,secret,id=>id===old?{user:{sub:'123',clerkId:'user_different'}}:null),old);
+ assert.equal(clerkIdentity({...user,emailAddresses:[{id:'em1',emailAddress:'test@example.com',verification:{status:'unverified'}}]}),null);
+ assert.equal(clerkFrontendDomain('pk_live_'+Buffer.from('clerk.studio.example.com$').toString('base64')),'clerk.studio.example.com');assert.equal(clerkFrontendDomain('pk_test_'+Buffer.from('test.clerk.accounts.dev$').toString('base64')),null);
+});
