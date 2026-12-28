@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {scanRegistry,buildSearchIndex,verifySearchCoverage,auditCSV} from './catalog-audit.mjs';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {mkdtemp,rm,writeFile,readFile} from 'node:fs/promises';
@@ -7,7 +8,7 @@ import path from 'node:path';
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 const cwd=new URL('.',import.meta.url);
 async function start(data,port,extra={},args=[]){
- const proc=spawn(process.execPath,[...args,'server.mjs'],{cwd,env:{...process.env,ASTRA_DATA_DIR:data,PORT:String(port),ASTRA_SESSION_SECRET:'test-secret',OPENAI_API_KEY:'',GOOGLE_CLIENT_ID:'',GOOGLE_CLIENT_SECRET:'',ASTRA_PUBLIC_ORIGIN:'',ASTRA_ALLOW_PUBLIC_SIGNIN:'false',...extra},stdio:'ignore'});
+ const proc=spawn(process.execPath,[...args,'server.mjs'],{cwd,env:{...process.env,ASTRA_DATA_DIR:data,PORT:String(port),ASTRA_SESSION_SECRET:'test-secret',ASTRA_DISABLE_CATALOG_AUDIT:'true',OPENAI_API_KEY:'',GOOGLE_CLIENT_ID:'',GOOGLE_CLIENT_SECRET:'',ASTRA_PUBLIC_ORIGIN:'',ASTRA_ALLOW_PUBLIC_SIGNIN:'false',...extra},stdio:'ignore'});
  const base='http://127.0.0.1:'+port;for(let i=0;i<50;i++){try{if((await fetch(base+'/health')).ok)return {proc,base}}catch{}await wait(100)}proc.kill();throw Error('Test server failed to start');
 }
 function client(base){
@@ -117,4 +118,22 @@ test('Google OIDC, Nango-first multi-tool execution, Pipedream fallback, and ext
   assert.equal((await call('/api/auth/logout',{})).data.live,false);assert.equal((await call('/api/state')).data.live,false);
   assert.equal((await login(call,'user-one','tester@example.com')).runs.length,2);
  }finally{proc.kill();await wait(100);await rm(data,{recursive:true,force:true})}
+});
+
+test('full directory audit walks every page, reconciles actions/triggers, and verifies each exact registry slug',async()=>{
+ const apps=[
+ {name_slug:'canva',name:'Canva',auth_type:'oauth',oauth_app_id:'metadata-only',categories:['Design','Productivity'],custom_fields_json:'[]',actions:true,triggers:true},
+ {name_slug:'canva_enterprise',name:'Canva Enterprise',auth_type:'oauth',categories:['Design'],actions:true},
+ {name_slug:'rare_key_app',name:'Rare Key App',auth_type:'keys',custom_fields_json:JSON.stringify([{label:'API Key',default:'MUST_NOT_LEAK'}]),categories:['Developer Tools'],actions:false,triggers:true},
+ {name_slug:'public_tool',name:'Public Tool',auth_type:'none',categories:['Developer Tools']},
+ {name_slug:'unclassified',name:'Unclassified',auth_type:null},
+ {name_slug:'app_xyz',name:'=Formula',auth_type:'keys',actions:true}
+ ];
+ const seen=[];
+ const fetchPage=async p=>{seen.push(p.toString());let list=apps;if(p.has('has_actions'))list=list.filter(a=>a.actions);if(p.has('has_triggers'))list=list.filter(a=>a.triggers);
+  const start=Number(p.get('after')||0),end=Math.min(start+2,list.length);return {data:list.slice(start,end),page_info:{total_count:list.length,end_cursor:end<list.length?String(end):null}}};
+ const r=await scanRegistry(fetchPage,{pageSize:2});assert.equal(r.complete,true);assert.equal(r.rows.length,6);assert.deepEqual(r.coverage.all,{collected:6,expected:6,pages:3,complete:true,duplicates:0});assert.equal(r.counts.oauth_client_listed,1);assert.equal(r.counts.oauth_client_not_listed,1);assert.equal(r.counts.credentials_required,2);assert.equal(r.counts.no_account_auth,1);assert.equal(r.counts.unknown,1);assert.equal(r.counts.actions,3);assert.equal(r.counts.triggers,2);assert.ok(seen.some(x=>x.includes('after=2')));
+ const idx=buildSearchIndex(r);assert.equal((await verifySearchCoverage(r,idx)).found,6);assert.equal(idx.search('canva_enterprise').entries[0].slug,'canva_enterprise');assert.equal(idx.search('Canva','Productivity').total,1);assert.equal(idx.search('rare key').entries[0].slug,'rare_key_app');assert.equal(idx.search('').total,6);assert.equal(idx.search('','',0,2).next,'catalog:2');
+ assert.ok(!JSON.stringify(r).includes('MUST_NOT_LEAK'));assert.ok(!JSON.stringify(r).includes('metadata-only'));assert.match(auditCSV(r),/'=Formula/);
+ const partial=await scanRegistry(async p=>({data:apps.slice(0,2),page_info:{total_count:8,end_cursor:'repeated'}}),{pageSize:2});assert.equal(partial.complete,false);assert.equal(buildSearchIndex(partial),null);
 });

@@ -4,6 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {appEntry,normalizeAction,actionPayload,configuredProps,safeResult} from './pipedream.mjs';
+import {scanRegistry,buildSearchIndex,verifySearchCoverage,auditCSV} from './catalog-audit.mjs';
 import {randomToken,hashValue,same,authorizationUrl,exchangeGoogleCode} from './auth.mjs';
 const dir=path.dirname(fileURLToPath(import.meta.url));
 const env=process.env;
@@ -150,6 +151,40 @@ function assignConnections(steps,list,registry={}){for(const step of steps){cons
 // Registry searches are independent of Astra billing, cached and bounded.
 // Never accept a URL or an action definition from the browser/model.
 const PD_APPS='https://api.pipedream.com/v1/connect/apps',registryCache=new Map();
+const auditFile=path.join(DATA,'catalog-audit-v1.json');
+let catalogAudit=null,auditIndex=null,auditScan=null,auditProgress={phase:'waiting',collected:0};
+try{const saved=JSON.parse(fs.readFileSync(auditFile,'utf8'));if(saved?.coverage?.all?.complete&&Array.isArray(saved.rows)){catalogAudit=saved;auditIndex=buildSearchIndex(saved);auditProgress={phase:'ready',collected:saved.rows.length}}}catch{}
+async function refreshCatalogAudit(){
+ if(!pdReady||auditScan||env.ASTRA_DISABLE_CATALOG_AUDIT==='true')return;
+ auditProgress={phase:'starting',collected:0};
+ auditScan=(async()=>{
+  try{
+   const report=await scanRegistry(async params=>{
+    // Only public catalog metadata; never creates accounts/tokens for end users, runs actions, or requests user data.
+    for(let retry=0;retry<3;retry++){try{return await pd(PD_APPS+'?'+params)}catch(err){if(![429,502,503,504].includes(err.providerStatus)||retry===2)throw err;await sleep(5000*(retry+1));}}
+   },{pageSize:100,pagePauseMs:140,onProgress:p=>{auditProgress=p}});
+   const index=buildSearchIndex(report);
+   auditProgress={phase:'checking search',collected:report.rows.length};
+   report.searchCoverage=await verifySearchCoverage(report,index);
+   // Keep a complete previous full index if a later scan is interrupted; report the attempted scan honestly.
+   catalogAudit=report;
+   if(index){auditIndex=index;fs.writeFileSync(auditFile+'.tmp',JSON.stringify(report),{mode:0o600});fs.renameSync(auditFile+'.tmp',auditFile)}
+   auditProgress={phase:report.complete?'ready':'incomplete',collected:report.rows.length};
+  }catch(err){auditProgress={phase:'failed',error:clean(err.message,200),collected:catalogAudit?.rows?.length||0}}
+  finally{auditScan=null}
+ })();
+ await auditScan;
+}
+function marketplaceFromIndex(q,after,category){
+ if(!auditIndex||after&&!/^catalog:\d{1,6}$/.test(after))return null;
+ const offset=after?Number(after.slice(8)):0;
+ return auditIndex.search(searchQuery(q),category,offset,36);
+}
+function auditSummary(){
+ if(!catalogAudit)return {progress:auditProgress,running:!!auditScan,report:null};
+ const {rows,...report}=catalogAudit;return {progress:auditProgress,running:!!auditScan,report};
+}
+
 async function cached(key,load,ttl=180000){
  const hit=registryCache.get(key);if(hit&&hit.expires>Date.now())return hit.value;
  if(registryCache.size>=240)registryCache.delete(registryCache.keys().next().value);
@@ -359,10 +394,12 @@ function runFor(s,id){const r=s.runs.find(r=>r.id===id);if(!r)throw Object.assig
 function reqBody(req){return new Promise((resolve,reject)=>{let b='';req.on('data',c=>{b+=c;if(b.length>100000){reject(Error('Request too large.'));req.destroy()}});req.on('end',()=>{try{resolve(JSON.parse(b||'{}'))}catch{reject(Error('Invalid request.'))}});req.on('error',reject)})}
 function json(res,status,data){res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(data))}
 const frontend=fs.readFileSync(path.join(dir,'index.html'),'utf8');
+const auditFrontend=fs.readFileSync(path.join(dir,'catalog-audit.html'),'utf8');
 const server=http.createServer(async(req,res)=>{
  try{
   const u=new URL(req.url,'http://localhost');const p=u.pathname,m=req.method;
   if(p==='/health')return json(res,200,{ok:true,service:'astra-studio'});
+  if(p==='/catalog-audit'&&m==='GET'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY'});return res.end(auditFrontend)}
   if(p==='/'&&m==='GET'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY'});return res.end(frontend)}
   if(!p.startsWith('/api/'))return json(res,404,{error:'Not found'});
   if(m!=='GET'){const origin=req.headers.origin,host=req.headers['x-forwarded-host']||req.headers.host;if(origin&&new URL(origin).host!==host)return json(res,403,{error:'Origin not allowed'});if(!String(req.headers['content-type']).includes('application/json'))return json(res,415,{error:'JSON required'})}
@@ -387,10 +424,25 @@ const server=http.createServer(async(req,res)=>{
    if(session.authenticated)try{fs.unlinkSync(sessionPath(session.sessionId))}catch{}
    const guest=newSession();save(guest);setCookie(req,res,guest.id);return json(res,200,publicState(guest));
   }
+  if(p==='/api/catalog-audit'&&m==='GET'){
+   if(!session.authenticated)return json(res,401,{error:'Sign in to AURA to review catalog coverage.'});
+   return json(res,200,auditSummary());
+  }
+  if(p==='/api/catalog-audit/rows'&&m==='GET'){
+   if(!session.authenticated)return json(res,401,{error:'Sign in to AURA first.'});
+   const q=clean(u.searchParams.get('q'),100).toLowerCase(),status=clean(u.searchParams.get('status'),70),offset=Math.min(100000,Math.max(0,Number.parseInt(u.searchParams.get('offset')||'0',10)||0));
+   const matched=(catalogAudit?.rows||[]).filter(r=>(!q||[r.name,r.slug,r.category].join(' ').toLowerCase().includes(q))&&(!status||r.authClass===status||(status==='no_actions'&&r.hasActions===false)||(status==='no_triggers'&&r.hasTriggers===false)));
+   return json(res,200,{entries:matched.slice(offset,offset+100).map(({app,featuredWeight,...r})=>r),total:matched.length,offset,next:offset+100<matched.length?offset+100:null});
+  }
+  if(p==='/api/catalog-audit.csv'&&m==='GET'){
+   if(!session.authenticated)return json(res,401,{error:'Sign in to AURA first.'});
+   if(!catalogAudit)return json(res,503,{error:'Catalog scan is still running.'});
+   res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="aura-catalog-audit.csv"','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});return res.end(auditCSV(catalogAudit));
+  }
   if(p==='/api/catalog'&&m==='GET'){
    const q=clean(u.searchParams.get('q'),100).trim(),after=clean(u.searchParams.get('after'),300),category=clean(u.searchParams.get('category'),80);
    let entries=catalog.map(x=>({...x,nangoIntegrations:[],pipedream:false,registry:false})),remoteError=null,next=null,total=null,dynamic=false;
-   if(pdReady){try{const result=await pdApps(q,after,category,false,!s.user);entries=result.entries;next=result.next;total=result.total;dynamic=true;}catch(e){remoteError=e.message}}
+   if(pdReady){try{const result=marketplaceFromIndex(q,after,category)||await pdApps(q,after,category,false,!s.user);entries=result.entries;next=result.next;total=result.total;dynamic=true;}catch(e){remoteError=e.message}}
    if(!dynamic){if(after)entries=[];else entries=entries.filter(x=>appMatches(x,searchQuery(q))&&(!category||x.category===category))}
    if(s.user&&nangoReady){try{for(const a of await nangoIntegrations()){
     const slug=canonicalSlug(a.provider||a.key);let x=entries.find(x=>integrationMatches(a,x));
@@ -493,3 +545,9 @@ const server=http.createServer(async(req,res)=>{
  }catch(e){return json(res,e.status||400,{error:clean(e.message,400)})}
 });
 server.listen(Number(env.PORT||3000),'::',()=>console.log('Astra Studio listening on port '+(env.PORT||3000)));
+
+if(pdReady&&env.ASTRA_DISABLE_CATALOG_AUDIT!=='true'){
+ const stale=()=>!catalogAudit?.generatedAt||Date.now()-Date.parse(catalogAudit.generatedAt)>24*60*60*1000;
+ if(stale())setTimeout(()=>void refreshCatalogAudit(),1800).unref();
+ setInterval(()=>{if(stale())void refreshCatalogAudit()},60*60*1000).unref();
+}
