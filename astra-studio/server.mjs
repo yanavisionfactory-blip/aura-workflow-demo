@@ -159,7 +159,7 @@ function assignConnections(steps,list,registry={}){for(const step of steps){cons
 // Never accept a URL or an action definition from the browser/model.
 const PD_APPS='https://api.pipedream.com/v1/connect/apps',registryCache=new Map();
 const auditFile=path.join(DATA,'catalog-audit-v2.json');
-let catalogAudit=null,auditIndex=null,auditScan=null,auditProgress={phase:'waiting',collected:0};
+let catalogAudit=null,auditIndex=null,oauthIndexes={},auditScan=null,auditProgress={phase:'waiting',collected:0};
 try{const saved=JSON.parse(fs.readFileSync(auditFile,'utf8'));if(saved?.coverage?.all?.complete&&Array.isArray(saved.rows)){catalogAudit=saved;auditIndex=buildSearchIndex(saved);auditProgress={phase:'ready',collected:saved.rows.length}}}catch{}
 async function refreshCatalogAudit(){
  if(!pdReady||auditScan||env.ASTRA_DISABLE_CATALOG_AUDIT==='true')return;
@@ -199,6 +199,10 @@ function rebuildMarketplaceIndex(){
  let rows=[...catalogAudit.rows,...extra];
  if(cpReady&&cpAudit?.complete){const merged=reconcileComposio(rows,cpAudit);cpRoutes=merged.matched;rows=[...rows,...merged.extras]}
  auditIndex=buildSearchIndex({...catalogAudit,rows});
+ const composio=rows.filter(r=>cpReady&&cpAudit?.complete&&cpRoutes.has(r.slug));
+ const nango=rows.filter(r=>nangoReady&&nangoAudit?.complete&&['documented_dcr','managed_oauth'].includes(nangoRows.get(r.slug)?.preferred?.mode)&&!cpRoutes.has(r.slug));
+ const subset=rows=>buildSearchIndex({...catalogAudit,rows});
+ oauthIndexes={composio:subset(composio),nango:subset(nango),easy:subset([...composio,...nango])};
 }
 function setNangoReport(report){nangoAudit=report;nangoRows=new Map([...report.rows,...(report.additionalRows||[])].map(r=>[r.slug,r]));rebuildMarketplaceIndex()}
 try{const saved=JSON.parse(fs.readFileSync(nangoAuditFile,'utf8'));if(saved.complete&&Array.isArray(saved.rows)){setNangoReport(saved);nangoProgress={phase:'ready'}}}catch{}
@@ -231,10 +235,11 @@ async function provisionNango(p){
   }catch(e){registryCache.delete('nango-integrations');const found=(await nangoIntegrations()).find(x=>x.provider===p.provider);if(found)return found;throw e}
  })();provisionLocks.set(key,work);try{return await work}finally{provisionLocks.delete(key)}
 }
-function marketplaceFromIndex(q,after,category){
- if(!auditIndex||after&&!/^catalog:\d{1,6}$/.test(after))return null;
+function marketplaceFromIndex(q,after,category,auth=''){
+ const index=auth?oauthIndexes[auth]:auditIndex;
+ if(!index||after&&!/^catalog:\d{1,6}$/.test(after))return null;
  const offset=after?Number(after.slice(8)):0;
- return auditIndex.search(searchQuery(q),category,offset,36);
+ return index.search(searchQuery(q),category,offset,36);
 }
 function auditSummary(){
  if(!catalogAudit)return {progress:auditProgress,running:!!auditScan,report:null};
@@ -534,15 +539,22 @@ const server=http.createServer(async(req,res)=>{
   }
   if(p==='/api/catalog'&&m==='GET'){
    const q=clean(u.searchParams.get('q'),100).trim(),after=clean(u.searchParams.get('after'),300),category=clean(u.searchParams.get('category'),80);
+   const requestedAuth=clean(u.searchParams.get('auth'),20),auth=['easy','composio','nango'].includes(requestedAuth)?requestedAuth:'';
+   const oauth={ready:!!oauthIndexes.easy,composio:oauthIndexes.composio?.entries.length??null,nango:oauthIndexes.nango?.entries.length??null,easy:oauthIndexes.easy?.entries.length??null,
+    composioAudited:!!(cpReady&&cpAudit?.complete),nangoAudited:!!(nangoReady&&nangoAudit?.complete)};
    let entries=catalog.map(x=>({...x,nangoIntegrations:[],pipedream:false,registry:false})),remoteError=null,next=null,total=null,dynamic=false;
-   if(pdReady){try{const result=marketplaceFromIndex(q,after,category)||await pdApps(q,after,category,false,!s.user);entries=result.entries;next=result.next;total=result.total;dynamic=true;}catch(e){remoteError=e.message}}
+   if(auth){
+    const result=marketplaceFromIndex(q,after,category,auth);
+    entries=result?.entries||[];next=result?.next||null;total=result?.total??null;dynamic=true;
+    if(!result)remoteError='The managed OAuth catalog is still loading. Please refresh.';
+   }else if(pdReady){try{const result=marketplaceFromIndex(q,after,category)||await pdApps(q,after,category,false,!s.user);entries=result.entries;next=result.next;total=result.total;dynamic=true;}catch(e){remoteError=e.message}}
    if(!dynamic){if(after)entries=[];else entries=entries.filter(x=>appMatches(x,searchQuery(q))&&(!category||x.category===category))}
    if(s.user&&nangoReady){try{for(const a of await nangoIntegrations()){
     const slug=canonicalSlug(a.provider||a.key);let x=entries.find(x=>integrationMatches(a,x));
     // Do not add duplicates just because the Pipedream app is on another page.
     // Nango-only matches are surfaced for a focused search or a registry outage.
     if(!x)x=entries.find(x=>eligibleNangoOptions(x.slug).some(p=>p.provider===a.provider));
-    if(!x&&!after&&!category&&(!dynamic||q)&&appMatches({...a,slug},searchQuery(q))){x={slug,name:a.name||a.key,icon:(a.name||a.key).slice(0,2),description:'Configured Nango integration',category:'Marketplace',execution:supported.has(slug),nangoIntegrations:[],pipedream:false,registry:false};if(!entries.some(y=>y.slug===x.slug))entries.unshift(x);else x=entries.find(y=>y.slug===x.slug)}
+    if(!x&&!auth&&!after&&!category&&(!dynamic||q)&&appMatches({...a,slug},searchQuery(q))){x={slug,name:a.name||a.key,icon:(a.name||a.key).slice(0,2),description:'Configured Nango integration',category:'Marketplace',execution:supported.has(slug),nangoIntegrations:[],pipedream:false,registry:false};if(!entries.some(y=>y.slug===x.slug))entries.unshift(x);else x=entries.find(y=>y.slug===x.slug)}
     if(x)x.nangoIntegrations.push({key:a.key,name:a.name});
    }}catch(e){remoteError=remoteError||e.message}}
    if(nangoReady&&nangoAudit?.complete){for(const x of entries){
@@ -554,7 +566,7 @@ const server=http.createServer(async(req,res)=>{
     else if(x.authClass==='credentials_required'&&options.some(a=>a.mode==='user_credentials')){x.preferredProvider='nango';x.nangoAuthMode='user_credentials';}
    }}
    if(cpReady&&cpAudit?.complete){for(const x of entries){const t=cpRoutes.get(x.slug);if(t){x.composioToolkit=t.slug;x.composioAuthMode='managed_oauth';x.preferredProvider='composio';x.hasActions=t.tools>0||x.hasActions;}}}
-   return json(res,200,{entries,dynamic,next,total,remoteError});
+   return json(res,200,{entries,dynamic,next,total,remoteError,oauth});
   }
   if(p==='/api/composio-tools'&&m==='GET'){
    if(!session.authenticated)throw Error('Sign in to AURA first.');

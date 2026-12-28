@@ -35,7 +35,7 @@ button{font-weight:500;border-radius:8px;border-color:#ffffff14;background:var(-
 <div id="overlay"></div><div id="toast" class="toast hidden"></div>
 <script>
 const $=s=>document.querySelector(s), app=$('#app'), overlay=$('#overlay');
-let state={},view='home',run=null,tab='monitor',draftPlan=[],catalog=[],connected=[],category='All tools',search='',loading=false,poll=null,lastApproval='',toastTimer,pollEpoch=0,monitorSince=0,marketNext=null,marketTotal=null,marketDynamic=false,marketError='',marketEpoch=0,marketTimer=null,marketLoading=false,marketCategories=new Set(),pendingConnection=null,connectionMessage='',connectionTimer=null,connectionChecking=false,connectionStarting=false;
+let state={},view='home',run=null,tab='monitor',draftPlan=[],catalog=[],connected=[],category='All tools',search='',loading=false,poll=null,lastApproval='',toastTimer,pollEpoch=0,monitorSince=0,marketNext=null,marketTotal=null,marketDynamic=false,marketError='',marketEpoch=0,marketTimer=null,marketLoading=false,marketCategories=new Set(),marketAuth='',marketOAuth=null,pendingConnection=null,connectionMessage='',connectionTimer=null,connectionChecking=false,connectionStarting=false;
 const MIN_MONITOR_MS=1800;
 const e=t=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function api(path,body){let r=await fetch('/api'+path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});let d=await r.json();if(!r.ok)throw Error(d.error||'Request failed');return d}
@@ -137,15 +137,15 @@ function startPoll(){
 }
 async function loadCatalog(append=false){
  const cursor=append?marketNext:null;if(append&&(!cursor||marketLoading))return;
- const epoch=++marketEpoch,q=search,cat=category;marketLoading=true;
+ const epoch=++marketEpoch,q=search,cat=category,auth=marketAuth;marketLoading=true;
  if(view==='market'&&!append){const status=$('#market-status');if(status)status.textContent='Searching marketplace…';const more=$('#more-apps');if(more)more.disabled=true}
  try{
-  const [a,b]=await Promise.all([api('/catalog?q='+encodeURIComponent(q)+(cursor?'&after='+encodeURIComponent(cursor):'')+(cat==='All tools'?'':'&category='+encodeURIComponent(cat))),api('/connections')]);
-  if(epoch!==marketEpoch||q!==search||cat!==category)return;
+  const [a,b]=await Promise.all([api('/catalog?q='+encodeURIComponent(q)+(cursor?'&after='+encodeURIComponent(cursor):'')+(cat==='All tools'?'':'&category='+encodeURIComponent(cat))+(auth?'&auth='+encodeURIComponent(auth):'')),api('/connections')]);
+  if(epoch!==marketEpoch||q!==search||cat!==category||auth!==marketAuth)return;
   const incoming=a.entries||[];catalog=append?[...new Map([...catalog,...incoming].map(x=>[x.slug,x])).values()]:incoming;
   for(const x of incoming)if(x.category)marketCategories.add(x.category);
   if(!b.errors?.length)connected=b.list||[];else connected=[...new Map([...connected,...(b.list||[])].map(c=>[c.provider+':'+c.id,c])).values()];
-  marketNext=a.next||null;marketTotal=a.total;marketDynamic=!!a.dynamic;marketError=a.remoteError||'';marketLoading=false;
+  marketNext=a.next||null;marketTotal=a.total;marketOAuth=a.oauth||null;marketDynamic=!!a.dynamic;marketError=a.remoteError||'';marketLoading=false;
   if(view==='market'){const active=document.activeElement?.id==='market-search',position=active?$('#market-search').selectionStart:null;render();if(active){$('#market-search').focus();$('#market-search').setSelectionRange(position,position)}}
   if(b.errors?.length)notify('Some connections could not be checked. '+b.errors.join(' · '));
  }catch(err){if(epoch===marketEpoch){marketError=err.message;marketLoading=false;if(view==='market')render()}}
@@ -182,11 +182,14 @@ function market(){
  (connectionMessage?'<div class="callout" role="status">'+e(connectionMessage)+(pendingConnection?' '+button('check-connection','Check connection','quiet')+' '+button('retry-connection','Connection options','quiet'):'')+'</div>':'')+
  (connected.length?'<div class="panel" style="padding:14px;margin-bottom:16px"><h3>Your connected accounts</h3><div class="tool-line">'+connected.map(c=>badge(c.name+' · '+providerTitle(c.provider),'green')).join(' ')+'</div></div>':'')+
  '<div class="market-controls"><input class="search" id="market-search" placeholder="Search apps, CRM, email, analytics…" value="'+e(search)+'"><div id="market-status" class="subtle" role="status">'+(marketLoading?'Searching marketplace…':(marketDynamic?(marketTotal!==null?marketTotal.toLocaleString()+' marketplace results':catalog.length+' apps loaded'):catalog.length+' tools listed')+' · '+connected.length+' connected')+'</div></div>'+
+ '<div class="categories" aria-label="Connection type">'+[['','All apps'],['easy','Easy OAuth'],['composio','Composio OAuth'],['nango','Nango OAuth']].map(([key,label])=>'<button data-auth="'+key+'" class="'+(key===marketAuth?'active':'')+'" aria-pressed="'+(key===marketAuth)+'">'+e(label)+(key&&marketOAuth?.[key]!=null?' · '+marketOAuth[key].toLocaleString():'')+'</button>').join('')+'</div>'+
+ (marketAuth==='easy'||marketAuth==='nango'?'<p class="subtle">No developer API keys. Nango connections are subject to workspace capacity. Provider consent or organization approval may still be required.</p>':marketAuth==='composio'?'<p class="subtle">Sign in directly with each app. Provider consent or organization approval may still be required.</p>':'')+
  '<div class="categories">'+cats.map(c=>'<button data-category="'+e(c)+'" class="'+(c===category?'active':'')+'">'+e(c)+'</button>').join('')+'</div><div class="catalog">'+list.map(x=>'<div class="app-card"><div class="app-row"><div class="app-icon">'+e(x.icon)+'</div><div><h3>'+e(x.name)+'</h3><div class="subtle">'+e(x.category)+'</div></div></div><div class="subtle">'+e(x.description)+'</div><footer>'+toolBadges(x)+badge(authLabel(x),'gray')+(x.hasActions===false?badge('No registered actions','gray'):'')+((x.registry||x.preferredProvider==='nango')?'<button class="quiet" data-actions="'+e(x.slug)+'">Actions</button>':'')+'<button data-connect="'+e(x.slug)+'" '+(state.user&&!canConnect(x)?'disabled':'')+'>'+e(connectButtonLabel(x))+'</button>'+(state.user&&(keylessComposio(x)||keylessNango(x))&&!preferredConnected(x)&&connectedTo(x)?'<button class="quiet" data-manage="'+e(x.slug)+'">Manage</button>':'')+'</footer></div>').join('')+'</div>'+
  (list.length?'':'<div class="empty">'+(marketLoading?'Searching…':'No apps match this search. Try another name or clear the category.')+'</div>')+
  (marketNext?'<div class="action-row">'+button('more-apps','Load more apps','secondary')+'</div>':'')+
  (run?'<div class="action-row">'+button('back-run',run.status==='plan'?'← Back to plan':'← Back to active workflow','secondary')+'</div>':'');
  $('#market-search').oninput=ev=>{search=ev.target.value;category='All tools';marketEpoch++;marketNext=null;clearTimeout(marketTimer);$('#market-status').textContent='Searching marketplace…';const more=$('#more-apps');if(more)more.disabled=true;marketTimer=setTimeout(()=>loadCatalog(false),300)};
+ document.querySelectorAll('[data-auth]').forEach(b=>b.onclick=()=>{marketAuth=b.dataset.auth;category='All tools';clearTimeout(marketTimer);marketNext=null;loadCatalog(false)});
  document.querySelectorAll('[data-category]').forEach(b=>b.onclick=()=>{category=b.dataset.category;clearTimeout(marketTimer);marketNext=null;loadCatalog(false)});
  document.querySelectorAll('[data-connect]').forEach(b=>b.onclick=()=>connectMarketplace(catalog.find(x=>x.slug===b.dataset.connect)));
  document.querySelectorAll('[data-manage]').forEach(b=>b.onclick=()=>connectDialog(catalog.find(x=>x.slug===b.dataset.manage)));
@@ -266,7 +269,7 @@ handle('brand',()=>navigate('home'));$('#brand').onkeydown=ev=>{if(ev.key==='Ent
 refreshState().then(async()=>{render();const q=new URLSearchParams(location.search);if(q.has('auth_error')){notify(q.get('auth_error'));window.history.replaceState(null,'','/');return}
  if(await resumeConnection(q))return;
  if(state.user){let intent;try{intent=JSON.parse(sessionStorage.getItem('astraMarketIntent')||'null');sessionStorage.removeItem('astraMarketIntent')}catch{}
-  if(intent){search=intent.search||'';category='All tools';view='market';render();await loadCatalog();if(intent.slug){const x=catalog.find(a=>a.slug===intent.slug||sameTool(a,intent.slug));if(x)connectMarketplace(x)}}
+  if(intent){search=intent.search||'';category='All tools';marketAuth='';view='market';render();await loadCatalog();if(intent.slug){const x=catalog.find(a=>a.slug===intent.slug||sameTool(a,intent.slug));if(x)connectMarketplace(x)}}
  }
 }).catch(err=>{error(err);home()});
 </script>

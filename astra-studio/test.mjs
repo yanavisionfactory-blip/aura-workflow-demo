@@ -254,3 +254,25 @@ test('Composio exact managed link and approved tool execution are pinned to the 
  await assert.rejects(()=>executeComposio(cp,owner,tool,{name:'x'},{...a,providerSlug:'slack'}));
  assert.equal(requests.filter(r=>r.path.endsWith('/execute')).length,1);
 });
+
+test('marketplace OAuth filters split routes without duplication and preserve search and category',async()=>{
+ const data=await mkdtemp(path.join(os.tmpdir(),'astra-oauth-market-'));
+ const raw=[{name_slug:'gmail',name:'Gmail',auth_type:'oauth',categories:['Email']},{name_slug:'canva',name:'Canva',auth_type:'oauth',categories:['Design']},{name_slug:'notion',name:'Notion',auth_type:'oauth',categories:['Productivity']},{name_slug:'key_only',name:'Key Only',auth_type:'api_key',categories:['Design']}];
+ const {auditEntry}=await import('./catalog-audit.mjs');
+ await writeFile(path.join(data,'catalog-audit-v2.json'),JSON.stringify({coverage:{all:{complete:true}},rows:raw.map(auditEntry)}));
+ const preferred={provider:'notion-mcp',name:'Notion',mode:'documented_dcr'};
+ const gmail={provider:'google-mail',name:'Gmail',mode:'managed_oauth'};
+ await writeFile(path.join(data,'nango-audit-v3.json'),JSON.stringify({complete:true,rows:[{slug:'notion',name:'Notion',preferred,matches:[preferred]},{slug:'gmail',name:'Gmail',preferred:gmail,matches:[gmail]}],additionalRows:[]}));
+ await writeFile(path.join(data,'composio-catalog-v1.json'),JSON.stringify({complete:true,rows:[{slug:'gmail',name:'Gmail',managed:true,tools:1},{slug:'canva',name:'Canva',managed:true,tools:1},{slug:'key_only',name:'Key Only',managed:false}]}));
+ const {proc,base}=await start(data,18976,{NANGO_API_KEY:'test',COMPOSIO_API_KEY:'test',PIPEDREAM_CLIENT_ID:'test',PIPEDREAM_CLIENT_SECRET:'test',PIPEDREAM_PROJECT_ID:'test'});
+ try{
+  const call=client(base),all=(await call('/api/catalog')).data,easy=(await call('/api/catalog?auth=easy')).data,cp=(await call('/api/catalog?auth=composio')).data,ng=(await call('/api/catalog?auth=nango')).data;
+  assert.equal(all.total,4);assert.deepEqual(easy.oauth,{ready:true,composio:2,nango:1,easy:3,composioAudited:true,nangoAudited:true});
+  assert.equal(easy.total,3);assert.equal(new Set(easy.entries.map(x=>x.slug)).size,3);
+  assert.equal(cp.total,2);assert.ok(cp.entries.every(x=>x.preferredProvider==='composio'&&x.composioAuthMode==='managed_oauth'));
+  assert.equal(ng.total,1);assert.equal(ng.entries[0].slug,'notion');assert.equal(ng.entries[0].preferredProvider,'nango');
+  assert.equal((await call('/api/catalog?auth=easy&q=Key%20Only')).data.total,0);
+  assert.equal((await call('/api/catalog?auth=composio&q=Canva&category=Design')).data.entries[0].slug,'canva');
+  assert.equal((await call('/api/catalog?auth=nango&q=Gmail')).data.total,0);
+ }finally{proc.kill();await wait(100);await rm(data,{recursive:true,force:true})}
+});
