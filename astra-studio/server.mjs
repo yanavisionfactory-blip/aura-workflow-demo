@@ -1067,7 +1067,12 @@ async function readSavedCanva(s,c,id,receiptLink=null,requireThumbnail=false){
   async()=>proxy(s,c,endpoint,'GET'),
   async()=>{const a=await getNangoCatalogAction(ng,c,'get-design'),k=['designId','design_id','id'].find(k=>a.fields.some(f=>f.name===k));if(!k||a.write)throw executionError('schema_changed');return executeNango(ng,a,{[k]:id},c)}
  ];
- for(const attempt of [...attempts,async()=>{await sleep(2000);return attempts[0]()}]){try{const d=providerCanva(await attempt(),id,receiptLink);if(!requireThumbnail||d.thumbnail)return d;throw executionError('unconfirmed')}catch(e){console.info(JSON.stringify({event:'canva_readback_attempt',category:classifyFailure(e).failureKind,route:c.provider}))}}
+ for(const [attemptIndex,attempt] of [...attempts,async()=>{await sleep(2000);return attempts[0]()}].entries()){try{const raw=await attempt();let d;try{d=providerCanva(raw,id,receiptLink)}catch(e){
+   // Diagnostic records only expected field names and structural booleans;
+   // never log the design ID, content, URLs, token, or raw connector response.
+   const nodes=[],seen=new Set(),walk=(v,depth=0)=>{if(depth>8||!v||nodes.length>=24)return;if(typeof v==='string'){if(v.length<=500000){try{walk(JSON.parse(v),depth+1)}catch{}}return}if(typeof v!=='object'||seen.has(v))return;seen.add(v);if(Array.isArray(v)){v.slice(0,5).forEach(x=>walk(x,depth+1));return}const fields=['id','design_id','designId','title','name','urls','edit_url','editUrl','view_url','viewUrl','thumbnail','page_count','pageCount','design','data','result','response','output','body','content','text','structuredContent','items','designs','status','error','message','url'].filter(k=>Object.hasOwn(v,k));nodes.push({fields,hasId:typeof (v.id??v.design_id??v.designId)==='string',idMatches:(v.id??v.design_id??v.designId)===id,hasTitle:typeof v.title==='string',hasEditLink:typeof (v.urls?.edit_url??v.urls?.editUrl??v.edit_url??v.editUrl)==='string'});for(const k of ['design','data','result','response','output','body','content','text','structuredContent','items','designs'])walk(v[k],depth+1)};walk(raw);
+   console.info(JSON.stringify({event:'canva_readback_shape',attemptIndex,hasReceiptLink:!!receiptLink,nodes}));throw e
+  }if(!requireThumbnail||d.thumbnail)return d;throw executionError('unconfirmed')}catch(e){const f=classifyFailure(e);console.info(JSON.stringify({event:'canva_readback_attempt',attemptIndex,category:f.failureKind,status:f.providerStatus||null,route:c.provider}))}}
  throw executionError('unconfirmed',{detail:'Canva has not yet returned verifiable metadata for the saved design.'});
 }
 async function listCanvaOwned(s,c,title){
