@@ -1651,7 +1651,7 @@ const server=http.createServer(async(req,res)=>{
      if(cmd==='artifact-canva-connect-editor'){
       if(editorAccounts.length)throw Error('Canva editing is already connected. Open the editor again.');
       if(!cpReady)throw Error('Canva editing authorization is temporarily unavailable.');
-      reserveConnect(s.id);
+      reserveConnect(enduser(s));
       const config=await cp('/auth_configs?'+new URLSearchParams({toolkit_slug:'canva_mcp',show_disabled:'false',limit:'200'}));
       const a=config.items?.find(x=>x.id===canvaEditorConfig);
       if(!a||a.is_disabled===true||a.status==='DISABLED'||a.toolkit?.slug!=='canva_mcp'||String(a.auth_scheme).toUpperCase()!=='DCR_OAUTH')throw Error('Canva editing authorization is not configured correctly.');
