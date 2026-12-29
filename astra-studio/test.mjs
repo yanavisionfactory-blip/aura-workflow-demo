@@ -1380,3 +1380,10 @@ test('Composio Canva readback accepts ordered editable pages with native locator
  const snapshot=await readCanvaEditable(client,'design123');
  assert.deepEqual(snapshot.fields,[{id:'e1',page:1,text:'Initial text'},{id:'e2',page:2,text:'Second slide'}]);assert.ok(cancelled);
 });
+test('Canva edit adapter confirms the exact draft on the returned native page even with alternate status vocabulary',async()=>{
+ const {composioCanvaEditorClient}=await import('./canva-composio-editor.mjs');
+ const adapter=composioCanvaEditorClient(async(k,a)=>({status:'updated',document:{page_index:1,page:{isEditable:true,elements:[{locator_id:'target',textContents:[{textRegions:[{characters:'changed'}]}]}]}},edit_operation_results:[{status:'applied',operation_info:{element_id:'target'}}]}));
+ const result=await adapter('perform-editing-operations',{transaction_id:'tx',page_index:1,operations:[{type:'replace_text',element_id:'target',text:'changed'}]});
+ assert.equal(result.edit_operation_results[0].status,'success');
+ await assert.rejects(adapter('perform-editing-operations',{transaction_id:'tx',page_index:1,operations:[{type:'replace_text',element_id:'target',text:'not changed'}]}));
+});

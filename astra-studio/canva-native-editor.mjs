@@ -84,7 +84,13 @@ export async function saveCanvaEditable(call,id,revision,edits,checkpoint=()=>{}
   committed=true;
  }catch(e){
   if(!dispatch){await cancel(call,tx).catch(()=>{});throw e}
-  // A commit with a lost response may already have succeeded. Never repeat.
+  // A commit with a lost or newly shaped response may already have succeeded.
+  // Reopen the same original ID for an independent readback before reporting
+  // uncertainty; never send a second commit or create a copy.
+  try{
+   const actual=await readCanvaEditable(call,id);
+   if(next.every(f=>actual.fields.some(x=>x.id===f.id&&x.page===f.page&&x.text===f.text))){checkpoint('confirmed');return {...actual,changed:true}}
+  }catch{}
   checkpoint('uncertain');throw Error('Canva did not confirm the save. Open the original design to check the result before editing again.');
  }
  if(!committed)throw fail();

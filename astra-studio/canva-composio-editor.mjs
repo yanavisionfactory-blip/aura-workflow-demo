@@ -80,9 +80,16 @@ export function composioCanvaEditorClient(invoke){
    // Do not infer successful application from HTTP alone. Require explicit
    // per-operation confirmation, or compare exact draft text on the returned page.
    const confirmations=x.edit_operation_results??x.editOperationResults??x.operation_results??x.operationResults;
-   if(Array.isArray(confirmations)&&confirmations.length===ops.length&&confirmations.every(v=>v.status==='success'||v.success===true)){
-    return {edit_operation_results:args.operations.map(o=>({status:'success',operation_info:{element_id:o.element_id}}))};
+   const explicit=Array.isArray(confirmations)&&confirmations.length===ops.length&&confirmations.every(v=>String(v.status).toLowerCase()==='success'||v.success===true);
+   let exact=false;
+   // The live wrapper returns the updated transaction page as document.page,
+   // not the native MCP operation status vocabulary. Compare the actual
+   // returned text at each original locator; don't assume a success status.
+   const doc=x.document,page=doc?.page,pageIndex=doc?.page_index??x.page_index;
+   if(page&&pageIndex===args.page_index){
+    try{const check=nativeRead({transaction_id:args.transaction_id,design_content:{pages:[{...page,page_index:pageIndex}]}});exact=ops.every(o=>check.richtexts.some(t=>t.element_id===o.locator_id&&t.page_index===pageIndex&&t.regions.map(r=>r.text).join('')===o.text))}catch{}
    }
+   if(explicit||exact)return {edit_operation_results:args.operations.map(o=>({status:'success',operation_info:{element_id:o.element_id}}))};
    console.info('canva_composio_edit_shape',JSON.stringify(structure(x)));throw fail();
   }
   if(name==='commit-editing-transaction'){
