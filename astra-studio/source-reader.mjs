@@ -8,9 +8,13 @@ const bad=detail=>executionError('invalid_input',{detail});
 const missing=detail=>executionError('unconfirmed',{detail});
 export function signedStorageUrl(value){
  try{const u=new URL(value);const host=u.hostname.toLowerCase();
-  // Only a provider-issued, HTTPS, presigned AWS S3 object URL is fetched.
+  // Only a provider-issued, HTTPS, presigned S3/R2 object URL is fetched.
   // Never follow redirects, accept arbitrary web links or attach credentials.
-  if(u.protocol!=='https:'||u.port||u.username||u.password||!/(?:^|\.)s3(?:[.-][a-z0-9-]+)*\.amazonaws\.com$/.test(host))return null;
+  const aws=/(?:^|\.)s3(?:[.-][a-z0-9-]+)*\.amazonaws\.com$/.test(host);
+  // Composio stages tool results in its temporary R2 bucket; constrain the
+  // host and the fixed Drive download action's object path.
+  const r2=/^temp\.[a-f0-9]{32}\.r2\.cloudflarestorage\.com$/.test(host)&&/^\/\d+\/googledrive\/GOOGLEDRIVE_DOWNLOAD_FILE\/response\//.test(u.pathname);
+  if(u.protocol!=='https:'||u.port||u.username||u.password||!(aws||r2))return null;
   if(!u.searchParams.get('X-Amz-Signature')&&!u.searchParams.get('Signature'))return null;
   return u.href;
  }catch{return null}
@@ -26,15 +30,15 @@ function isPdf(bytes){return Buffer.isBuffer(bytes)&&bytes.length>15&&bytes.suba
 function decodePdf(value){if(typeof value!=='string'||value.length>MAX_BYTES*1.4)return null;const v=value.replace(/^data:application\/pdf;base64,/i,'').replace(/\s/g,'');if(!/^[A-Za-z0-9+/_=-]+$/.test(v))return null;const b=Buffer.from(v,'base64');return isPdf(b)?b:null}
 // Inspect only the immediate returned tool payload and recognized wrappers.
 // Metadata/Drive links are deliberately not accepted as content.
-function locatePdf(v,depth=0){
+function locatePdf(v,depth=0,downloadDescriptor=false){
  if(depth>9||!v)return null;if(Buffer.isBuffer(v))return isPdf(v)?{bytes:v}:null;
  if(typeof v==='string'){const b=decodePdf(v);if(b)return {bytes:b};if(v.length<=MAX_BYTES*1.4&&/^\s*[\[{]/.test(v)){try{return locatePdf(JSON.parse(v),depth+1)}catch{}}return null}
  if(typeof v!=='object')return null;
  const mime=v.mimetype||v.mime_type||v.mimeType||v.content_type, name=v.name||v.file_name||v.filename;
- if(mime==='application/pdf'||(!mime||mime==='application/octet-stream')&&typeof name==='string'&&/\.pdf$/i.test(name)){
+ if(mime==='application/pdf'||(!mime||mime==='application/octet-stream')&&(downloadDescriptor||typeof name==='string'&&/\.pdf$/i.test(name))){
   const url=signedStorageUrl(v.s3url||v.s3_url||v.download_url||v.downloadUrl);if(url)return {url,name:typeof name==='string'?name:null};
  }
- for(const key of ['base64','b64_string','content_base64','file_content','data','result','response','file','downloaded_file','downloadedFile','output','content','body','structuredContent','text','files','returnValue'])if(v[key]){const x=locatePdf(v[key],depth+1);if(x)return {...x,name:x.name||(typeof name==='string'?name:null)}}
+ for(const key of ['base64','b64_string','content_base64','file_content','data','result','response','file','downloaded_file','downloaded_file_content','downloadedFile','output','content','body','structuredContent','text','files','returnValue'])if(v[key]){const x=locatePdf(v[key],depth+1,key==='downloaded_file_content');if(x)return {...x,name:x.name||(typeof name==='string'?name:null)}}
  if(Array.isArray(v))for(const x of v.slice(0,30)){const found=locatePdf(x,depth+1);if(found)return found}
  return null;
 }

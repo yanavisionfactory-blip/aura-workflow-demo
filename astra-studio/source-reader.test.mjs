@@ -13,6 +13,15 @@ test('actual PDF bytes from a provider file descriptor are retrieved and parsed 
  const file=await materializeSourcePdf(ref,async(url,opts)=>{requested={url,opts};return new Response(fixture,{headers:{'content-type':'application/pdf'}})});
  assert.equal(requested.opts.redirect,'error');assert.equal(file.name,'QA.pdf');const out=await extractSourcePdf(file.bytes);assert.equal(out.coverage.complete,true);assert.equal(out.pageCount,1);assert.ok(out.characters>4000);assert.match(out.pages[0].text,/FINAL-PAGE-SENTINEL/);
 });
+test('Composio stages actual Drive PDF content in its signed temporary R2 descriptor',async()=>{
+ const path='https://temp.0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/12345/googledrive/GOOGLEDRIVE_DOWNLOAD_FILE/response/file.pdf?X-Amz-Signature=abc';
+ const ref={data:{downloaded_file_content:{s3url:path,mimetype:'application/pdf',filename:'test.pdf'}}};
+ const file=await materializeSourcePdf(ref,async(url,opts)=>{assert.equal(url,path);assert.equal(opts.redirect,'error');assert.equal(opts.headers,undefined);return new Response(fixture)});
+ assert.equal(file.name,'test.pdf');assert.equal(file.bytes.length,fixture.length);
+ assert.equal(signedStorageUrl(path.replace('/googledrive/','/gmail/')),null);
+ assert.equal(signedStorageUrl(path.replace('temp.','untrusted.')),null);
+ assert.equal(signedStorageUrl(path.split('?')[0]),null);
+});
 test('metadata alone, arbitrary URLs and corrupt file bytes fail closed',async()=>{
  const meta={id:'file_qa',name:'QA.pdf',mimeType:'application/pdf',webViewLink:'https://drive.google.com/file/d/file_qa/view'};
  await assert.rejects(materializeSourcePdf(meta,()=>{throw Error('must not fetch metadata link')}),/metadata/);
