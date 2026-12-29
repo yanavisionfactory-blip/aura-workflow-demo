@@ -1112,3 +1112,22 @@ test('saved-artifact review renders in the execution screen, not the plan screen
  assert.ok(!plan.includes("run.status==='artifact_review'"));
  assert.ok(execution.includes("run.status==='artifact_review'")&&execution.includes('actualArtifact(step)')&&execution.includes('Continue workflow'));
 });
+
+test('Artifact recovery checks a unique same-account Canva design, accepts wrapped readback, and never trusts an unrelated native link',async()=>{
+ const {ownedCanvaMatch,providerCanva,readCanva}=await import('./artifact-verification.mjs');
+ const at=Date.now(),item={id:'DA_real',title:'Approved slide',created_at:new Date(at+2000).toISOString(),page_count:1};
+ const read={content:[{type:'text',text:JSON.stringify({design:item})}]};
+ const native='https://www.canva.com/design/DA_real/view-id/edit';
+ assert.equal((await readCanva(async()=>read,'DA_real',native)).link,native);
+ assert.throws(()=>providerCanva(read,'DA_real','https://www.canva.com/design/DA_wrong/edit'));
+ const wrapped={data:{body:JSON.stringify({items:[item,{...item,id:'DA_old',created_at:at-86400000}]})}};
+ assert.deepEqual(ownedCanvaMatch(wrapped,{title:item.title,dispatchedAt:at}),item);
+ assert.throws(()=>ownedCanvaMatch({items:[item,{...item,id:'DA_other'}]},{title:item.title,dispatchedAt:at}));
+ assert.throws(()=>ownedCanvaMatch({items:[item],continuation:'next'},{title:item.title,dispatchedAt:at}));
+ assert.throws(()=>ownedCanvaMatch(wrapped,{title:item.title,dispatchedAt:at,id:'DA_wrong'}));
+ const source=await readFile(new URL('./server.mjs',import.meta.url),'utf8');
+ const dispatch=source.slice(source.indexOf('async function dispatchApproved'),source.indexOf('async function workRun'));
+ assert.ok(dispatch.includes('await reconcileDispatchedArtifact(s,r,step)'));
+ const reconcile=source.slice(source.indexOf('async function reconcileDispatchedArtifact'),source.indexOf('async function dispatchApproved'));
+ assert.ok(!reconcile.includes('executeWrite(')&&!reconcile.includes('docCreate('));
+});

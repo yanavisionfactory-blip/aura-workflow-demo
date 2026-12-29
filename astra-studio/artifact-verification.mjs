@@ -5,9 +5,11 @@ const fail=detail=>executionError('unconfirmed',{detail});
 export const resourceId=x=>typeof x==='string'&&/^[\w-]{1,200}$/.test(x)?x:null;
 const docURL=id=>'https://docs.google.com/document/d/'+encodeURIComponent(id)+'/edit';
 function locate(o,p,depth=0){
- if(depth>8||!o||typeof o!=='object')return null;
+ if(depth>8||!o)return null;
+ if(typeof o==='string'&&o.length<=500000){try{return locate(JSON.parse(o),p,depth+1)}catch{return null}}
+ if(typeof o!=='object')return null;
  if(p(o))return o;
- for(const k of ['data','result','document','design','response','output','exports','job','designs','items','body','structuredContent','content'])if(o[k]){const v=locate(o[k],p,depth+1);if(v)return v}
+ for(const k of ['data','result','document','design','response','output','exports','job','designs','items','body','structuredContent','content','text','returnValue'])if(o[k]){const v=locate(o[k],p,depth+1);if(v)return v}
  if(Array.isArray(o))for(const x of o.slice(0,30)){const v=locate(x,p,depth+1);if(v)return v}
  return null;
 }
@@ -44,10 +46,19 @@ export function providerCanva(result,id,confirmedNativeLink=null){
  const count=d.page_count??d.pageCount;
  return {id,title:d.title,link,linkSource:providerLink?'provider':'confirmed_native_link',pageCount:Number.isInteger(count)?count:null,thumbnail:d.thumbnail?.url||null,verifiedAt:new Date().toISOString()};
 }
-export async function readCanva(call,id){
+export async function readCanva(call,id,confirmedNativeLink=null){
  if(!resourceId(id))throw fail('No real Canva design ID was returned.');
  const result=await call('GET','https://api.canva.com/rest/v1/designs/'+encodeURIComponent(id));
- return providerCanva(result,id);
+ return providerCanva(result,id,confirmedNativeLink);
+}
+
+export function ownedCanvaMatch(result,{title,dispatchedAt,id}){
+ const listing=locate(result,o=>Array.isArray(o.items));
+ if(!listing||listing.continuation||listing.continuation_token||listing.nextPageToken||!Number.isFinite(dispatchedAt)||dispatchedAt<=0)throw fail('Canva did not return a complete matching design list.');
+ const timestamp=v=>{if(typeof v==='number'||typeof v==='string'&&/^\d+$/.test(v)){const n=Number(v);return n<1e12?n*1000:n}return Date.parse(v)};
+ const matches=listing.items.filter(x=>resourceId(x.id)&&x.title===title&&(!id||x.id===id)&&timestamp(x.created_at??x.createdAt)>=dispatchedAt-120000&&timestamp(x.created_at??x.createdAt)<=dispatchedAt+15*60*1000);
+ if(matches.length!==1)throw fail(matches.length?'Multiple recently created designs match the approved action.':'No matching saved Canva design was confirmed.');
+ return matches[0];
 }
 export function validateDocumentDraft(p){
  if(!p||typeof p!=='object'||Array.isArray(p)||Object.keys(p).some(k=>!['title','body'].includes(k))||typeof p.title!=='string'||!p.title.trim()||p.title.length>150||typeof p.body!=='string'||!p.body.trim()||p.body.length>30000||/[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(p.body))throw Error('Enter a document title and actual content (up to 30,000 characters).');

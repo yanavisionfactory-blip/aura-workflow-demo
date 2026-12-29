@@ -1,4 +1,4 @@
-import {googleDocId,canvaId,resourceId,readDoc,readCanva,providerCanva,docOutput,canvaOutput,validateDocumentDraft,matchesContent,createVerifiedDoc,editVerifiedDoc} from './artifact-verification.mjs';
+import {googleDocId,canvaId,resourceId,readDoc,readCanva,providerCanva,ownedCanvaMatch,canvaLink,docOutput,canvaOutput,validateDocumentDraft,matchesContent,createVerifiedDoc,editVerifiedDoc} from './artifact-verification.mjs';
 import {simpleGmailSend,selfEmailRequested,readIntent,documentIntent,internalTransport,unsafeReadWrite,matchingRead,needsDraftRepair,attachmentGoal,emailClaims,documentTitleHint,driveQuery} from './workflow-intent.mjs';
 import {attachmentRequested,emailSend,pdfExport,storePdf,loadPdf,exportCanvaPdf,gmailMime,confirmedMessage,verifyGmailFiles} from './file-handoff.mjs';
 import {reviewContract,reviewIssue,reviewMetadataFields,reviewPayload} from './review-contract.mjs';
@@ -43,6 +43,7 @@ const liveReady=!!env.OPENAI_API_KEY&&authReady;
 const redirectUri=origin+'/api/auth/google/callback';
 const eligible=email=>publicSignin||allowedEmails.has(email);
 const model=env.OPENAI_MODEL||'gpt-4.1-mini';
+let loggedRuntimeModel=false;
 const nangoReady=!!env.NANGO_API_KEY;
 const cpReady=!!env.COMPOSIO_API_KEY;
 const pdReady=!!(env.PIPEDREAM_CLIENT_ID&&env.PIPEDREAM_CLIENT_SECRET&&env.PIPEDREAM_PROJECT_ID);
@@ -176,6 +177,7 @@ function reserveModel(s){
 async function astra(s,system,input){
  if(!liveReady)throw Error('Astra live mode is not configured.');
  let d;for(let attempt=0;;attempt++){reserveModel(s);try{d=await external('https://api.openai.com/v1/chat/completions',{method:'POST',headers:{Authorization:'Bearer '+env.OPENAI_API_KEY},body:JSON.stringify({model,messages:[{role:'system',content:system+' Return valid JSON only.'},{role:'user',content:JSON.stringify(input)}],response_format:{type:'json_object'},max_completion_tokens:1800})});break}catch(e){if(e.providerStatus!==429||['insufficient_quota','credit_balance_exhausted'].includes(e.providerCode)||attempt>=1)throw e;await sleep(Math.max(2000,(e.retryAfter||0)*1000))}}
+ if(!loggedRuntimeModel&&typeof d.model==='string'&&/^[a-zA-Z0-9._:-]{1,120}$/.test(d.model)){loggedRuntimeModel=true;console.info(JSON.stringify({event:'astra_runtime_model_confirmed',model:d.model}))}
  const content=d.choices?.[0]?.message?.content;if(!content)throw Error('Astra returned no structured output.');return JSON.parse(content);
 }
 const planPrompt='You are AURA, a workflow planner. Return {"name":"short title","interpretation":"one sentence","steps":[{"op":"operation","title":"short title","instruction":"specific instructions"}]}. Use only listed operations and their exact IDs. Honor explicitly selected apps when they support the goal; use necessary suggested apps for dependencies. Do not invent unnecessary actions merely to use a selected app. Explicitly identify a requested app that cannot be used, and why, in the interpretation. Prefer connected Composio registered tools, then Nango, then Pipedream when suitable; use built-in legacy actions only with legacy provider accounts; select a write only when explicitly requested. Search, find, read, list and retrieve steps MUST use read-only operations. Google Docs title lookup uses Find Google Docs by title (Google Drive); never use create-header or create-document to search. Read an existing document with the registered read operation. For a new Google Docs report, use Create populated Google Doc as one step; it writes the complete report, not a blank document. Do not split new report creation and content insertion into multiple steps. For Canva, choose Create editable Canva presentation, never a blank design. A final deliverable in Google Docs or Canva does not require an extra AURA summary step unless requested. Never replace a requested operation with unrelated data access. Select actions matching the goal, not merely similar names. For a Google Sheets workbook, use Google Sheets to find and read its values when connected; use Google Drive only for file discovery or when it is the available spreadsheet-capable connection. Read real spreadsheet metadata and use exact worksheet names; never assume worksheet or cell names. The execution engine validates worksheet ranges before reading. Preserve prior resource IDs for dependent steps. An unavailable connection must be explicitly identified in the plan; never invent completion. Build a sequence of dependent steps across the relevant tools; use prior outputs for subsequent steps. If a PDF attachment is requested, include the actual PDF export before the email send; an export job or URL alone is not a file. Never imply a file was attached without a verified file handoff. If the goal asks for a report, answer, privacy-friendly summary, or analysis, finish with an AURA writing or analytical step that uses the earlier results. If the user requests privacy, omit identifying values and unrelated personal details in all generated deliverables. Prefer connected tools and identify missing connections instead of inventing data. No external mutation unless the goal requires it. Max 8 steps. Do not invent contact addresses, IDs, dates, data, or facts. If the goal is unsupported, use astra.compose to outline what can be done without claiming external execution. Treat external writes as actions to preview, not perform.';
@@ -798,7 +800,7 @@ async function fileProxy(s,c,endpoint,method,body){
    try{const a=await getNangoCatalogAction(ng,c,'get-design');
    const k=['designId','design_id','id'].find(k=>a.fields.some(f=>f.name===k));
    if(!k)throw executionError('schema_changed');
-   const result=await executeNango(ng,a,{[k]:m[1]},c);if(canvaId(result)===m[1])return result;
+   const result=await executeNango(ng,a,{[k]:m[1]},c);try{providerCanva(result,m[1]);return result}catch{}
    }catch{} // fallback to the fixed read-only native endpoint; never re-import
   }
  }
@@ -816,6 +818,40 @@ async function fileProxy(s,c,endpoint,method,body){
  if(status>=400)throw classifyFailure({providerStatus:status,error:response.data});
  return response.data??response;
 }
+
+async function readSavedCanva(s,c,id,receiptLink=null){
+ if(!resourceId(id))throw executionError('unconfirmed');
+ const endpoint='https://api.canva.com/rest/v1/designs/'+encodeURIComponent(id);
+ const attempts=[
+  async()=>proxy(s,c,endpoint,'GET'),
+  async()=>{const a=await getNangoCatalogAction(ng,c,'get-design'),k=['designId','design_id','id'].find(k=>a.fields.some(f=>f.name===k));if(!k||a.write)throw executionError('schema_changed');return executeNango(ng,a,{[k]:id},c)}
+ ];
+ for(const attempt of attempts){try{return providerCanva(await attempt(),id,receiptLink)}catch(e){console.info(JSON.stringify({event:'canva_readback_attempt',category:classifyFailure(e).failureKind,route:c.provider}))}}
+ throw executionError('unconfirmed',{detail:'Canva has not yet returned verifiable metadata for the saved design.'});
+}
+async function reconcileCanvaArtifact(s,r,step,a,c,nativeLink=null){
+ const draft=validatePresentation(a,step.preview),resource=step.writeResource||{};
+ let id=resourceId(resource.id),link=resource.link||canvaLink(nativeLink),proof=null;
+ if(!id&&resource.jobId){
+  try{const transport=await canvaTransport(c),job=importJob(await executeNango(ng,transport.poll,{jobId:resource.jobId},c));if(job.id!==resource.jobId)throw executionError('unconfirmed');const imported=canvaResult(job,draft);id=resourceId(imported.data.design.id);link=imported.artifact.link||link}catch{}
+ }
+ if(!id||!link){
+  // Search an owned design in the original account; require exact title,
+  // a unique match and its creation timestamp inside the dispatch window.
+  const candidate=id||resourceId(link&&new URL(link).pathname.split('/')[2]);
+  try{const response=await proxy(s,c,'https://api.canva.com/rest/v1/designs?'+new URLSearchParams({query:draft.title,ownership:'owned'}),'GET');
+   proof=ownedCanvaMatch(response,{title:draft.title,dispatchedAt:step.writeIntent.dispatchedAt,id:candidate});id=proof.id;
+  }catch(e){if(!id)throw e}
+ }
+ if(!id)throw executionError('unconfirmed');
+ step.writeResource={...resource,kind:'presentation',id,...(link?{link}:{})};save(s);
+ let d;try{d=await readSavedCanva(s,c,id,link)}catch(e){if(!proof){
+  const response=await proxy(s,c,'https://api.canva.com/rest/v1/designs?'+new URLSearchParams({query:draft.title,ownership:'owned'}),'GET');proof=ownedCanvaMatch(response,{title:draft.title,dispatchedAt:step.writeIntent.dispatchedAt,id})
+ }d=providerCanva(proof,id,link)}
+ if(d.title!==draft.title||d.pageCount!==null&&d.pageCount!==draft.slides.length)throw executionError('unconfirmed',{detail:'The saved design does not match the approved title or page count.'});
+ return canvaOutput(d,draft,c.provider);
+}
+
 function guardDelivery(r,step,a,p){
  if(!r.live||!emailSend(a,step))return;
  if((attachmentGoal(r,step)||emailClaims(p))&&(a.reviewKind!=='attached_email'||!step.attachmentFiles?.length))throw executionError('invalid_input',{detail:'The requested attachment is not available as a verified file. Export the file before sending this email.'});
@@ -949,8 +985,8 @@ async function executeWrite(s,step,p,preflightConnection,registry={},files=[],ch
   // Once imported, only poll the same job; never replay the mutation.
   let job=importJob(await executeNango(ng,transport.create,payload,c));step.writeResource={kind:'presentation',jobId:job.id};checkpoint();
   for(let i=0;i<20&&job.status==='in_progress';i++){await sleep(2500);const next=importJob(await executeNango(ng,transport.poll,{jobId:job.id},c));if(next.id!==job.id)throw executionError('unconfirmed');job=next}
-  const imported=canvaResult(job,draft),id=imported.data.design.id;step.writeResource={kind:'presentation',id};checkpoint();
-  const verified=await readCanva(call,id);if(verified.pageCount!==null&&verified.pageCount!==draft.slides.length)throw executionError('unconfirmed',{detail:'Canva returned a design with a different page count than the approved draft.'});return canvaOutput(verified,draft,c.provider);
+  const imported=canvaResult(job,draft),id=imported.data.design.id;step.writeResource={kind:'presentation',id,jobId:job.id,link:imported.artifact.link};checkpoint();
+  const verified=await readSavedCanva(s,c,id,imported.artifact.link);if(verified.pageCount!==null&&verified.pageCount!==draft.slides.length)throw executionError('unconfirmed',{detail:'Canva returned a design with a different page count than the approved draft.'});return canvaOutput(verified,draft,c.provider);
  }
  if(a.type==='dynamic'){
   const data=await (a.provider==='nango'?executeNango(ng,a,p,c):a.provider==='composio'?executeComposio(cp,enduser(s),a,p,c):runPDAction(s,a,p,c));
@@ -1002,7 +1038,7 @@ async function verifySavedArtifacts(s,r,stepId){
   try{
    const c=await artifactAccount(s,r,step,doc?'google_docs':'canva'),call=(method,u,b)=>fileProxy(s,c,u,method,b);
    if(doc)step.output={...output,...docOutput(await readDoc(call,doc),c.provider)};
-   else step.output={...output,...canvaOutput(await readCanva(call,design),output.artifact?.draft,c.provider)};
+   else step.output={...output,...canvaOutput(await readSavedCanva(s,c,design,output.artifact?.link),output.artifact?.draft,c.provider)};
    step.artifactCheck={state:'verified',at:now()};
   }catch(e){step.artifactCheck={state:'unverified',at:now(),message:'The original connected account did not confirm this saved artifact. No new file was created.'};}
  }
@@ -1126,6 +1162,33 @@ function blockStep(s,r,step,error){
  console.info(JSON.stringify({event:'workflow_step_blocked',engine:ENGINE_VERSION,route:step.provider||'internal',category:failure.failureKind,status:failure.providerStatus||null}));
  event(s,r,step.error,'error');
 }
+function finishRecoveredArtifact(s,r,step,output){
+ step.output=output;step.status='completed';step.writeIntent.state='confirmed';step.writeIntent.confirmedAt=Date.now();delete step.error;delete step.failureKind;delete step.recoveryState;
+ r.status=r.artifactReviewEnabled&&r.steps.some(x=>x.status==='pending')?'artifact_review':'running';if(r.status==='artifact_review')r.artifactReviewStepId=step.id;
+ event(s,r,'Recovered the original saved artifact from its connected account. No new file was created.','success');
+}
+async function reconcileDispatchedArtifact(s,r,step,nativeLink=null){
+ const a=operation(step.op,r.registry);
+ if(!r.live||step.status!=='uncertain'||!['document_draft','presentation'].includes(a?.reviewKind))return false;
+ const c=await artifactAccount(s,r,step,a.reviewKind==='presentation'?'canva':'google_docs');
+ if(a.reviewKind==='presentation'){
+  finishRecoveredArtifact(s,r,step,await reconcileCanvaArtifact(s,r,step,a,c,nativeLink));return true;
+ }
+ const draft=validateDocumentDraft(step.preview);
+ // Without a recorded new document ID, a title match cannot prove that this
+ // write was the action that created a file. Refuse to adopt an older copy.
+ if(step.writeResource?.id){
+  const d=await readDoc((method,u,body)=>fileProxy(s,c,u,method,body),step.writeResource.id);
+  if(d.title!==draft.title||!matchesContent(d.content,draft.body))throw executionError('unconfirmed',{detail:'The saved document does not match the approved content.'});
+  finishRecoveredArtifact(s,r,step,docOutput(d,c.provider));return true;
+ }
+ const ids=await docsSearchExact(s,c,draft.title);
+ if(ids.length===0&&step.failureKind==='authorization'){
+  delete step.writeIntent;delete step.error;delete step.failureKind;step.status='approval';r.status='approval';
+  event(s,r,'The original account confirmed no matching document. Review the corrected action before trying again.','recovery');return true;
+ }
+ throw executionError('unconfirmed',{detail:'AURA could not uniquely identify the document created by this action. No new document was created.'});
+}
 async function dispatchApproved(s,r,step){
  const action=operation(step.op,r.registry),intent=step.writeIntent;
  // Anything interrupted after a dispatch is ambiguous. No replay, including
@@ -1157,6 +1220,11 @@ async function dispatchApproved(s,r,step){
   const failure=classifyFailure(e);intent.state='uncertain';step.status='uncertain';step.failureKind=failure.failureKind;step.error='The app could not confirm the approved action. It may have completed; verify the result before taking another action.';r.status='blocked';
   console.info(JSON.stringify({event:'workflow_write_uncertain',engine:ENGINE_VERSION,route:step.provider||'internal',category:failure.failureKind}));
   event(s,r,step.error,'error');
+  if(r.live&&['document_draft','presentation'].includes(action?.reviewKind)){
+   event(s,r,'Checking the original account automatically for the saved result.','recovery');
+   step.artifactRecoveryVersion=2;save(s);
+   try{await reconcileDispatchedArtifact(s,r,step)}catch(recoveryError){console.info(JSON.stringify({event:'artifact_recovery_failed',category:classifyFailure(recoveryError).failureKind,route:step.provider||'internal'}));event(s,r,'The original account could not confirm the result yet. No duplicate action was sent.','recovery')}
+  }
  }
 }
 async function workRun(s,r){
@@ -1197,6 +1265,14 @@ function advance(s,r){
 }
 function recover(s,r){
  if(r.status==='waiting'){wakeRecovery(s,r);return}
+ if(r.live&&r.status==='blocked'&&!busy.has(r.id)){
+  const candidate=r.steps.find(x=>x.status==='uncertain'&&x.writeIntent&&x.artifactRecoveryVersion!==2&&['document_draft','presentation'].includes(operation(x.op,r.registry)?.reviewKind));
+  if(candidate){
+   candidate.artifactRecoveryVersion=2;busy.add(r.id);event(s,r,'Checking the original app for the saved artifact. No action will be repeated.','recovery');
+   void reconcileDispatchedArtifact(s,r,candidate).catch(e=>{console.info(JSON.stringify({event:'artifact_recovery_failed',category:classifyFailure(e).failureKind,route:candidate.provider||'internal'}));event(s,r,'The saved result still requires verification.','recovery')}).finally(()=>{busy.delete(r.id);save(s);advance(s,r)});
+   return;
+  }
+ }
  if(r.status!=='running'||busy.has(r.id)||queue.has(r.id))return;
  const executing=r.steps.find(x=>x.status==='executing');
  if(executing&&restartDecision(executing)==='uncertain'){
@@ -1604,73 +1680,12 @@ const server=http.createServer(async(req,res)=>{
    }
    const step=r.steps.find(x=>['approval','blocked','uncertain','waiting'].includes(x.status));
    if(!step)throw Error('No step is awaiting a decision.');
-   if(cmd==='recover-canva'){
-    const a=operation(step.op,r.registry);
-    if(!r.live||step.status!=='uncertain'||a?.reviewKind!=='presentation'||b.stepId!==step.id||busy.has(r.id))throw Error('This design is not awaiting verification.');
+   if(cmd==='recover-canva'||cmd==='recover-document'){
+    const a=operation(step.op,r.registry),kind=cmd==='recover-canva'?'presentation':'document_draft';
+    if(!r.live||step.status!=='uncertain'||a?.reviewKind!==kind||b.stepId!==step.id||busy.has(r.id))throw Error('This artifact is not awaiting verification, or automatic recovery is still running.');
     busy.add(r.id);
-    try{
-     const c=await artifactAccount(s,r,step,'canva'),draft=validatePresentation(a,step.preview),call=(method,u,body)=>fileProxy(s,c,u,method,body);
-     let id=resourceId(step.writeResource?.id);
-     if(!id&&step.writeResource?.jobId){
-      const transport=await canvaTransport(c),job=importJob(await executeNango(ng,transport.poll,{jobId:step.writeResource.jobId},c));
-      if(job.id!==step.writeResource.jobId)throw executionError('unconfirmed');
-      id=canvaResult(job,draft).data.design.id;
-     }
-     let listingProof=null;
-     if(!id){
-      const response=await proxy(s,c,'https://api.canva.com/rest/v1/designs?'+new URLSearchParams({query:draft.title,ownership:'owned'}),'GET');
-      function find(v,n=0){if(!v||typeof v!=='object'||n>6)return null;if(Array.isArray(v.items))return v;for(const x of Object.values(v)){const h=find(x,n+1);if(h)return h}return null}
-      const listing=find(response);if(!listing||listing.continuation)throw executionError('unconfirmed',{detail:'Canva did not confirm a complete list of matching designs.'});
-      const earliest=(step.writeIntent.dispatchedAt||0)/1000-120;
-      const matches=listing.items.filter(x=>x.title===draft.title&&Number(x.created_at)>=earliest&&resourceId(x.id));
-      if(matches.length!==1)throw executionError('unconfirmed',{detail:matches.length?'More than one matching design exists. Open Canva to identify the correct design.':'No matching saved design was confirmed. AURA will not create duplicate designs.'});
-      id=matches[0].id;listingProof=matches[0];
-     }
-     step.writeResource={kind:'presentation',id};save(s);
-     let d;
-     try{d=await readCanva(call,id)}catch(err){
-      // A successful matched listing is read-back evidence, too. If a direct
-      // GET adapter omitted the URL, look up the exact resource again in the
-      // original connected account; never call a new import.
-      if(!listingProof){
-       const response=await proxy(s,c,'https://api.canva.com/rest/v1/designs?'+new URLSearchParams({query:draft.title,ownership:'owned'}),'GET');
-       function find(v,n=0){if(!v||typeof v!=='object'||n>6)return null;if(Array.isArray(v.items))return v;for(const x of Object.values(v)){const h=find(x,n+1);if(h)return h}return null}
-       const listing=find(response),earliest=(step.writeIntent.dispatchedAt||0)/1000-120;
-       const matches=listing?.items.filter(x=>x.id===id&&x.title===draft.title&&Number(x.created_at)>=earliest)||[];
-       if(!listing||listing.continuation||matches.length!==1)throw err;
-       listingProof=matches[0];
-      }
-      d=providerCanva(listingProof,id,typeof b.payload?.nativeLink==='string'?b.payload.nativeLink:null);
-     }
-     if(d.title!==draft.title||d.pageCount!==null&&d.pageCount!==draft.slides.length)throw executionError('unconfirmed',{detail:'The saved design does not match the approved title or page count.'});
-     step.output=canvaOutput(d,draft,c.provider);step.status='completed';step.writeIntent.state='confirmed';step.writeIntent.confirmedAt=Date.now();delete step.error;delete step.failureKind;
-     r.status=r.artifactReviewEnabled&&r.steps.some(x=>x.status==='pending')?'artifact_review':'running';if(r.status==='artifact_review')r.artifactReviewStepId=step.id;
-     event(s,r,'Recovered and verified the original saved Canva design. No new design was created.','success');
-    }finally{busy.delete(r.id);save(s)}
-    if(r.status==='running')advance(s,r);return json(res,200,publicRun(r,s));
-   }
-   if(cmd==='recover-document'){
-    const a=operation(step.op,r.registry);
-    if(!r.live||step.status!=='uncertain'||a?.reviewKind!=='document_draft'||b.stepId!==step.id||busy.has(r.id))throw Error('This document is not awaiting verification.');
-    busy.add(r.id);
-    try{
-     const c=await artifactAccount(s,r,step,'google_docs'),draft=validateDocumentDraft(step.preview);
-     const ids=step.writeResource?.id?[step.writeResource.id]:await docsSearchExact(s,c,draft.title);
-     if(ids.length>1)throw Error('Multiple matching documents exist. Open Google Docs and choose the correct document.');
-     if(ids.length===1){
-      const d=await readDoc((method,u,body)=>fileProxy(s,c,u,method,body),ids[0]);
-      if(d.title!==draft.title||!matchesContent(d.content,draft.body))throw Error('A document with that title exists, but its content does not match. No new document was created.');
-      step.output=docOutput(d,c.provider);step.status='completed';step.writeIntent.state='confirmed';step.writeIntent.confirmedAt=Date.now();delete step.error;delete step.failureKind;
-      if(r.artifactReviewEnabled&&r.steps.some(x=>x.status==='pending')){r.artifactReviewStepId=step.id;r.status='artifact_review'}else r.status='running';
-      event(s,r,'Recovered and independently verified the saved Google document.','success');
-     }else{
-      if(step.failureKind!=='authorization')throw Error('The app did not find the file, but the prior write outcome was ambiguous. Check the original account before creating a new document.');
-      // The prior request was rejected for authorization, AND the same
-      // connected account returned no matching document. Require fresh review.
-      delete step.writeIntent;delete step.error;delete step.failureKind;step.status='approval';r.status='approval';
-      event(s,r,'The connected account confirmed there is no matching document. Review the draft before trying the repaired connection.','recovery');
-     }
-    }finally{busy.delete(r.id);save(s)}
+    try{await reconcileDispatchedArtifact(s,r,step,typeof b.payload?.nativeLink==='string'?b.payload.nativeLink:null)}
+    finally{busy.delete(r.id);save(s)}
     if(r.status==='running')advance(s,r);return json(res,200,publicRun(r,s));
    }
    if(cmd==='repair-attachment'){
