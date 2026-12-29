@@ -4,7 +4,7 @@
 import crypto from 'node:crypto';
 export const ENGINE_VERSION=2;
 export const RECOVERY_VERSION=1;
-const kinds=new Set(['invalid_range','invalid_input','authorization','not_found','rate_limit','transient','unknown','schema_changed','connection_required','account_selection','quota','unconfirmed','grounding_required','interrupted']);
+const kinds=new Set(['invalid_range','invalid_input','authorization','not_found','rate_limit','transient','unknown','schema_changed','connection_required','account_selection','quota','unconfirmed','grounding_required','interrupted','evidence_incomplete']);
 const message={
  invalid_range:'The requested spreadsheet range does not match the available worksheets.',
  invalid_input:'The app rejected the action parameters. Check the required inputs.',
@@ -19,6 +19,7 @@ const message={
  quota:'Workflow execution is temporarily unavailable because a usage limit was reached. Try again later.',
  unconfirmed:'The app did not return a confirmed result.',
  grounding_required:'AURA could not verify the requested resource. Select the exact resource or enter its ID.',
+ evidence_incomplete:'The app returned incomplete or mismatched evidence. AURA could not verify the requested result.',
  interrupted:'The execution attempt was interrupted. Resume this step to try again safely.'
 };
 const obj=x=>x&&typeof x==='object';
@@ -116,7 +117,7 @@ export async function recoverRead({state,prepare,invoke,recheck,checkpoint=()=>{
     const account=await recheck();if(!sameAccount(account,state.account))throw executionError('connection_required');
     continue;
    }
-   if(!explicit&&['invalid_input','invalid_range','not_found','grounding_required'].includes(k)&&state.repairs<1){
+   if(!explicit&&['invalid_input','invalid_range','not_found','grounding_required','evidence_incomplete'].includes(k)&&state.repairs<1){
     state.repairs++;state.rejectedHash=state.hash;state.recovery={kind:k,reason:failure.message,previousParameters:state.params??null};recovery=state.recovery;delete state.params;delete state.hash;checkpoint();
     onEvent('Checking the actual resource and correcting the read request.','recovery');continue;
    }

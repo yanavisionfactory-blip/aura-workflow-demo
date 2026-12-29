@@ -160,7 +160,7 @@ export async function executeComposio(cp,user,a,params,account,projectReadResult
   if(r.result_type!=='completed'||failureEnvelope(r)){
    const failure=providerFailure(r);console.warn('Connected action failed:',a.key,failure.failureKind,failure.providerStatus||'unknown');throw failure;
   }
-  assertConfirmed(r.data);return projectReadResult&&a.write===false?projectReadResult(r.data):safeResult({result:r.data,logId:r.log_id||null});
+  assertConfirmed(r.data);return projectReadResult?projectReadResult(r.data):safeResult({result:r.data,logId:r.log_id||null});
  }finally{try{await cp('/tool_router/session/'+d.session_id,{method:'DELETE'})}catch{}}
 }
 

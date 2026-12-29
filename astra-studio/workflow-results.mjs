@@ -30,7 +30,7 @@ function redact(s,values){
  return result.replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi,'[hidden]').replace(/https?:\/\/[^\s<>"']+/gi,'[hidden]').replace(/\b(?:act_\d+|ca_[a-z0-9_-]{8,}|[0-9]{10,})\b/gi,'[hidden]');
 }
 function receipt(s){
- const actual=s.output?.verified===true&&s.artifactCheck?.state!=='unverified';
+ const actual=s.output?.verified===true&&s.output?.verificationLevel!=='receipt_only'&&s.artifactCheck?.state!=='unverified';
  if(s.status==='skipped')return {summary:'Skipped. No external action was performed.'};
  if(s.status!=='completed')return null;
  return {summary:actual?(s.write?(s.output?.verificationLevel==='receipt_only'?'App accepted the action. Saved effect has not been independently verified.':'The approved external action returned a provider result.'):'Authenticated request completed successfully.'):s.write?'Action completed; a verified provider receipt was not recorded.':'Step completed; a verified provider receipt was not recorded.',verified:actual,privateResult:true};
@@ -38,7 +38,7 @@ function receipt(s){
 function readiness(steps){
  const reads=steps.filter(external);
  if(!reads.length)return 'No authenticated external requests were performed.';
- return reads.map(s=>text(s.tool||'Connected app',120)+': '+(s.status==='completed'&&s.output?.verified===true?'authenticated '+(s.write?'action':'read')+' confirmed.':s.status==='skipped'?'skipped; no action performed.':s.status==='completed'?'completed, but no provider receipt was verified.':'not completed.')).join('\n');
+ return reads.map(s=>text(s.tool||'Connected app',120)+': '+(s.status==='completed'&&s.output?.verified===true&&s.output?.verificationLevel!=='receipt_only'?'authenticated '+(s.write?'action':'read')+' confirmed.':s.status==='skipped'?'skipped; no action performed.':s.status==='completed'?'completed, but no provider receipt was verified.':'not completed.')).join('\n');
 }
 export function publicRun(run){
  const steps=Array.isArray(run.steps)?run.steps:[];
@@ -49,7 +49,7 @@ export function publicRun(run){
  return {...visibleRun,...(privacy&&Array.isArray(run.log)?{log:run.log.map(x=>({...x,detail:redact(x.detail,values)}))}:{}),privateSummary:privacy,steps:steps.map(s=>{
   // Never send raw data, receipt IDs, model-added fields or previous action
   // parameters after completion. Keep pending previews editable and exact.
-  const {output,preview,inputDraft,suppliedParameters,readCheckpoint,writeIntent,reviewSource,recoveryState,contractRefreshAttempted,formatRepairAttempted,legacyRecoveryMigrated,fileExportState,attachmentFiles,attachmentRepairRequested,documentSearch,documentOptions,previousDraft,writeResource,artifactVersions,canvaExisting,...rest}=s;
+  const {output,preview,inputDraft,suppliedParameters,readCheckpoint,adaptiveRead,adaptiveWrite,writeIntent,reviewSource,recoveryState,contractRefreshAttempted,formatRepairAttempted,legacyRecoveryMigrated,fileExportState,attachmentFiles,attachmentRepairRequested,documentSearch,documentOptions,previousDraft,writeResource,artifactVersions,canvaExisting,...rest}=s;
   const pendingPreview=!run.live||s.status==='approval'||s.status==='executing';
   const spec=run.registry?.[s.op];
   const repair=needsDraftRepair(run,s,spec);

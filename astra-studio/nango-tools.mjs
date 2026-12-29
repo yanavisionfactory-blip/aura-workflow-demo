@@ -174,7 +174,7 @@ export async function discoverNango(ng,account,goal,queries=[],fetcher=fetch){
  if(!found.length)console.warn('Nango tool metadata returned no compatible schemas for '+account.configKey);
  return found;
 }
-export async function executeNango(ng,a,params,account,fetcher=fetch){
+export async function executeNango(ng,a,params,account,fetcher=fetch,projectResult=null){
  if(a.configKey!==account.configKey||a.provider!=='nango')throw Error('The authorized account does not match the action.');
  const payload=nangoPayload(a,params);
  if(a.transport==='catalog'){
@@ -185,13 +185,13 @@ export async function executeNango(ng,a,params,account,fetcher=fetch){
   const confirmed=entry&&await catalogAction(ng,account,entry);
   if(!confirmed||stable(confirmed.schema)!==stable(a.schema)||(!a.write&&confirmed.write))throw Error('Nango tool schema or approval classification changed. Rebuild the workflow.');
   const result=await ng('/connections/'+encodeURIComponent(account.id)+'/tools/'+encodeURIComponent(a.key)+'/calls',{method:'POST',timeout:90000,headers:{'Provider-Config-Key':account.configKey,'Nango-Dedup-Key':crypto.randomUUID()},body:JSON.stringify({input:payload})});
-  assertSuccess(result);if(result===undefined||result===null)throw Error('Nango returned no tool result.');return safeResult(result);
+  assertSuccess(result);if(result===undefined||result===null)throw Error('Nango returned no tool result.');return projectResult?projectResult(result):safeResult(result);
  }
  return scoped(ng,account,a.key,async rpc=>{
   const list=await rpc('tools/list',{}),raw=(list.tools||[]).find(x=>x.name===a.sessionName),confirmed=normalize(raw||{},account);
   if(!confirmed||stable(confirmed.schema)!==stable(a.schema)||(!a.write&&confirmed.write))throw Error('Nango tool schema or approval classification changed. Rebuild the workflow.');
   const result=unwrap(await rpc('tools/call',{name:a.sessionName,arguments:payload}));assertSuccess(result);
   if(result===undefined||result===null)throw executionError('unconfirmed');
-  return safeResult(result);
+  return projectResult?projectResult(result):safeResult(result);
  },fetcher);
 }

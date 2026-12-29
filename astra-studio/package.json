@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test test.mjs managed-ai.test.mjs source-reader.test.mjs"
+    "test": "node --test test.mjs managed-ai.test.mjs source-reader.test.mjs adaptive-execution.test.mjs"
   },
   "dependencies": {
     "@clerk/backend": "^3.36.0",
