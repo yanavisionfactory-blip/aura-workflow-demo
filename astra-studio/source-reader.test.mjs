@@ -1,0 +1,38 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {materializeSourcePdf,extractSourcePdf,sourceTextChunks,pdfReadIntent,signedStorageUrl} from './source-reader.mjs';
+import {providerDocument,docOutput} from './artifact-verification.mjs';
+import {documentIntent} from './workflow-intent.mjs';
+function pdfFixture(lines){
+ const esc=s=>s.replace(/[\\()]/g,'\\$&');const content=lines.map((line,i)=>`BT /F1 10 Tf 30 ${760-i*12} Td (${esc(line)}) Tj ET`).join('\n');
+ const objects=['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids [3 0 R] /Count 1 >>','<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>','<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',`<< /Length ${Buffer.byteLength(content)} >>\nstream\n${content}\nendstream`];let out='%PDF-1.4\n';const offsets=[0];for(let i=0;i<objects.length;i++){offsets.push(Buffer.byteLength(out));out+=`${i+1} 0 obj\n${objects[i]}\nendobj\n`};const pos=Buffer.byteLength(out);out+=`xref\n0 ${offsets.length}\n0000000000 65535 f \n${offsets.slice(1).map(n=>String(n).padStart(10,'0')+' 00000 n \n').join('')}trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${pos}\n%%EOF\n`;return Buffer.from(out);
+}
+const fixture=pdfFixture([...Array.from({length:45},(_,i)=>`Source record ${i}: verified source text for a cross-app workflow ${'evidence '.repeat(5)}`),'FINAL-PAGE-SENTINEL']);
+test('actual PDF bytes from a provider file descriptor are retrieved and parsed past generic result cap',async()=>{
+ let requested;const ref={result:{data:{downloaded_file:{name:'QA.pdf',mimetype:'application/pdf',s3url:'https://test-bucket.s3.us-east-1.amazonaws.com/private.pdf?X-Amz-Signature=abc'}}}};
+ const file=await materializeSourcePdf(ref,async(url,opts)=>{requested={url,opts};return new Response(fixture,{headers:{'content-type':'application/pdf'}})});
+ assert.equal(requested.opts.redirect,'error');assert.equal(file.name,'QA.pdf');const out=await extractSourcePdf(file.bytes);assert.equal(out.coverage.complete,true);assert.equal(out.pageCount,1);assert.ok(out.characters>4000);assert.match(out.pages[0].text,/FINAL-PAGE-SENTINEL/);
+});
+test('metadata alone, arbitrary URLs and corrupt file bytes fail closed',async()=>{
+ const meta={id:'file_qa',name:'QA.pdf',mimeType:'application/pdf',webViewLink:'https://drive.google.com/file/d/file_qa/view'};
+ await assert.rejects(materializeSourcePdf(meta,()=>{throw Error('must not fetch metadata link')}),/metadata/);
+ assert.equal(signedStorageUrl('https://attacker.example/a?X-Amz-Signature=abc'),null);assert.equal(signedStorageUrl('https://bucket.s3.amazonaws.com/no-signature'),null);
+ await assert.rejects(materializeSourcePdf({file:{name:'QA.pdf',mimetype:'application/pdf',s3url:'https://bucket.s3.amazonaws.com/qa?X-Amz-Signature=z'}},()=>new Response('not a file')),/not a complete/);
+});
+test('scanned PDF requires actual OCR result rather than pretend success',async()=>{
+ const scan=pdfFixture([]);let calls=0;
+ await assert.rejects(extractSourcePdf(scan),/no searchable text/);
+ const out=await extractSourcePdf(scan,{ocr:async ({page,image})=>{calls++;assert.equal(page,1);assert.ok(image.length>100);return {text:'Scanned data: 123 verified by OCR test stub.'}}});assert.equal(calls,1);assert.equal(out.pages[0].method,'ocr');assert.match(out.pages[0].text,/123/);
+});
+test('Google Docs long content retains last paragraph; tabbed docs are read without duplicate body',()=>{
+ const content=Array.from({length:180},(_,i)=>`Paragraph ${i} ${'source text '.repeat(5)}\n`).join('')+'END-SENTINEL\n';let count=0;const parts=content.split(/(?<=\n)/).filter(Boolean).map(t=>{const startIndex=count+1;count+=t.length;return {startIndex,endIndex:count+1,paragraph:{elements:[{textRun:{content:t}}]}}});
+ const result={documentId:'doc-qa',title:'Validation',revisionId:'1',body:{content:parts}};
+ const d=providerDocument(result,'doc-qa');assert.equal(d.clipped,false);assert.equal(d.content,content);assert.match(docOutput(d,'composio').data.content,/END-SENTINEL/);assert.equal(sourceTextChunks(content,1000).join(''),content);
+ const tabs=providerDocument({...result,tabs:[{documentTab:{body:{content:parts}},childTabs:[{documentTab:{body:{content:[{paragraph:{elements:[{textRun:{content:'SECOND TAB'}}]}}]}}}]}]},'doc-qa');assert.equal(tabs.content,content+'SECOND TAB');assert.equal(tabs.editable,false);
+ assert.equal(providerDocument({...result,body:{content:[{endIndex:99999,paragraph:{elements:[{textRun:{content:'truncated'}}]}}]}},'doc-qa').clipped,true);
+ const rule=providerDocument({documentId:'doc-qa',title:'With divider',body:{content:[{endIndex:8,paragraph:{elements:[{startIndex:1,endIndex:7,textRun:{content:'Hello\n'}},{startIndex:7,endIndex:8,horizontalRule:{}}]}}]}},'doc-qa');assert.equal(rule.clipped,false);assert.equal(rule.editable,false);
+});
+test('intent distinguishes PDF analysis from file metadata and native docs from PDF',()=>{
+ const drive={slug:'googledrive',key:'GOOGLEDRIVE_GET_FILE_METADATA'};assert.equal(pdfReadIntent(drive,{title:'Download pitch-deck PDF',instruction:'Read actual slides'}),true);assert.equal(pdfReadIntent(drive,{title:'Get PDF metadata',instruction:'Check the file size'}),false);assert.equal(pdfReadIntent(drive,{title:'Find pitch deck PDF',instruction:'Find it'}),false);
+ assert.equal(documentIntent(drive,{title:'Read problem validation document',instruction:'Read the actual Google Docs content'}),'docs_read');assert.equal(documentIntent(drive,{title:'Read pitch deck PDF',instruction:'Read PDF document'}),null);
+});

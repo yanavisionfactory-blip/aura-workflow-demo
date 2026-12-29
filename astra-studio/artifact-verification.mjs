@@ -21,18 +21,28 @@ export function canvaLink(url){
 export function providerDocument(result,id){
  const d=locate(result,o=>o.documentId===id&&typeof o.title==='string'&&(o.body||o.tabs));
  if(!d)throw fail('Google Docs did not return the saved document.');
- let content='',complex=false,clipped=false;
+ let content='',complex=false,clipped=false;const limit=250000;
  const walk=(v,n=0)=>{
-  if(n>18||v==null||typeof v!=='object')return;
-  if(content.length>100000){clipped=true;return}
-  if(v.table||v.tableOfContents||v.sectionBreak&&v.startIndex>0||v.inlineObjectElement||v.footnoteReference)complex=true;
-  if(v.textRun&&typeof v.textRun.content==='string'){content+=v.textRun.content;return}
+  if(v==null||typeof v!=='object')return;if(n>24){clipped=true;return}
+  if(content.length>limit){clipped=true;return}
+  if(v.truncated===true||v.has_more===true||v.hasMore===true)clipped=true;
+  if(v.table||v.tableOfContents||v.sectionBreak&&v.startIndex>0||v.inlineObjectElement||v.footnoteReference||v.horizontalRule||v.pageBreak||v.columnBreak||v.equation||v.autoText||v.person||v.richLink)complex=true;
+  if(v.textRun&&typeof v.textRun.content==='string'){if(Number.isInteger(v.startIndex)&&Number.isInteger(v.endIndex)&&v.endIndex-v.startIndex!==v.textRun.content.length)clipped=true;content+=v.textRun.content;if(content.length>limit)clipped=true;return}
   for(const x of Object.values(v))if(typeof x==='object')walk(x,n+1);
  };
- if(d.tabs?.length>1)complex=true;walk(d.body||d.tabs);
- if(!d.body?.content&&!d.tabs?.length)throw fail('Google Docs returned metadata but not document content.');
- const end=d.body?.content?.at(-1)?.endIndex;
- return {documentId:id,title:d.title,content:content.slice(0,100000),link:docURL(id),revisionId:typeof d.revisionId==='string'?d.revisionId:null,editable:!complex&&!clipped&&!!d.revisionId&&Number.isInteger(end)&&end===content.length+1,endIndex:end,clipped,verifiedAt:new Date().toISOString()};
+ if(d.truncated===true||d.has_more===true||d.hasMore===true)clipped=true;
+ const parts=[];function tab(t){const dt=t?.documentTab||t;if(dt?.body?.content)parts.push(dt);for(const child of t?.childTabs||[])tab(child)}
+ for(const t of d.tabs||[])tab(t);
+ const sources=parts.length?parts:d.body?.content?[d]:[];
+ if(!sources.length)throw fail('Google Docs returned metadata but not document content.');
+ complex ||= sources.length>1;
+ for(const part of sources){walk(part.body);for(const key of ['headers','footers','footnotes'])if(part[key]&&Object.keys(part[key]).length){complex=true;walk(part[key])}}
+ // For a single ordinary body, endIndex should equal UTF-16 content length + 1.
+ // A mismatch is evidence of a provider truncation, except with complex Docs
+ // elements (tables, images, etc.) whose indexes include non-text positions.
+ const end=sources.length===1?sources[0].body?.content?.at(-1)?.endIndex:null;
+ if(!complex&&Number.isInteger(end)&&end!==content.length+1)clipped=true;
+ return {documentId:id,title:d.title,content:content.slice(0,limit),link:docURL(id),revisionId:typeof d.revisionId==='string'?d.revisionId:null,editable:!complex&&!clipped&&!!d.revisionId&&Number.isInteger(end)&&end===content.length+1,endIndex:end,clipped,verifiedAt:new Date().toISOString()};
 }
 export async function readDoc(call,id){if(!resourceId(id))throw fail('No real Google document ID was returned.');return providerDocument(await call('GET','https://docs.googleapis.com/v1/documents/'+encodeURIComponent(id)),id)}
 // Accept only a provider-returned URL that identifies this exact resource,
@@ -130,5 +140,5 @@ export async function editVerifiedDoc(call,id,expectedRevision,body){
  const checked=await readDoc(call,id);if(!matchesContent(checked.content,next))throw fail('Google did not return the revised content. Refresh before trying again.');
  return checked;
 }
-export function docOutput(d,provider){return {summary:'Google Docs returned the saved document and its contents.',title:d.title,verified:true,verificationLevel:'readback',provider,receipt:d.documentId,data:{document:{documentId:d.documentId,title:d.title,link:d.link},content:d.content},artifact:{kind:'document_link',title:d.title,link:d.link,text:d.content,verifiedAt:d.verifiedAt,editable:d.editable,revisionId:d.revisionId}}}
+export function docOutput(d,provider){return {summary:d.clipped?'Google Docs returned incomplete source content.':'Google Docs returned the saved document and its contents.',title:d.title,verified:true,verificationLevel:'readback',provider,receipt:d.documentId,data:{document:{documentId:d.documentId,title:d.title,link:d.link},content:d.content,coverage:{complete:!d.clipped,characters:d.content.length}},artifact:{kind:'document_link',title:d.title,link:d.link,text:d.content,verifiedAt:d.verifiedAt,editable:d.editable,revisionId:d.revisionId}}}
 export function canvaOutput(d,draft,provider){return {summary:d.linkSource==='confirmed_native_link'?'Canva confirmed the saved design in the connected account; its native link was supplied for verification.':'Canva returned the saved design and native edit link.',title:d.title,verified:true,verificationLevel:'readback',provider,receipt:d.id,data:{design:{id:d.id,title:d.title,edit_url:d.link,page_count:d.pageCount}},artifact:{kind:'presentation',title:d.title,link:d.link,pageCount:d.pageCount,verifiedAt:d.verifiedAt,...(draft?{draft}:{})}}}

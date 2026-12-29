@@ -15,7 +15,7 @@ export function documentIntent(a,step={}){
  const t=normalizeWords(step.title),source=normalizeWords(step.title+' '+step.instruction);
  if(!docs.test(a?.slug||'')&&!(drive.test(a?.slug||'')&&/\b(?:google docs|document)\b/.test(source)&&!/\b(?:spreadsheet|google sheets|pdf)\b/.test(source)))return null;
  if(/^(?:search|find|locate|look up|list|identify)\b/.test(t))return 'docs_search';
- if(docs.test(a?.slug||'')&&/^(?:read|retrieve|fetch|get|inspect|view|review|load|extract)\b/.test(t))return 'docs_read';
+ if((docs.test(a?.slug||'')||drive.test(a?.slug||'')&&/\b(?:google docs|document)\b/.test(source)&&!/\b(?:spreadsheet|google sheets|pdf|metadata)\b/.test(source))&&/^(?:read|retrieve|fetch|get|inspect|view|review|load|extract|analy[sz]e|summari[sz]e)\b/.test(t))return 'docs_read';
  return null;
 }
 export function canvaLookup(a,step){return a?.slug==='canva'&&/\b(?:get|find|retrieve|obtain|fetch|look up)\b[^.!?]{0,100}\blink\b/i.test(step.title||'')}

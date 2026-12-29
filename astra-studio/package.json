@@ -8,9 +8,11 @@
   },
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test test.mjs managed-ai.test.mjs"
+    "test": "node --test test.mjs managed-ai.test.mjs source-reader.test.mjs"
   },
   "dependencies": {
-    "@clerk/backend": "^3.36.0"
+    "@clerk/backend": "^3.36.0",
+    "pdfjs-dist": "5.6.205",
+    "@napi-rs/canvas": "0.1.100"
   }
 }
