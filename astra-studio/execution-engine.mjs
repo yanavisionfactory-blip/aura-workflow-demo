@@ -81,7 +81,7 @@ const sameAccount=(a,b)=>a&&b&&a.id===b.id&&a.provider===b.provider&&a.configKey
 // Recovery budgets are persisted BEFORE requests, so a crash cannot turn a
 // bounded retry into an infinite loop. Identical rejected inputs are not sent
 // again; transient errors retry the identical validated payload.
-export async function recoverRead({state,prepare,invoke,recheck,checkpoint=()=>{},onEvent=()=>{},sleep=wait,explicit=false,maxCalls=4}){
+export async function recoverRead({state,prepare,invoke,recheck,checkpoint=()=>{},onEvent=()=>{},onFailure=()=>{},sleep=wait,explicit=false,maxCalls=4}){
  state.calls=Number(state.calls)||0;state.repairs=Number(state.repairs)||0;state.transients=Number(state.transients)||0;state.authChecks=Number(state.authChecks)||0;
  if(state.phase==='confirmed'&&Object.hasOwn(state,'data'))return state.data;
  let recovery=state.recovery||null;
@@ -91,7 +91,7 @@ export async function recoverRead({state,prepare,invoke,recheck,checkpoint=()=>{
    if(state.params===undefined){
     state.prepareAttempts=(state.prepareAttempts||0)+1;
     if(state.prepareAttempts>3)throw executionError('invalid_input');
-    checkpoint();
+    state.phase='preparing';checkpoint();
     const params=await prepare(recovery);
     const hash=fingerprint(params);
     if(state.rejectedHash&&hash===state.rejectedHash)throw executionError('invalid_input');
@@ -104,7 +104,7 @@ export async function recoverRead({state,prepare,invoke,recheck,checkpoint=()=>{
    if(state.calls>1||state.repairs||state.authChecks)onEvent('Recovered successfully. Continuing with the verified result.','success');
    return data;
   }catch(error){
-   const failure=classifyFailure(error),k=failure.failureKind;state.lastFailure=k;state.phase='failed';checkpoint();
+   const failure=classifyFailure(error),k=failure.failureKind;onFailure(failure,state.phase);state.lastFailure=k;state.phase='failed';checkpoint();
    if(state.calls>=maxCalls)throw failure;
    if((k==='transient'||k==='rate_limit'||k==='unconfirmed'&&state.transients===0)&&state.transients<2){
     state.transients++;const delay=Math.min(60000,Math.max(800*2**(state.transients-1),1000*(failure.retryAfter||0)));

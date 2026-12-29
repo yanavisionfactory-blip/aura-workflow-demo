@@ -553,7 +553,7 @@ test('V2 real server workflow with three fault-injected connector adapters, pers
  function record(route,p){const f=dir+'/calls';fs.appendFileSync(f,JSON.stringify({route,p})+'\\n');return fs.readFileSync(f,'utf8').trim().split('\\n').map(JSON.parse).filter(x=>x.route===route).length}
  globalThis.fetch=async(url,opt={})=>{const u=new URL(String(url)),p=opt.body?JSON.parse(opt.body):null;
  if(u.hostname==='api.openai.com'){const sys=p.messages[0].content,input=JSON.parse(p.messages[1].content);let result;
-  if(sys.includes('preparing exact action parameters')){result={parameters:input.action==='Get Pinterest account'?{format:input.recovery?'valid':'rejected'}:input.action==='List Sites'?{limit:1}:input.action==='Create Item'?{title:'Fictional QA item'}:{}}}
+  if(sys.includes('preparing exact action parameters')){assert.notEqual(input.action,'Get Canva profile','No model parameter generation for a zero-input action');result={parameters:input.action==='Get Pinterest account'?{format:input.recovery?'valid':'rejected',unregistered:'ignored'}:input.action==='List Sites'?{limit:1}:input.action==='Create Item'?{title:'Fictional QA item'}:{}}}
   else result={title:'Verified',body:'Verified read only'};
   return respond({choices:[{message:{content:JSON.stringify(result)}}]})}
  if(u.hostname==='backend.composio.dev'){
@@ -593,7 +593,7 @@ test('V2 real server workflow with three fault-injected connector adapters, pers
   assert.deepEqual(result.steps[3].preview,{title:'Fictional QA item'});
   let calls=(await readFile(path.join(data,'calls'),'utf8')).trim().split('\n').map(JSON.parse);
   assert.deepEqual(calls.map(x=>x.route),['composio-read','composio-read','nango-read','nango-read','pipedream-read','pipedream-read']);
-  assert.deepEqual(calls[2].p,calls[3].p);assert.deepEqual(calls[4].p,calls[5].p);
+  assert.deepEqual(calls[0].p,{format:'rejected'});assert.deepEqual(calls[1].p,{format:'valid'});assert.deepEqual(calls[2].p,calls[3].p);assert.deepEqual(calls[4].p,calls[5].p);
   const publicRun=(await api('/api/runs/'+r.id)).data;assert.ok(!JSON.stringify(publicRun).includes('pinterest-owned'));assert.ok(!Object.hasOwn(publicRun.steps[0],'readCheckpoint'));
   const approved=await api('/api/runs/'+r.id+'/approve',{stepId:'4',payload:{title:'Approved QA fixture'}});assert.equal(approved.status,200);
   result=await until('blocked');assert.equal(result.steps[3].status,'uncertain');assert.equal(result.steps[3].writeIntent.state,'uncertain');
