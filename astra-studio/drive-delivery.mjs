@@ -12,8 +12,21 @@ export function completeDeliveryPlan(steps,registry,prompt){
  if(!save)return steps;
  // No source document is a substitute for a requested PDF delivery.
  const result=steps.filter(s=>{const a=registry[s.op];if(a?.nativeKind==='docs_create'&&!/\b(?:create|write|draft|generate|prepare)\b[^.!?\n]{0,70}\b(?:Google Docs|Google Doc|doc(?:ument)?)\b/i.test(prompt))return false;return !(a?.nativeKind==='drive_pdf_save'||a?.write&&/googledrive|google_drive/.test(a.slug||'')&&/upload|save|create.file/i.test([a.key,a.title,s.title].join(' '))&&/pdf/i.test(s.title+' '+s.instruction))});
- const exportIndex=result.findLastIndex(s=>{const a=registry[s.op];return a?.slug==='canva'&&/export/i.test([a.key,a.title,s.title].join(' '))&&/pdf/i.test(s.title+' '+s.instruction+' '+prompt)});
- if(exportIndex<0){const a=entries.find(a=>a.slug==='canva'&&/export/i.test(a.key+' '+a.title));if(a&&result.some(s=>registry[s.op]?.reviewKind==='presentation'))result.push({op:a.op,title:'Export the reviewed presentation as PDF',instruction:'Download the complete PDF from the original verified Canva design.'});}
+ const creates=result.filter(s=>registry[s.op]?.reviewKind==='presentation');
+ const created=creates.length===1?registry[creates[0].op]:null;
+ const dedicated=created&&entries.find(a=>a.nativeKind==='canva_pdf_export'&&a.provider===created.provider&&a.configKey===created.configKey);
+ if(dedicated){
+  // The creation route already verifies the exact saved design and enters artifact review.
+  // It must export that very same account-bound design, without duplicate MCP action steps.
+  for(let i=result.length-1;i>result.indexOf(creates[0]);i--){
+   const x=result[i],a=registry[x.op],label=x.title+' '+x.instruction;
+   if(/^canva(?:_mcp)?$/.test(a?.slug||'')&&(/export/i.test([a.key,a.title,x.title].join(' '))||/^(?:show|preview|verify|confirm|check|retrieve|get|find)\b/i.test(x.title||'')&&/\b(?:saved|editable|design|slide|presentation|PDF)\b/i.test(label)))result.splice(i,1);
+  }
+  result.push({op:dedicated.op,title:'Export the reviewed presentation as PDF',instruction:'Download the complete PDF from the original verified Canva design.'});
+ }else{
+  const exportIndex=result.findLastIndex(s=>{const a=registry[s.op];return a?.slug==='canva'&&/export/i.test([a.key,a.title,s.title].join(' '))&&/pdf/i.test(s.title+' '+s.instruction+' '+prompt)});
+  if(exportIndex<0){const a=entries.find(a=>a.slug==='canva'&&/export/i.test(a.key+' '+a.title));if(a&&creates.length===1)result.push({op:a.op,title:'Export the reviewed presentation as PDF',instruction:'Download the complete PDF from the original verified Canva design.'});}
+ }
  result.push({op:save.op,title:'Save the verified PDF to Google Drive',instruction:'Upload the actual PDF bytes to the requested Drive folder. Verify the saved file independently.'});
  return result;
 }

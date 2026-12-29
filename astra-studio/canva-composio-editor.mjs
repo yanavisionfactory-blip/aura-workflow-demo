@@ -18,14 +18,15 @@ function unpack(value){
 }
 const fail=()=>Error('Canva did not return a verified editable page. Open the original design in Canva.');
 function structure(value,depth=0){
- if(depth>4)return typeof value;
- if(Array.isArray(value))return value.length?[structure(value[0],depth+1)]:[];
+ if(depth>9)return typeof value;
+ if(Array.isArray(value))return [...new Map(value.slice(0,12).map(y=>{const shape=structure(y,depth+1);return [JSON.stringify(shape),shape]})).values()].slice(0,4);
  if(isObj(value))return Object.fromEntries(Object.keys(value).filter(k=>/^[a-zA-Z_][a-zA-Z0-9_]{0,60}$/.test(k)).slice(0,30).map(k=>[k,structure(value[k],depth+1)]));
  return typeof value;
 }
 function textFor(x){
  if(typeof x.text==='string')return x.text;
- for(const a of [x.regions,x.text?.regions,x.richtext?.regions,x.richText?.regions,x.textRegions])if(Array.isArray(a)&&a.length&&a.every(y=>typeof y.text==='string'))return a.map(y=>y.text).join('');
+ for(const value of [x.text?.text,x.text?.content,x.richtext?.text,x.richText?.text,x.content?.text,x.plainText,x.plain_text])if(typeof value==='string')return value;
+ for(const a of [x.regions,x.text?.regions,x.richtext?.regions,x.richText?.regions,x.textRegions,x.text?.runs,x.content?.regions,x.content?.runs,x.runs])if(Array.isArray(a)&&a.length&&a.every(y=>typeof y.text==='string'))return a.map(y=>y.text).join('');
  return null;
 }
 function nativeRead(x){
@@ -35,8 +36,10 @@ function nativeRead(x){
  const pages=Array.isArray(raw)?raw:raw?.pages??raw?.document?.pages??x.pages;
  if(!Array.isArray(pages))throw fail();
  const out={transaction:{transaction_id:tx,status:'open'},pages:[],richtexts:[]};
- for(const p of pages){
-  const page=p.page_index??p.pageIndex??p.page_number??p.pageNumber??p.index;
+ for(const [index,p] of pages.entries()){
+  // Composio returns the complete ordered pages array without numeric fields.
+  // Use that actual array position, not an invented locator.
+  const page=p.page_index??p.pageIndex??p.page_number??p.pageNumber??p.index??index+1;
   const editable=p.isEditable??p.is_editable;
   if(!Number.isInteger(page)||page<1||editable!==true||p.type==='responsive'||p.is_responsive===true)continue;
   out.pages.push({page_number:page,is_editable:true,is_responsive:false});
@@ -45,7 +48,7 @@ function nativeRead(x){
    if(Array.isArray(v)){for(const c of v)walk(c,d+1);return}
    const id=v.locator_id??v.locatorId;const text=textFor(v);
    if(typeof id==='string'&&id&&text!==null){if(!out.richtexts.some(z=>z.element_id===id&&z.page_index===page))out.richtexts.push({element_id:id,page_index:page,regions:[{text}]});return}
-   for(const [k,c] of Object.entries(v))if(['elements','children','richtexts','richTexts','content','document','items','layers','textElements'].includes(k))walk(c,d+1);
+   for(const [k,c] of Object.entries(v))if(['elements','children','richtexts','richTexts','content','document','items','layers','textElements','groups','group'].includes(k))walk(c,d+1);
   }
   walk(p);
  }

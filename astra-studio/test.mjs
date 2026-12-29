@@ -1362,3 +1362,21 @@ test('Drive delivery adopts a matching independently verified existing PDF and n
  const output=await saveDrivePdf(opts);assert.equal(output.link,'https://drive.google.com/file/d/existing_file_1234/view');assert.equal(writes,0);
  await assert.rejects(saveDrivePdf({...opts,state:{},read:async()=>Buffer.from('other file')}));assert.equal(writes,0);
 });
+
+test('presentation PDF delivery uses one native export bound to the creating Canva account',async()=>{
+ const {completeDeliveryPlan}=await import('./drive-delivery.mjs');
+ const registry={create:{op:'create',slug:'canva',provider:'nango',configKey:'a',reviewKind:'presentation'},find:{op:'find',slug:'canva',title:'Find design'},review:{op:'review',slug:'canva_mcp',key:'READ_DESIGN'},check:{op:'check',slug:'canva_mcp',key:'GET_EXPORT_FORMATS'},mcpExport:{op:'mcpExport',slug:'canva_mcp',key:'EXPORT_DESIGN'},nativeExport:{op:'nativeExport',slug:'canva',nativeKind:'canva_pdf_export',provider:'nango',configKey:'a'},save:{op:'save',nativeKind:'drive_pdf_save'}};
+ const steps=[{op:'create',title:'Create design'},{op:'find',title:'Verify editable design link'},{op:'review',title:'Show the saved slide for review'},{op:'check',title:'Confirm PDF export support'},{op:'mcpExport',title:'Export PDF'}];
+ assert.deepEqual(completeDeliveryPlan(steps,registry,'Create a Canva slide, export PDF and save in My Drive').map(s=>s.op),['create','nativeExport','save']);
+});
+test('Composio Canva readback accepts ordered editable pages with native locator IDs',async()=>{
+ const {composioCanvaEditorClient}=await import('./canva-composio-editor.mjs');
+ const {readCanvaEditable}=await import('./canva-native-editor.mjs');
+ let cancelled=false;
+ const client=composioCanvaEditorClient(async(key,args)=>{
+  if(key==='CANVA_MCP_READ_DESIGN')return {design_content:{pages:[{id:'p1',isEditable:true,locator_id:'page_locator',type:'page',elements:[{locator_id:'e1',text:'Initial text'}]},{id:'p2',isEditable:true,locator_id:'page2',type:'page',elements:[{locator_id:'e2',text:{regions:[{text:'Second'},{text:' slide'}]}}]}]},transaction:{transaction_id:'txn'}};
+  assert.equal(args.finalize,'cancel');cancelled=true;return {};
+ });
+ const snapshot=await readCanvaEditable(client,'design123');
+ assert.deepEqual(snapshot.fields,[{id:'e1',page:1,text:'Initial text'},{id:'e2',page:2,text:'Second slide'}]);assert.ok(cancelled);
+});
