@@ -1031,7 +1031,7 @@ test('Search intent automatically replaces incorrect header mutation, never asks
 });
 test('No repair or attachment claim for a link-only email with optional empty attachments',async()=>{
  const {attachmentGoal,needsDraftRepair}=await import('./workflow-intent.mjs');
- const a={slug:'gmail',key:'GMAIL_SEND_EMAIL',write:true};const s={title:'Send executive summary email',instruction:'Send the summary with a link to the report',status:'approval',preview:{to:'qa@example.test',body:'Here is the report link.',attachments:[]}};
+ const a={slug:'gmail',key:'GMAIL_SEND_EMAIL',write:true,reviewKind:'email_draft'};const s={title:'Send executive summary email',instruction:'Send the summary with a link to the report',status:'approval',preview:{to:'qa@example.test',body:'Here is the report link.',attachments:[]}};
  const r={live:true,prompt:'Send me a summary and link to the Google Docs report'};
  assert.equal(attachmentGoal(r,s),false);assert.equal(needsDraftRepair(r,s,a),false);
  assert.equal(needsDraftRepair({...r,prompt:'Email me the report as an attachment'},s,a),true);

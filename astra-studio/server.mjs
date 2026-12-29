@@ -1,4 +1,4 @@
-import {simpleGmailSend,readIntent,documentIntent,internalTransport,unsafeReadWrite,matchingRead,needsDraftRepair,attachmentGoal,emailClaims,documentTitleHint,driveQuery} from './workflow-intent.mjs';
+import {simpleGmailSend,selfEmailRequested,readIntent,documentIntent,internalTransport,unsafeReadWrite,matchingRead,needsDraftRepair,attachmentGoal,emailClaims,documentTitleHint,driveQuery} from './workflow-intent.mjs';
 import {attachmentRequested,emailSend,pdfExport,storePdf,loadPdf,exportCanvaPdf,gmailMime,confirmedMessage,verifyGmailFiles} from './file-handoff.mjs';
 import {reviewContract,reviewIssue,reviewMetadataFields,reviewPayload} from './review-contract.mjs';
 import {presentationRequested,requestedSlideCount,presentationAction,validatePresentation,draftFromCompleted,makePresentation,PPTX_MIME,importJob,canvaResult} from './presentation-draft.mjs';
@@ -760,11 +760,12 @@ function attachmentAction(a,c,step){
  return {...a,op:'file-email:'+step.id,provider:c.provider,slug:'gmail',configKey:c.configKey,tool:'Gmail',key:'send-verified-attachment',title:'Send email with attachment',write:true,type:'dynamic',reviewKind:'attached_email',fields,schema:{type:'object',properties:{to:{type:'string',title:'To'},subject:{type:'string',title:'Subject'},body:{type:'string',title:'Email body'}},required:['to','subject','body']}};
 }
 async function prepareSimpleEmail(s,r,step,a,c){
- const adapter={...attachmentAction(a,c,step),op:'plain-email:'+step.id,key:'send-email',title:'Send email',reviewKind:'email_draft'};
+ const adapter={...attachmentAction(a,c,step),slug:c.providerSlug||c.slug,op:'plain-email:'+step.id,key:'send-email',title:'Send email',reviewKind:'email_draft'};
  r.registry[adapter.op]=adapter;Object.assign(step,{op:adapter.op,actionName:adapter.title,reviewKind:adapter.reviewKind,fields:adapter.fields,write:true,type:'dynamic'});
  const old=step.previousDraft||{},source=r.prompt+' '+step.instruction+' '+step.title;
- const self=/\b(?:send me|email me|to me|to the user|my email|myself|addressed to the user)\b/i.test(source);
- const explicit=source.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0];
+ const self=selfEmailRequested(r,step);
+ const oldTo=old.to??old.recipient??old.recipients??old.recipient_email;const previousTo=Array.isArray(oldTo)?oldTo[0]:oldTo;
+ const explicit=source.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0]||(/^[^\s<>@,;]+@[^\s<>@,;]+\.[^\s<>@,;]+$/.test(previousTo||'')?previousTo:null);
  let priorBody=old.body||old.email_body||old.message||old.text,priorSubject=old.subject;
  let draft=typeof priorBody==='string'&&typeof priorSubject==='string'&&!emailClaims(old)?{to:self?s.user?.email:explicit,subject:priorSubject,body:priorBody}:null;
  if(!draft){
