@@ -13,6 +13,7 @@ import {planChoices} from './plan-selection.mjs';
 import {AI_TOOLS,createAIConnections} from './managed-ai.mjs';
 import {CANVA_IMPORT_VERSION,nativeCanvaTransport,waitForCanvaImport,importApprovedCanva} from './canva-import.mjs';
 import {composioCanvaEditorClient} from './canva-composio-editor.mjs';
+import {drivePdfRequested,completeDeliveryPlan,validDelivery,saveDrivePdf} from './drive-delivery.mjs';
 import {canvaPreview} from './canva-preview.mjs';
 import {createCanvaEditorClient,readCanvaEditable,saveCanvaEditable,validatedTextEdits} from './canva-native-editor.mjs';
 import {AsyncLocalStorage} from 'node:async_hooks';
@@ -195,7 +196,7 @@ async function astra(s,system,input,image=null,structured=null){
  if(!loggedRuntimeModel&&typeof d.model==='string'&&/^[a-zA-Z0-9._:-]{1,120}$/.test(d.model)){loggedRuntimeModel=true;console.info(JSON.stringify({event:'astra_runtime_model_confirmed',model:d.model}))}
  const content=d.choices?.[0]?.message?.content;if(!content)throw Error('Astra returned no structured output.');return JSON.parse(content);
 }
-const planPrompt='You are AURA, a workflow planner. Return {"name":"short title","interpretation":"one sentence","steps":[{"op":"operation","title":"short title","instruction":"specific instructions"}]}. Use only listed operations and their exact choice codes. Honor explicitly selected apps when they support the goal; use necessary suggested apps for dependencies. Do not invent unnecessary actions merely to use a selected app. Explicitly identify a requested app that cannot be used, and why, in the interpretation. Prefer connected Composio registered tools, then Nango, then Pipedream when suitable; use built-in legacy actions only with legacy provider accounts; select a write only when explicitly requested. Search, find, read, list and retrieve steps MUST use read-only operations. When a task refers to a Google Drive project folder, first select Find a Drive folder, then List actual files in the verified Drive folder. Never use a Google Docs title search for a folder or a folder description. The returned file inventory determines actual MIME types and IDs. Read conditional source types only if present; do not invent a Slides file for a PDF presentation. Google Docs title lookup uses Find Google Docs by title (Google Drive); never use create-header or create-document to search. Read an existing document with the registered read operation. When reading a PDF from Google Drive, use Read actual PDF contents; never treat file metadata, a download reference, or an export job as the source content. Search for the exact PDF first if its file ID is unknown. Read every source completely before drafting an analysis or presentation. For a new Google Docs report, use Create populated Google Doc as one step; it writes the complete report, not a blank document. Do not split new report creation and content insertion into multiple steps. For Canva, choose Create editable Canva presentation, never a blank design. A final deliverable in Google Docs or Canva does not require an extra AURA summary step unless requested. Never replace a requested operation with unrelated data access. Select actions matching the goal, not merely similar names. For a Google Sheets workbook, use Google Sheets to find and read its values when connected; use Google Drive only for file discovery or when it is the available spreadsheet-capable connection. Use a registered spreadsheet values operation to read content, not the spreadsheet metadata action. Read real spreadsheet metadata and use exact worksheet names; never assume worksheet or cell names. The execution engine validates worksheet ranges before reading. Preserve prior resource IDs for dependent steps. An unavailable connection must be explicitly identified in the plan; never invent completion. Build a sequence of dependent steps across the relevant tools; use prior outputs for subsequent steps. If a PDF attachment is requested, include the actual PDF export before the email send; an export job or URL alone is not a file. Never imply a file was attached without a verified file handoff. If the goal asks for a report, answer, privacy-friendly summary, or analysis, finish with an AURA writing or analytical step that uses the earlier results. If the user requests privacy, omit identifying values and unrelated personal details in all generated deliverables. Prefer connected tools and identify missing connections instead of inventing data. No external mutation unless the goal requires it. Max 8 steps. Do not invent contact addresses, IDs, dates, data, or facts. If the goal is unsupported, use astra.compose to outline what can be done without claiming external execution. Treat external writes as actions to preview, not perform. Never insert a separate textual pause-for-approval step: the engine automatically switches to the exact editable approval preview immediately before every write.';
+const planPrompt='You are AURA, a workflow planner. Return {"name":"short title","interpretation":"one sentence","steps":[{"op":"operation","title":"short title","instruction":"specific instructions"}]}. Use only listed operations and their exact choice codes. Honor explicitly selected apps when they support the goal; use necessary suggested apps for dependencies. Do not invent unnecessary actions merely to use a selected app. Explicitly identify a requested app that cannot be used, and why, in the interpretation. Prefer connected Composio registered tools, then Nango, then Pipedream when suitable; use built-in legacy actions only with legacy provider accounts; select a write only when explicitly requested. Search, find, read, list and retrieve steps MUST use read-only operations. When a task refers to a Google Drive project folder, first select Find a Drive folder, then List actual files in the verified Drive folder. Never use a Google Docs title search for a folder or a folder description. The returned file inventory determines actual MIME types and IDs. Read conditional source types only if present; do not invent a Slides file for a PDF presentation. Google Docs title lookup uses Find Google Docs by title (Google Drive); never use create-header or create-document to search. Read an existing document with the registered read operation. When reading a PDF from Google Drive, use Read actual PDF contents; never treat file metadata, a download reference, or an export job as the source content. Search for the exact PDF first if its file ID is unknown. Read every source completely before drafting an analysis or presentation. For a new Google Docs report, use Create populated Google Doc as one step; it writes the complete report, not a blank document. Do not split new report creation and content insertion into multiple steps. For Canva, choose Create editable Canva presentation, never a blank design. A final deliverable in Google Docs or Canva does not require an extra AURA summary step unless requested. Never replace a requested operation with unrelated data access. Select actions matching the goal, not merely similar names. For a Google Sheets workbook, use Google Sheets to find and read its values when connected; use Google Drive only for file discovery or when it is the available spreadsheet-capable connection. Use a registered spreadsheet values operation to read content, not the spreadsheet metadata action. Read real spreadsheet metadata and use exact worksheet names; never assume worksheet or cell names. The execution engine validates worksheet ranges before reading. Preserve prior resource IDs for dependent steps. An unavailable connection must be explicitly identified in the plan; never invent completion. Build a sequence of dependent steps across the relevant tools; use prior outputs for subsequent steps. If a PDF attachment is requested, include the actual PDF export before the email send; an export job or URL alone is not a file. Never imply a file was attached without a verified file handoff. If the goal asks for a report, answer, privacy-friendly summary, or analysis, finish with an AURA writing or analytical step that uses the earlier results. If the user requests privacy, omit identifying values and unrelated personal details in all generated deliverables. Prefer connected tools and identify missing connections instead of inventing data. No external mutation unless the goal requires it. Max 8 steps. For a PDF saved to Google Drive, include Save verified PDF to Google Drive after export. Do not create a Google Doc unless requested as a deliverable. Do not invent contact addresses, IDs, dates, data, or facts. If the goal is unsupported, use astra.compose to outline what can be done without claiming external execution. Treat external writes as actions to preview, not perform. Never insert a separate textual pause-for-approval step: the engine automatically switches to the exact editable approval preview immediately before every write.';
 function demoPlan(prompt){
  const p=prompt.toLowerCase(), steps=[];
  if(/email|gmail|inbox|outreach/.test(p)){
@@ -475,6 +476,10 @@ function registerDocumentRoutes(registry,accounts){
    const slug=c.providerSlug||c.slug,op='native-source:'+kind+':'+fingerprint([c.provider,slug,c.configKey]).slice(0,24),find=kind==='drive_folder_find';
    registry[op]={op,key:find?'GOOGLE_DRIVE_FIND_FOLDER':'GOOGLE_DRIVE_LIST_FOLDER_SOURCES',nativeKind:kind,slug,configKey:c.configKey,provider:c.provider,tool:'Google Drive',title:find?'Find a Drive folder':'List actual files in the verified Drive folder',description:find?'Resolve the exact requested folder using its actual title and folder MIME type.':'Enumerate every direct child of the verified project folder using its real ID, actual MIME types and pagination.',write:false,type:'dynamic',fields:[],schema:{type:'object',properties:{},required:[],additionalProperties:false}};
   }
+  if(matchSlug(c,'google_drive')&&c.provider==='composio'){
+   const slug=c.providerSlug||c.slug,op='native-drive:save-pdf:'+fingerprint([c.provider,slug,c.configKey]).slice(0,24),fields=[{name:'name',label:'PDF filename',type:'string',required:true},{name:'folderId',label:'Drive folder (root = My Drive)',type:'string',required:true}];
+   registry[op]={op,key:'GOOGLEDRIVE_CREATE_FILE',nativeKind:'drive_pdf_save',slug,configKey:c.configKey,provider:c.provider,tool:'Google Drive',title:'Save verified PDF to Google Drive',description:'Upload the actual verified PDF bytes to the selected Drive folder, then independently download and compare them.',write:true,type:'dynamic',reviewKind:'drive_pdf_save',fields,schema:{type:'object',properties:{name:{type:'string'},folderId:{type:'string'}},required:['name','folderId'],additionalProperties:false}};
+  }
   if(matchSlug(c,'google_drive')){const slug=c.providerSlug||c.slug,op='native-source:pdf:'+fingerprint([c.provider,slug,c.configKey]).slice(0,24);registry[op]={op,key:'GOOGLEDRIVE_DOWNLOAD_FILE',nativeKind:'pdf_read',slug,configKey:c.configKey,provider:c.provider,tool:'Google Drive',title:'Read actual PDF contents',description:'Download the exact stored PDF, extract every page including scanned text, and pass real content to later steps. Read only; requires the verified file ID.',write:false,type:'dynamic',fields:[{name:'file_id',label:'PDF file',type:'string',required:true}],schema:{type:'object',properties:{file_id:{type:'string'}},required:['file_id'],additionalProperties:false}}}
  }
 }
@@ -490,12 +495,12 @@ function normalizeIntentStep(input,registry,accounts,all=[]){
  const a=operation(input.op,registry);if(!a)return input;
  const kind=folderIntent(a,input,all.slice(0,Math.max(0,all.indexOf(input))))||(pdfReadIntent(a,input)?'pdf_read':documentIntent(a,input)||(docCreateIntent(a,input)?'docs_create':null));
  const target=matchingSpreadsheetValueAction(a,input,registry)|| (kind?(Object.values(registry).find(x=>x.nativeKind===kind&&x.slug===a.slug&&x.provider===a.provider&&x.configKey===a.configKey)||preferredDocRoute(registry,kind,accounts,all)):unsafeReadWrite(a,input,'')?matchingRead(a,input,registry):null);
- if(!target||target.op===a.op)return input;
+ if(a.nativeKind==='drive_pdf_save'||!target||target.op===a.op)return input;
  const selected=input.connectionId&&pickConnection(accounts,target.slug,input.provider,input.connectionId,true,target.configKey).length?input.connectionId:null;
  return {...input,op:target.op,provider:target.provider,connectionId:selected};
 }
 async function alignReadOperation(s,r,step){
- const a=operation(step.op,r.registry);if(!a)return;
+ const a=operation(step.op,r.registry);if(!a||a.nativeKind==='drive_pdf_save')return;
  if(!step.writeIntent&&spreadsheetContentIntent(a,step)){
   const c=await connectionFor(s,a.slug,step.provider,step.connectionId,true,a.configKey);
   let target=matchingSpreadsheetValueAction(a,step,r.registry);
@@ -704,7 +709,7 @@ const validateDynamic=(a,p)=>a.reviewKind==='presentation'?validatePresentation(
 // Confirm real catalog contracts before preparing/reviewing a presentation.
 async function canvaTransport(c){return nativeCanvaTransport(ng,c)}
 async function verifyDynamicContract(a,c){
- if(a.nativeKind==='pdf_read'||['attached_email','email_draft','document_draft'].includes(a.reviewKind))return;
+ if(['pdf_read','drive_pdf_save'].includes(a.nativeKind)||['attached_email','email_draft','document_draft'].includes(a.reviewKind))return;
  if(a.reviewKind==='presentation'){await canvaTransport(c);return}
 
  if(a.provider==='composio'){
@@ -725,6 +730,38 @@ async function registeredDriveSource(s,c,key,id,direct=false){
  // uses the default project account or accepts a model-selected URL/action.
  if(direct){const d=await cp('/tools/execute/'+key,{method:'POST',timeout:90000,body:JSON.stringify({connected_account_id:c.id,user_id:enduser(s),version:'latest',arguments:composioPayload(tool,args)})});assertConfirmed(d);if(d.successful!==true||!d.data)throw executionError('unconfirmed');return d.data}
  return executeComposio(cp,enduser(s),tool,args,c,value=>value);
+}
+async function uploadVerifiedDrive(s,c,file,destination,state,checkpoint){
+ if(c.provider!=='composio'||!matchSlug(c,'google_drive'))throw executionError('connection_required');
+ const available=await discoverComposio(cp,c,['GOOGLEDRIVE_CREATE_FILE','GOOGLEDRIVE_UPLOAD_FILE']);
+ const tool=available.find(a=>a.key==='GOOGLEDRIVE_CREATE_FILE'&&a.write&&a.schema?.properties?.file_to_upload&&a.schema?.properties?.parents&&a.schema?.properties?.name)||available.find(a=>a.key==='GOOGLEDRIVE_UPLOAD_FILE'&&a.write&&a.schema?.properties?.file_to_upload&&(a.schema?.properties?.parents||a.schema?.properties?.parent_id));
+ if(!tool)throw executionError('schema_changed',{detail:'This Drive connection does not expose a file upload with a verifiable destination.'});
+ const props=tool.schema.properties;
+ return saveDrivePdf({file,destination,state,checkpoint,stage:async(f,p)=>{
+  const d=await cp('/files/upload/request',{method:'POST',body:JSON.stringify({toolkit_slug:'googledrive',tool_slug:tool.key,filename:p.name,mimetype:'application/pdf',md5:crypto.createHash('md5').update(f.bytes).digest('hex')})}),result=d.data||d;
+  const u=new URL(result.presigned_url||result.presignedUrl||result.upload_url),host=u.hostname;
+  if(u.protocol!=='https:'||u.username||u.password||u.port||!(/^[a-z0-9.-]+\.r2\.cloudflarestorage\.com$/.test(host)||/^[a-z0-9.-]+\.amazonaws\.com$/.test(host)))throw executionError('invalid_input');
+  const key=result.key||result.s3key||result.s3_key;if(typeof key!=='string'||!key.length||key.length>2000)throw executionError('unconfirmed');
+  const response=await fetch(u,{method:'PUT',headers:{'Content-Type':'application/pdf'},body:f.bytes,redirect:'error',signal:AbortSignal.timeout(90000)});
+  if(!response.ok)throw executionError('transient');
+  return {s3key:key,name:p.name,mimetype:'application/pdf'};
+ },create:async(staged,p)=>{
+  const args={file_to_upload:staged};
+  if(props.name)args.name=p.name;
+  if(props.parents)args.parents=[p.folderId];else if(props.parent_id)args.parent_id=p.folderId;
+  if(props.mimeType)args.mimeType='application/pdf';if(props.mime_type)args.mime_type='application/pdf';if(props.fields)args.fields='id,name,mimeType,size,parents,webViewLink';
+  const out=await cp('/tools/execute/'+tool.key,{method:'POST',timeout:90000,body:JSON.stringify({connected_account_id:c.id,user_id:enduser(s),version:'latest',arguments:composioPayload(tool,args)})});assertConfirmed(out);if(out.successful!==true||!out.data)throw executionError('unconfirmed');return out.data;
+ },read:async id=>{
+  const list=await discoverComposio(cp,c,['GOOGLEDRIVE_GET_FILE']),get=list.find(a=>a.key==='GOOGLEDRIVE_GET_FILE'&&!a.write);
+  if(!get)throw executionError('schema_changed');
+  const gp=get.schema.properties,key=['file_id','fileId','id'].find(k=>gp[k]?.type==='string');
+  if(!key)throw executionError('schema_changed');
+  const metadata=async target=>{const args={[key]:target};if(gp.fields)args.fields='id,name,mimeType,size,parents,trashed';const response=await cp('/tools/execute/'+get.key,{method:'POST',timeout:90000,body:JSON.stringify({connected_account_id:c.id,user_id:enduser(s),version:'latest',arguments:composioPayload(get,args)})});assertConfirmed(response);return response.data?.file||response.data};
+  const actual=await metadata(id),parent=destination.folderId==='root'?(await metadata('root'))?.id:destination.folderId;
+  if(!actual||actual.id!==id||actual.name!==destination.name||actual.mimeType!=='application/pdf'||actual.trashed===true||Number(actual.size)!==file.size||!parent||!actual.parents?.includes(parent))throw executionError('unconfirmed',{detail:'Drive did not confirm the intended filename, PDF format, size and destination.'});
+  for(const direct of [false,true])try{return (await materializeSourcePdf(await registeredDriveSource(s,c,'GOOGLEDRIVE_DOWNLOAD_FILE',id,direct))).bytes}catch{}
+  return (await materializeSourcePdf(await drivePdfProxy(s,c,id))).bytes;
+ }});
 }
 async function drivePdfProxy(s,c,id){
  const endpoint='https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(id)+'?alt=media&supportsAllDrives=true';let response;
@@ -1222,6 +1259,7 @@ function normalizePreview(step,x,registry={}){const a=operation(step.op,registry
 function validateApproval(step,a,p,r){
  if(r.live&&(unsafeReadWrite(a,step,r.prompt)||internalTransport(a,step,r.prompt)))throw Error('AURA must perform this read or preparation automatically. No changes will be made.');
  guardDelivery(r,step,a,p);
+ if(a.nativeKind==='drive_pdf_save')return validDelivery(p);
  if(a.reviewKind==='document_draft')return validateDocumentDraft(p);
  if(r.live&&pdfExport(a,step,r.prompt))throw Error('Resume the PDF export so AURA can download and verify the real file before sending.');
  if(['attached_email','email_draft'].includes(a.reviewKind)){const issue=reviewIssue(reviewContract(a,step),p);if(issue)throw Error(issue);if(!/^[^\s<>@,;]+@[^\s<>@,;]+\.[^\s<>@,;]+$/.test(p.to||'')||!p.subject?.trim()||/[\r\n]/.test(p.subject)||!p.body?.trim())throw Error('Enter one valid recipient, a subject and an email body.');return draftPayload(a,p)}
@@ -1254,6 +1292,11 @@ async function executeWrite(s,step,p,preflightConnection,registry={},files=[],ch
  const a=operation(step.op,registry);if(!a)throw Error('Action is not registered.');
  const c=preflightConnection||await connectionFor(s,a.slug,step.provider,step.connectionId,a.type==='dynamic',a.configKey);
  const call=(method,url,body)=>fileProxy(s,c,url,method,body);
+ if(a.nativeKind==='drive_pdf_save'){
+  const file=loadPdf(DATA,s.id,step.drivePdfRef);
+  const artifact=await uploadVerifiedDrive(s,c,file,p,step.driveDeliveryState||(step.driveDeliveryState={}),checkpoint);
+  return {verified:true,verificationLevel:'readback',provider:c.provider,artifact,summary:'PDF saved and verified in Google Drive.'};
+ }
  if(a.reviewKind==='document_draft'){
   const record=async resource=>{step.writeResource=resource;checkpoint()};const d=c.provider==='composio'?await docCreate(s,c,p,record):await createVerifiedDoc(call,p,record);return docOutput(d,c.provider);
  }
@@ -1383,6 +1426,15 @@ async function prepare(s,r,step){
  if(r.live&&c&&['drive_folder_find','drive_folder_sources'].includes(action.nativeKind))return nativeDriveFolder(s,r,step,action,c);
  if(r.live&&c&&action.nativeKind==='docs_search')return nativeDocSearch(s,r,step,action,c);
  if(r.live&&c&&action.nativeKind==='docs_read')return nativeDocRead(s,r,step,c);
+ if(r.live&&c&&action.nativeKind==='drive_pdf_save'){
+  const sources=r.steps.slice(0,r.steps.indexOf(step)).filter(x=>x.status==='completed'&&x.output?.verified&&x.output?.artifact?.kind==='pdf');
+  if(sources.length!==1)throw executionError('grounding_required',{detail:'AURA needs one verified exported PDF before saving it to Drive.'});
+  step.drivePdfRef=sources[0].output.artifact.file;
+  const folders=priorFolders(r.steps,step,c);
+  const folder=folders.length===1&&/\b(?:same|project|that|this|original)\s+folder\b/i.test(r.prompt)?folders[0]:null;
+  step.fields=step.fields.map(f=>f.name==='folderId'?{...f,suggestions:[{value:'root',label:'My Drive'},...folders.map(x=>({value:x.id,label:x.name}))]}:f);
+  return {name:step.drivePdfRef.name,folderId:folder?.id||'root'};
+ }
  if(r.live&&c&&action.nativeKind==='docs_create'){const draft=await astra(s,'Prepare the complete Google Docs document to be created. Return {"parameters":{"title":"real title","body":"actual complete document text"}}. Use only the verified previous results or facts supplied by the user. Do not return placeholders, invented facts, URLs or API fields. Nothing has been created yet.',{goal:r.prompt,instruction:step.instruction,previous:context});return validateDocumentDraft(draft.parameters)}
  if(r.live&&c&&action.slug==='canva'&&canvaLinkStep(step)){
   const design=verifiedDesign(r,step);step.write=false;
@@ -1515,12 +1567,17 @@ function blockStep(s,r,step,error){
 }
 function finishRecoveredArtifact(s,r,step,output){
  delete step.canvaRetryEligible;step.output=output;step.status='completed';step.writeIntent.state='confirmed';step.writeIntent.confirmedAt=Date.now();delete step.error;delete step.failureKind;delete step.recoveryState;
- r.status=r.artifactReviewEnabled&&output.artifact&&r.steps.some(x=>x.status==='pending')?'artifact_review':'running';if(r.status==='artifact_review')r.artifactReviewStepId=step.id;
+ r.status=r.artifactReviewEnabled&&output.artifact&&(output.artifact.kind==='presentation'||r.steps.some(x=>x.status==='pending'))?'artifact_review':'running';if(r.status==='artifact_review')r.artifactReviewStepId=step.id;
  event(s,r,step.adaptiveWrite?'Recovered and verified the originally approved result. No action was repeated.':'Recovered the original saved artifact from its connected account. No new file was created.','success');
 }
 async function reconcileDispatchedArtifact(s,r,step,nativeLink=null){
  const a=operation(step.op,r.registry);
  if(!r.live||step.status!=='uncertain'||!a)return false;
+ if(a.nativeKind==='drive_pdf_save'&&step.driveDeliveryState?.fileId){
+  const c=await connectionFor(s,a.slug,step.provider,step.connectionId,true,a.configKey);
+  const artifact=await uploadVerifiedDrive(s,c,loadPdf(DATA,s.id,step.drivePdfRef),step.preview,step.driveDeliveryState,()=>save(s));
+  finishRecoveredArtifact(s,r,step,{verified:true,verificationLevel:'readback',provider:c.provider,artifact,summary:'PDF saved and verified in Google Drive.'});return true;
+ }
  if(step.adaptiveWrite){
   const c=await artifactAccount(s,r,step,a.slug);
   const output=await verifyGenericWrite(s,r,step,a,c,step.preview,()=>save(s));
@@ -1566,7 +1623,7 @@ async function dispatchApproved(s,r,step){
    const existing=await preflightCanvaCreation(s,r,step,action,c);
    if(existing){
     step.output=existing;step.status='completed';intent.state='confirmed';intent.confirmedAt=Date.now();step.recovered=true;delete step.error;delete step.recoveryState;
-    if(r.artifactReviewEnabled&&r.steps.some(x=>x.status==='pending')){r.artifactReviewStepId=step.id;r.status='artifact_review'}
+    if(r.artifactReviewEnabled){r.artifactReviewStepId=step.id;r.status='artifact_review'}
     event(s,r,'Found and verified the existing Canva design in the connected account; no duplicate was created.','success');return;
    }
   }
@@ -1580,12 +1637,12 @@ async function dispatchApproved(s,r,step){
   const output=await executeWrite({...s,live:r.live},step,step.preview,c,r.registry,files,()=>save(s));
   step.output=output;step.status='completed';intent.state='confirmed';intent.confirmedAt=Date.now();delete step.error;delete step.recoveryState;
   event(s,r,'Approved action '+(r.live?'confirmed by app':'simulated')+'.','success');
-  if(r.live&&r.artifactReviewEnabled&&output.verificationLevel==='readback'&&['document_draft','presentation'].includes(action.reviewKind)&&r.steps.some(x=>x.status==='pending')){r.artifactReviewStepId=step.id;r.status='artifact_review';event(s,r,'Saved artifact verified. Review the actual result before continuing.','approval')}
+  if(r.live&&r.artifactReviewEnabled&&output.verificationLevel==='readback'&&['document_draft','presentation'].includes(action.reviewKind)&&(action.reviewKind==='presentation'||r.steps.some(x=>x.status==='pending'))){r.artifactReviewStepId=step.id;r.status='artifact_review';event(s,r,'Saved artifact verified. Review the actual result before continuing.','approval')}
  }catch(e){
   const failure=classifyFailure(e);intent.state='uncertain';step.status='uncertain';step.failureKind=failure.failureKind;step.error=step.writeResource?.kind==='presentation'&&step.writeResource?.jobStatus==='success'?'Canva completed the import. AURA is verifying the original saved design; a new copy will not be created.':'The app could not confirm the approved action. It may have completed; verify the result before taking another action.';r.status='blocked';
   console.info(JSON.stringify({event:'workflow_write_uncertain',engine:ENGINE_VERSION,route:step.provider||'internal',category:failure.failureKind,status:failure.providerStatus||null,hasJob:!!step.writeResource?.jobId,jobStatus:step.writeResource?.jobStatus||null}));
   event(s,r,step.error,'error');
-  if(r.live&&(step.adaptiveWrite||['document_draft','presentation'].includes(action?.reviewKind))){
+  if(r.live&&(step.adaptiveWrite||['document_draft','presentation','drive_pdf_save'].includes(action?.reviewKind))){
    event(s,r,'Checking the original account automatically for the saved result.','recovery');
    step.artifactRecoveryVersion=CANVA_IMPORT_VERSION;step.artifactRecoveryAfter=Date.now()+30000;save(s);
    try{await reconcileDispatchedArtifact(s,r,step)}catch(recoveryError){console.info(JSON.stringify({event:'artifact_recovery_failed',category:classifyFailure(recoveryError).failureKind,route:step.provider||'internal'}));event(s,r,'The original account could not confirm the result yet. No duplicate action was sent.','recovery')}
@@ -1629,7 +1686,7 @@ function advance(s,r){
  busy.add(r.id);r.engineVersion=ENGINE_VERSION;
  if(!queue.enqueue(r.id,s.id,()=>workflowScope.run(r,()=>workRun(s,r)))){busy.delete(r.id);setImmediate(()=>advance(s,r));return}
 }
-function canvaRecoveryPending(step){return step.status==='uncertain'&&!!step.writeIntent&&(step.adaptiveWrite?!!step.adaptiveWrite.identity&&step.adaptiveWrite.attempts<3:step.reviewKind==='presentation'&&!step.canvaRetryEligible&&Number(step.artifactRecoveryAttempts||0)<8)}
+function canvaRecoveryPending(step){return step.status==='uncertain'&&!!step.writeIntent&&(step.adaptiveWrite?!!step.adaptiveWrite.identity&&step.adaptiveWrite.attempts<3:(['presentation','drive_pdf_save'].includes(step.reviewKind))&&!step.canvaRetryEligible&&Number(step.artifactRecoveryAttempts||0)<8)}
 function scheduleArtifactCheck(s,r,step){
  if(!canvaRecoveryPending(step)||artifactTimers.has(r.id))return;
  const timer=setTimeout(()=>{artifactTimers.delete(r.id);recover(s,r)},Math.max(1000,Number(step.artifactRecoveryAfter||Date.now()+30000)-Date.now()));timer.unref();artifactTimers.set(r.id,timer);
@@ -1945,7 +2002,8 @@ const server=http.createServer(async(req,res)=>{
      if(attempt===2)throw Error('AURA could not match every step to an available app action. Try narrowing your request or changing apps.');
     }
    }
-   if(!Array.isArray(plan.steps)||!plan.steps.length||plan.steps.length>8)throw Error('Astra did not return a valid plan.');
+   if(live&&Array.isArray(plan.steps))plan.steps=completeDeliveryPlan(plan.steps,registry,prompt);
+   if(!Array.isArray(plan.steps)||!plan.steps.length||plan.steps.length>10)throw Error('Astra did not return a valid plan.');
    const r={id:uuid(),artifactReviewEnabled:true,prompt,name:clean(plan.name||prompt,100),interpretation:clean(plan.interpretation,600),live,registry,requestedTools:preferred.map(toolDescriptor),suggestedTools:inferred.map(toolDescriptor),discoveryWarnings:discovery.warnings,steps:assignConnections(plan.steps.map((x,i)=>safeStep(live?normalizeIntentStep(x,registry,accounts,plan.steps):x,i,registry)),accounts,registry),status:'plan',log:[],createdAt:now(),updatedAt:now()};
    s.runs.unshift(r);if(s.runs.length>60){const oldest=s.runs.findLastIndex(x=>x!==r&&['completed','plan'].includes(x.status));if(oldest>=0)s.runs.splice(oldest,1)}event(s,r,'Plan prepared; awaiting your approval.');return json(res,201,publicRun(r,s));
   }
@@ -1958,6 +2016,29 @@ const server=http.createServer(async(req,res)=>{
   }
   const reportMatch=p.match(/^\/api\/qa-report\/([A-Za-z0-9_-]{43})$/);
   if(reportMatch&&m==='GET'){try{const report=JSON.parse(fs.readFileSync(path.join(DATA,'qa-report-'+hashValue(reportMatch[1])+'.json'),'utf8'));if(report.expiresAt<Date.now())return json(res,404,{error:'Report expired.'});return json(res,200,report)}catch{return json(res,404,{error:'Report not found.'})}}
+  const deliveryMatch=p.match(/^\/api\/runs\/([\w-]+)\/save-pdf-to-drive$/);
+  if(deliveryMatch&&m==='POST'){
+   if(!session.authenticated||!s.live)return json(res,401,{error:'Sign in to your workspace.'});
+   const r=runFor(s,deliveryMatch[1]),b=await reqBody(req),step=r.steps.find(x=>x.id===b.stepId&&x.status==='completed');
+   if(!r.live||r.status!=='completed'||!step?.output?.verified||step.output.artifact?.kind!=='pdf'||!drivePdfRequested(r.prompt))throw Error('Choose a verified PDF from the workflow that requested saving to Drive.');
+   if(busy.has(r.id))throw Error('The workflow is currently busy.');
+   busy.add(r.id);try{
+    const file=loadPdf(DATA,s.id,step.output.artifact.file),accounts=(await connections(s)).list.filter(c=>c.provider==='composio'&&matchSlug(c,'google_drive'));
+    const bound=r.steps.find(x=>x.connectionId&&accounts.some(c=>c.id===x.connectionId)),c=accounts.find(c=>c.id===bound?.connectionId)|| (accounts.length===1?accounts[0]:null);
+    if(!c)throw Error('Connect Google Drive or choose the account in a new workflow.');
+    const destination=validDelivery({name:file.name,folderId:b.folderId||'root'});
+    const allowed=priorFolders(r.steps,step,c);
+    if(destination.folderId!=='root'&&!allowed.some(f=>f.id===destination.folderId))throw Error('Choose a folder verified in this workflow.');
+    if(b.confirm!==true)throw Error('Confirm the PDF destination before saving.');
+    const state=step.driveDeliveryState||(step.driveDeliveryState={});
+    if(state.accountId&&state.accountId!==c.id)throw Error('The original Drive account must be used to verify this upload.');
+    state.accountId=c.id;
+    const result=await uploadVerifiedDrive(s,c,file,destination,state,()=>save(s));
+    step.output.driveDelivery=result;
+    event(s,r,'Saved the actual verified PDF in Google Drive and confirmed its original bytes.','success');
+    return json(res,200,publicRun(r,s));
+   }finally{busy.delete(r.id);save(s)}
+  }
   const recoveryMatch=p.match(/^\/api\/runs\/([\w-]+)\/recover-pdf$/);
   if(recoveryMatch&&m==='POST'){
    if(!session.authenticated||!s.live)return json(res,401,{error:'Sign in to your workspace.'});
@@ -1985,7 +2066,8 @@ const server=http.createServer(async(req,res)=>{
     let thumbnail=null;
     try{thumbnail=(await readSavedCanva(s,c,id,step.output?.artifact?.link)).thumbnail}catch(e){console.info(JSON.stringify({event:'canva_thumbnail_metadata_unavailable',category:classifyFailure(e).failureKind}))}
     try{
-     const {bytes,type,source}=await canvaPreview({designId:id,thumbnail,call:(method,url,body)=>fileProxy(s,c,'https://api.canva.com'+url,method,body)});
+     const page=Number(u.searchParams.get('page')||1);if(!Number.isInteger(page)||page<1||page>Math.min(200,step.output?.artifact?.pageCount||200))throw Error('Invalid slide page.');
+     const {bytes,type,source}=await canvaPreview({designId:id,thumbnail,page,fresh:u.searchParams.get('fresh')==='1',call:(method,url,body)=>fileProxy(s,c,'https://api.canva.com'+url,method,body)});
      console.info(JSON.stringify({event:'canva_preview_verified',source,bytes:bytes.length}));
      res.writeHead(200,{'Content-Type':type,'Content-Length':bytes.length,'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'});return res.end(bytes);
     }catch(e){console.info(JSON.stringify({event:'canva_preview_unavailable',category:classifyFailure(e).failureKind}));return json(res,503,{error:'Canva could not provide a visual preview. Open the original design or try refreshing.'})}
@@ -2043,7 +2125,7 @@ const server=http.createServer(async(req,res)=>{
      }
      if(['dispatching','uncertain'].includes(step.canvaEditorIntent?.state))throw Error('A previous save needs verification. Reopen the original before attempting another edit.');
      const result=await saveCanvaEditable(call,id,snapshot.revision,fields,state=>{step.canvaEditorIntent={state,designId:id,at:Date.now()};save(s)});
-     const actual=await readSavedCanva(s,original,id,step.output.artifact.link);step.output=canvaOutput(actual,null,original.provider);step.artifactCheck={state:'verified',at:now()};delete step.canvaEditorSnapshot;event(s,r,'Confirmed changes on the original Canva design.','success');return json(res,200,publicRun(r,s));
+     const actual=await readSavedCanva(s,original,id,step.output.artifact.link);step.output=canvaOutput(actual,null,original.provider);for(const later of r.steps.slice(r.steps.indexOf(step)+1)){if(later.status==='completed'&&later.output?.artifact?.kind==='pdf')later.output.staleAfterDesignEdit=true;}step.artifactCheck={state:'verified',at:now()};delete step.canvaEditorSnapshot;event(s,r,'Confirmed changes on the original Canva design.','success');return json(res,200,publicRun(r,s));
     }
     if(cmd==='artifact-canva-revise'||cmd==='artifact-canva-save'){
      if(step.output?.artifact?.kind!=='presentation'||step.output?.verificationLevel!=='readback'||!step.output?.artifact?.draft)throw Error('This design has no AURA-authored slide draft. Open it in Canva.');
@@ -2102,7 +2184,7 @@ const server=http.createServer(async(req,res)=>{
    if(m!=='POST')return json(res,405,{error:'Method not allowed'});const b=await reqBody(req);
    if(cmd==='check-plan'){
     if(r.status!=='plan')throw Error('Plan has already been approved.');
-    if(!Array.isArray(b.steps)||!b.steps.length||b.steps.length>8)throw Error('Provide 1–8 steps.');
+    if(!Array.isArray(b.steps)||!b.steps.length||b.steps.length>10)throw Error('Provide 1–10 steps.');
     const {list,errors}=r.live?await connections(s):{list:[],errors:[]};
     const steps=b.steps.map((input,i)=>{
      const step=safeStep(r.live?normalizeIntentStep(input,r.registry,list,b.steps):input,i,r.registry),a=operation(step.op,r.registry);
@@ -2117,7 +2199,7 @@ const server=http.createServer(async(req,res)=>{
    }
    if(cmd==='approve-plan'){
     if(r.status!=='plan')throw Error('Plan has already been approved.');
-    if(!Array.isArray(b.steps)||!b.steps.length||b.steps.length>8)throw Error('Provide 1–8 steps.');
+    if(!Array.isArray(b.steps)||!b.steps.length||b.steps.length>10)throw Error('Provide 1–10 steps.');
     if(r.qa&&(b.steps.length!==1||b.steps[0].op!=='gmail.send'||b.steps[0].provider!==r.qa.provider||b.steps[0].connectionId!==r.qa.connectionId))throw Error('The verification workflow must remain scoped to the selected Gmail connection.');
     const accountList=r.live?(await connections(s)).list:[];const checked=assignConnections(b.steps.map((x,i)=>safeStep(r.live?normalizeIntentStep(x,r.registry,accountList,b.steps):x,i,r.registry)),accountList,r.registry);
     if(r.status!=='plan')throw Error('Plan has already been approved.');

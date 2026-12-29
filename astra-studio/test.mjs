@@ -1331,3 +1331,26 @@ test('Canva exact ID metadata remains verified even when provider edit link is u
  assert.equal(canvaOutput(checked,null,'nango').artifact.kind,'presentation');
  assert.throws(()=>providerCanva({design:{...d,id:'DA_other'}},'DA_exact',null,{allowMissingLink:true}));
 });
+
+test('PDF delivery uses actual bytes, verified destination readback, and does not replay a completed upload',async()=>{
+ const {saveDrivePdf,drivePdfRequested,completeDeliveryPlan}=await import('./drive-delivery.mjs'),crypto=await import('node:crypto');
+ assert.equal(drivePdfRequested('Export as PDF and save it in Google Drive'),true);
+ assert.equal(drivePdfRequested('Read the PDF from Google Drive and create a Canva presentation'),false);
+ const registry={create:{op:'create',slug:'canva',reviewKind:'presentation'},export:{op:'export',slug:'canva',title:'Export design'},save:{op:'save',nativeKind:'drive_pdf_save'}};
+ assert.deepEqual(completeDeliveryPlan([{op:'create'},{op:'export',title:'Export PDF'}],registry,'Export PDF and save it in Google Drive').map(s=>s.op),['create','export','save']);
+ const bytes=Buffer.from('%PDF-1.7\nabc\n%%EOF'),file={bytes,id:crypto.createHash('sha256').update(bytes).digest('hex'),size:bytes.length},state={};let writes=0;
+ const opts={file,destination:{name:'Report.pdf',folderId:'root'},state,checkpoint:()=>{},stage:async(f)=>{assert.deepEqual(f.bytes,bytes);return 'staged'},create:async()=>{writes++;return {id:'drive_file_1234'}},read:async()=>bytes};
+ const saved=await saveDrivePdf(opts);assert.equal(saved.kind,'drive_pdf');assert.equal(saved.link,'https://drive.google.com/file/d/drive_file_1234/view');await saveDrivePdf(opts);assert.equal(writes,1);
+ await assert.rejects(saveDrivePdf({...opts,read:async()=>Buffer.from('wrong')}));assert.equal(writes,1);
+ await assert.rejects(saveDrivePdf({...opts,state:{dispatched:true}}));assert.equal(writes,1);
+});
+test('Canva preview exports the requested actual page rather than the first page',async()=>{
+ const {canvaPreview}=await import('./canva-preview.mjs');const bytes=Buffer.from([137,80,78,71,13,10,26,10,1,2,3]);let request;
+ await canvaPreview({designId:'design123',page:3,thumbnail:'https://media-public.canva.com/thumbnail.png',call:async(m,u,b)=>{request=b;return {job:{id:'job123',status:'success',urls:['https://export-download.canva.com/page.png']}}},download:async()=>new Response(bytes,{headers:{'content-type':'image/png'}})});
+ assert.deepEqual(request.format.pages,[3]);
+});
+test('PDF workflow hides source Google Docs and identifies unsaved Drive delivery',async()=>{
+ const {publicRun}=await import('./workflow-results.mjs');
+ const r=publicRun({id:'qa',live:true,status:'completed',prompt:'Create a Canva presentation, export it as PDF and save it in Google Drive',steps:[{id:'1',status:'completed',slug:'googledocs',write:false,output:{verified:true,verificationLevel:'readback',body:'Private source text',artifact:{kind:'document_link',title:'Source',link:'https://docs.google.com/document/d/source',verifiedAt:'today'}}},{id:'2',status:'completed',slug:'canva',output:{verified:true,artifact:{kind:'pdf',file:{name:'Report.pdf',mime:'application/pdf',size:100}}}}]});
+ assert.equal(r.steps[0].output.artifact,undefined);assert.equal(r.steps[0].output.body,undefined);assert.equal(r.steps[1].output.driveSaveRequired,true);
+});

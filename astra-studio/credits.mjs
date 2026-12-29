@@ -13,7 +13,7 @@ const reset=t=>Date.parse(date(t)+'T00:00:00Z')+DAY;
 const positive=(x,fallback)=>Number.isSafeInteger(Number(x))&&Number(x)>0?Math.min(100000,Number(x)):fallback;
 const creditError=(message,status=402)=>Object.assign(Error(message),{status});
 export function workflowQuote(steps){
- if(!Array.isArray(steps)||steps.length<1||steps.length>8)throw creditError('A workflow needs 1–8 steps.',400);
+ if(!Array.isArray(steps)||steps.length<1||steps.length>10)throw creditError('A workflow needs 1–10 steps.',400);
  return {credits:2+steps.length*2+steps.filter(s=>s.write===true).length,capacity:2+steps.reduce((n,s)=>n+(s.type==='dynamic'?16:s.slug?8:4),0)};
 }
 export function createCreditLedger({file,legacyUsageFile,regularCredits=50,founderCredits=250,publicCapacity=300,founderCapacity=250,founderUnlimited=false,queueAdmission=false,clock=Date.now}){

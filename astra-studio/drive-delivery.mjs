@@ -1,0 +1,41 @@
+import crypto from 'node:crypto';
+import {executionError,assertConfirmed} from './execution-engine.mjs';
+const fail=detail=>executionError('unconfirmed',{detail});
+export function drivePdfRequested(prompt=''){
+ const p=String(prompt);
+ if(/\bpdf\b/i.test(p)&&/\b(?:save|upload|store|put|place)\b[^.!?\n]{0,180}\b(?:google\s+drive|my\s+drive|drive\s+folder)\b/i.test(p))return true;
+ return /\b(?:save|upload|store|put|deliver|place|deposit)\b[^.!?\n]{0,260}\b(?:pdf|presentation)\b[^.!?\n]{0,220}\b(?:google\s+drive|my\s+drive|drive\s+folder)\b/i.test(p)||/\b(?:save|upload|store|put)\b[^.!?\n]{0,160}\b(?:google\s+drive|my\s+drive)\b[^.!?\n]{0,160}\b(?:pdf)\b/i.test(p);
+}
+export function completeDeliveryPlan(steps,registry,prompt){
+ if(!drivePdfRequested(prompt))return steps;
+ const entries=Object.values(registry),save=entries.find(a=>a.nativeKind==='drive_pdf_save');
+ if(!save)return steps;
+ // No source document is a substitute for a requested PDF delivery.
+ const result=steps.filter(s=>{const a=registry[s.op];return !(a?.nativeKind==='drive_pdf_save'||a?.write&&/googledrive|google_drive/.test(a.slug||'')&&/upload|save|create.file/i.test([a.key,a.title,s.title].join(' '))&&/pdf/i.test(s.title+' '+s.instruction))});
+ const exportIndex=result.findLastIndex(s=>{const a=registry[s.op];return a?.slug==='canva'&&/export/i.test([a.key,a.title,s.title].join(' '))&&/pdf/i.test(s.title+' '+s.instruction+' '+prompt)});
+ if(exportIndex<0){const a=entries.find(a=>a.slug==='canva'&&/export/i.test(a.key+' '+a.title));if(a&&result.some(s=>registry[s.op]?.reviewKind==='presentation'))result.push({op:a.op,title:'Export the reviewed presentation as PDF',instruction:'Download the complete PDF from the original verified Canva design.'});}
+ result.push({op:save.op,title:'Save the verified PDF to Google Drive',instruction:'Upload the actual PDF bytes to the requested Drive folder. Verify the saved file independently.'});
+ return result;
+}
+export function validDelivery(p){
+ if(!p||typeof p.name!=='string'||!/^[-a-zA-Z0-9 ._]{1,100}\.pdf$/i.test(p.name)||!/^root$|^[\w-]{10,200}$/.test(p.folderId||''))throw executionError('invalid_input',{detail:'Choose a valid PDF file name and Google Drive destination.'});
+ return {name:p.name,folderId:p.folderId};
+}
+export async function saveDrivePdf({file,destination,stage,create,read,checkpoint,state={}}){
+ const p=validDelivery(destination),digest=crypto.createHash('sha256').update(file.bytes).digest('hex');
+ if(digest!==file.id||file.bytes.length!==file.size)throw fail('The original PDF bytes could not be verified.');
+ if(state.fileId){
+  if(state.digest!==digest||state.name!==p.name||state.folderId!==p.folderId)throw fail('The previous delivery must be verified before changing it.');
+ }else{
+  if(state.dispatched)throw fail('The previous upload may have completed. No duplicate will be created.');
+  const staged=await stage(file,p);
+  Object.assign(state,{digest,name:p.name,folderId:p.folderId,dispatched:true});checkpoint(state);
+  const raw=assertConfirmed(await create(staged,p));const id=raw?.id||raw?.data?.id||raw?.file?.id||raw?.response_data?.id||raw?.data?.file?.id;
+  if(!/^[\w-]{10,200}$/.test(id||''))throw fail('Drive did not return a saved file identifier.');
+  state.fileId=id;checkpoint(state);
+ }
+ const stored=await read(state.fileId);
+ if(!Buffer.isBuffer(stored)||crypto.createHash('sha256').update(stored).digest('hex')!==digest)throw fail('Drive did not return the same PDF bytes.');
+ state.verified=true;checkpoint(state);
+ return {kind:'drive_pdf',name:p.name,size:file.size,link:'https://drive.google.com/file/d/'+state.fileId+'/view',verifiedAt:new Date().toISOString(),folderId:p.folderId};
+}

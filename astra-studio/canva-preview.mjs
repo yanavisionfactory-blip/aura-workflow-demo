@@ -18,15 +18,17 @@ function jobFrom(data){
  for(const j of [data?.job,data?.data?.job,data?.data?.data?.job,data?.result?.job,data])if(/^[\w-]{1,160}$/.test(j?.id||'')&&['in_progress','success','failed'].includes(j.status))return j;
  throw Error('Canva did not confirm export');
 }
-export async function canvaPreview({designId,thumbnail,call,download=fetch,wait=ms=>new Promise(r=>setTimeout(r,ms))}){
+export async function canvaPreview({designId,thumbnail,page=1,fresh=false,call,download=fetch,wait=ms=>new Promise(r=>setTimeout(r,ms))}){
  if(!/^[\w-]{1,160}$/.test(designId))throw Error('Invalid design');
- if(thumbnail)try{return {...await downloadImage(thumbnail,download),source:'thumbnail'}}catch{}
- // The original design is unchanged. Export only the first actual page.
- let job=jobFrom(await call('POST','/rest/v1/exports',{design_id:designId,format:{type:'png',pages:[1]}}));const id=job.id;
+ if(!Number.isInteger(page)||page<1||page>200)throw Error('Invalid page');
+ if(!fresh&&page===1&&thumbnail)try{return {...await downloadImage(thumbnail,download),source:'thumbnail'}}catch{}
+ // The original design is unchanged. Export the requested actual page.
+ try{let job=jobFrom(await call('POST','/rest/v1/exports',{design_id:designId,format:{type:'png',pages:[page]}}));const id=job.id;
  for(let i=0;job.status==='in_progress'&&i<15;i++){
   await wait(1500);job=jobFrom(await call('GET','/rest/v1/exports/'+encodeURIComponent(id)));
   if(job.id!==id)throw Error('Export job mismatch');
  }
  if(job.status!=='success'||!Array.isArray(job.urls)||job.urls.length!==1||new URL(job.urls[0]).origin!=='https://export-download.canva.com')throw Error('Canva did not return the requested export');
  return {...await downloadImage(job.urls[0],download),source:'png_export'};
+ }catch(e){if(page===1&&thumbnail)return {...await downloadImage(thumbnail,download),source:'thumbnail'};throw e}
 }
