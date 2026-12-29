@@ -1276,3 +1276,31 @@ test('shared model billing guard avoids repeated calls until cooldown, not user 
  guard.failure(executionError('quota',{scope:'model_billing'}));assert.throws(()=>guard.check(),e=>e.failureKind==='quota'&&e.scope==='model_billing'&&e.retryAt===160000);
  now=160000;guard.check();guard.failure(executionError('quota',{scope:'model_billing'}));guard.success();guard.check();
 });
+
+test('Billing recovery checks within one minute, preserves provider cooldown and safely migrates only non-dispatched legacy waits',async()=>{
+ const {executionError,recoverySchedule,migrateBillingRecovery,canRetryBilling}=await import('./execution-engine.mjs');
+ const now=1700000000000;
+ const error=executionError('quota',{scope:'model_billing'});
+ const fresh=recoverySchedule(error,null,now);
+ assert.equal(fresh.retryAt,now+60000);
+ assert.equal(fresh.manualRetryAt,now+60000);
+ assert.equal(fresh.billingScheduleVersion,2);
+ const second=recoverySchedule(error,fresh,now+60000);
+ assert.equal(second.retryAt,now+180000);assert.equal(second.manualRetryAt,now+120000);
+ const step={status:'waiting',recoveryState:second};
+ assert.equal(canRetryBilling(step,now+119999),false);
+ assert.equal(canRetryBilling(step,now+120000),true);
+ assert.equal(canRetryBilling({...step,writeIntent:{state:'queued'}},now+120000),false);
+ assert.equal(canRetryBilling({...step,status:'completed'},now+120000),false);
+ const upstream=recoverySchedule(executionError('quota',{scope:'model_billing',retryAfter:180}),null,now);
+ assert.equal(upstream.manualRetryAt,now+180000);assert.equal(upstream.retryAt,now+180000);
+ const legacy={status:'waiting',recoveryState:{scope:'model_billing',attempts:1,startedAt:now,retryAt:now+900000}};
+ assert.equal(migrateBillingRecovery(legacy,now+90000),true);
+ assert.equal(legacy.recoveryState.retryAt,now+90000);assert.equal(migrateBillingRecovery(legacy,now+91000),false);
+ const held={status:'waiting',recoveryState:{scope:'model_billing',attempts:1,startedAt:now,retryAt:now+2000000}};
+ assert.equal(migrateBillingRecovery(held,now+90000),true);assert.equal(held.recoveryState.retryAt,now+2000000);
+ const approved={status:'waiting',writeIntent:{state:'queued'},recoveryState:{scope:'model_billing',attempts:1,startedAt:now,retryAt:now+900000}};
+ assert.equal(migrateBillingRecovery(approved,now+90000),false);
+ const daily=recoverySchedule(executionError('quota',{scope:'user_model'}),null,now);
+ assert.equal(daily.retryAt,now+900000);assert.equal(daily.manualRetryAt,undefined);
+});

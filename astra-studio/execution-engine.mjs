@@ -190,11 +190,28 @@ export function recoverySchedule(error,previous,now=Date.now()){
  if(!['quota','rate_limit','transient','unconfirmed'].includes(f.failureKind))return null;
  const attempts=(previous?.attempts||0)+1,startedAt=previous?.startedAt||now;
  const daily=['user_model','global_model'].includes(f.scope);
- const delay=f.failureKind==='quota'?[900000,1800000,3600000,7200000,14400000,21600000][attempts-1]:[15000,60000,180000,600000,1800000,3600000][attempts-1];
+ const billing=f.scope==='model_billing'&&f.failureKind==='quota';
+ const delay=billing?[60000,120000,300000,900000,3600000,21600000][attempts-1]:f.failureKind==='quota'?[900000,1800000,3600000,7200000,14400000,21600000][attempts-1]:[15000,60000,180000,600000,1800000,3600000][attempts-1];
  if(!delay||now-startedAt>48*3600000)return null;
  const retryAt=Math.max(now+delay,now+1000*(f.retryAfter||0),f.retryAt||0);
  if(retryAt-startedAt>48*3600000)return null;
- return {attempts,startedAt,retryAt,kind:f.failureKind,scope:f.scope||'app',reason:daily?'The daily execution allowance will reset. AURA will resume this step automatically.':f.scope==='model_billing'?'AURA’s AI service has reached its billing limit. This is not a limit on your account. Your work is saved and AURA will check again automatically.':'The app or execution service is temporarily unavailable. AURA will retry automatically.'};
+ return {attempts,startedAt,retryAt,kind:f.failureKind,scope:f.scope||'app',...(billing?{billingScheduleVersion:2,manualRetryAt:Math.max(now+60000,now+1000*(f.retryAfter||0),f.retryAt||0)}:{}),reason:daily?'The daily execution allowance will reset. AURA will resume this step automatically.':f.scope==='model_billing'?'AURA’s AI service has reached its billing limit. This is not a limit on your account. Your work is saved and AURA will check again automatically.':'The app or execution service is temporarily unavailable. AURA will retry automatically.'};
+}
+// Migrate the original 15-minute first wait to the short billing schedule.
+ // Respect longer upstream retry instructions, and never replay a dispatched
+ // or even previously approved action via a manual billing retry.
+export function migrateBillingRecovery(step,now=Date.now()){
+ const state=step?.recoveryState;
+ if(step?.status!=='waiting'||step.writeIntent||state?.scope!=='model_billing'||state.billingScheduleVersion===2)return false;
+ const oldDelay=state.retryAt-state.startedAt;
+ state.billingScheduleVersion=2;
+ if(state.attempts===1&&oldDelay>=900000&&oldDelay<=901000){
+  state.manualRetryAt=state.startedAt+60000;state.retryAt=Math.min(state.retryAt,Math.max(now,state.manualRetryAt));
+ }else state.manualRetryAt=state.retryAt;
+ return true;
+}
+export function canRetryBilling(step,now=Date.now()){
+ return step?.status==='waiting'&&!step.writeIntent&&step.recoveryState?.scope==='model_billing'&&step.recoveryState.billingScheduleVersion===2&&Number.isFinite(step.recoveryState.manualRetryAt)&&now>=step.recoveryState.manualRetryAt;
 }
 // Reset the short retry window only, preserving validated payload, resource
 // lookup and confirmed data. Called exclusively for non-dispatched work.

@@ -6,7 +6,7 @@ import {simpleGmailSend,selfEmailRequested,readIntent,documentIntent,internalTra
 import {attachmentRequested,emailSend,emailReviewIntent,explicitDraftOnly,pdfExport,storePdf,loadPdf,exportCanvaPdf,gmailMime,confirmedMessage,verifyGmailFiles} from './file-handoff.mjs';
 import {reviewContract,reviewIssue,reviewMetadataFields,reviewPayload} from './review-contract.mjs';
 import {presentationRequested,requestedSlideCount,presentationAction,validatePresentation,draftFromCompleted,makePresentation,PPTX_MIME,importJob,canvaResult} from './presentation-draft.mjs';
-import {ENGINE_VERSION,fingerprint,executionError,classifyFailure,assertConfirmed,failureEnvelope,recoverRead,resourceField,ungroundedFields,lookupCandidates,createExecutionQueue,makeWriteIntent,approvalMatches,restartDecision,recoverySchedule,resumeCheckpoint,groundedHandoff,RECOVERY_VERSION,createModelBillingGuard} from './execution-engine.mjs';
+import {ENGINE_VERSION,fingerprint,executionError,classifyFailure,assertConfirmed,failureEnvelope,recoverRead,resourceField,ungroundedFields,lookupCandidates,createExecutionQueue,makeWriteIntent,approvalMatches,restartDecision,recoverySchedule,resumeCheckpoint,groundedHandoff,RECOVERY_VERSION,createModelBillingGuard,migrateBillingRecovery,canRetryBilling} from './execution-engine.mjs';
 import {publicRun as projectRun} from './workflow-results.mjs';
 import {createCreditLedger,workflowQuote,CREDIT_VERSION} from './credits.mjs';
 import {planChoices} from './plan-selection.mjs';
@@ -1630,6 +1630,7 @@ function scheduleArtifactCheck(s,r,step){
 function recover(s,r){
  if(r.status==='waiting'){
   const billingStep=r.steps.find(x=>x.status==='waiting'&&x.recoveryState?.scope==='model_billing');
+  if(migrateBillingRecovery(billingStep))event(s,r,'Updated the billing recovery schedule to check sooner. Completed work is preserved.','recovery');
   if(billingStep&&billingStep.recoveryState.reason==='Execution capacity is temporarily unavailable. AURA will check again automatically.'){
    billingStep.recoveryState.reason='AURA’s AI service has reached its billing limit. This is not a limit on your account. Your work is saved and AURA will check again automatically.';
    billingStep.error=billingStep.recoveryState.reason;save(s);
@@ -2196,6 +2197,12 @@ const server=http.createServer(async(req,res)=>{
     step.suppliedParameters=payload;delete step.documentSearch;delete step.inputDraft;delete step.readCheckpoint;delete step.failureKind;step.status='pending';step.error=null;r.status='running';event(s,r,'User provided missing read parameters.');void advance(s,r);return json(res,200,publicRun(r,s));
    }
    if(cmd==='retry'){
+    if(r.status==='waiting'&&step.status==='waiting'){
+     if(b.stepId!==step.id||busy.has(r.id)||queue.has(r.id)||!canRetryBilling(step))throw Error('This step is already recovering or is still within the service cooldown. AURA will check automatically.');
+     step.recoveryState.retryAt=Date.now();
+     event(s,r,'Checking restored AI service capacity now. Completed actions will not be repeated.','recovery');
+     wakeRecovery(s,r);return json(res,200,publicRun(r,s));
+    }
     if(b.stepId!==step.id||step.status!=='blocked'||step.write&&step.preview)throw Error('Only blocked preparation or read steps can be retried; verify uncertain writes.');
     // A PDF export cannot recover by repeating a read without its prerequisite.
     // Explicit Resume restores a skipped Canva creation, never blindly repeats
