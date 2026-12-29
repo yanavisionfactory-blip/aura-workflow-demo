@@ -1,3 +1,4 @@
+import {reviewContract,reviewPayload,reviewedResult} from './review-contract.mjs';
 import {presentationRequested} from './presentation-draft.mjs';
 // Execution data belongs to the server-side workflow context, never to the
 // default result card or the browser response. Keep exact pending approvals
@@ -50,10 +51,13 @@ export function publicRun(run){
   const pendingPreview=!run.live||s.status==='approval'||s.status==='executing';
   const spec=run.registry?.[s.op];
   const repair=pendingPreview&&s.status==='approval'&&spec?.provider==='nango'&&spec.slug==='canva'&&spec.key==='create-design'&&!spec.reviewKind&&presentationRequested(run.prompt+' '+s.title);
-  const hidden=spec?.provider==='nango'&&spec.fields?.some(f=>f.name==='input'&&f.type==='object')&&spec.fields?.some(f=>f.name==='goal'&&/overall task/i.test(f.description||''))&&spec.fields?.some(f=>f.name==='intent'&&/call helps/i.test(f.description||''))?['goal','intent']:[];
-  const reviewPreview=preview&&typeof preview==='object'?Object.fromEntries(Object.entries(preview).filter(([k])=>!hidden.includes(k))):preview;
+  const fallbackFields={email:['to','subject','body'],message:['channel','text'],event:['summary','start','end','description'],table:['spreadsheetId','range','rows']};
+  const action=spec||{...s,title:s.title,fields:s.op==='gmail.label_create'?['name']:fallbackFields[s.type]};
+  const contract=reviewContract(action,s);
+  const hidden=contract?.hidden||[];
+  const reviewPreview=reviewPayload(preview,hidden);
   const clean=privacy?(v=>redact(v,values)):text;
-  const displayed= { ...rest,...(privacy&&rest.error?{error:redact(rest.error,values)}:{}),preview:pendingPreview?(repair?{}:reviewPreview??null):null,...(repair?{reviewRepair:true}:{}),...(hidden.length?{reviewHidden:hidden}:{}),...(pendingPreview&&reviewSource?{reviewSource:{title:clean(reviewSource.title),note:clean(reviewSource.note),excerpt:clean(reviewSource.excerpt)}}:{}),...(s.status==='blocked'&&inputDraft?{inputDraft}:{}),output:null};
+  const displayed= { ...rest,...(privacy&&rest.error?{error:redact(rest.error,values)}:{}),preview:pendingPreview?(repair?{}:preview?reviewPreview:null):null,...(repair?{reviewRepair:true}:{}),...(contract&&(s.status==='approval'||s.status==='executing'||s.status==='blocked'&&inputDraft||!run.live&&s.write)?{review:contract}:{}),...(hidden.length?{reviewHidden:hidden}:{}),...(pendingPreview&&reviewSource?{reviewSource:{title:clean(reviewSource.title),note:clean(reviewSource.note),excerpt:clean(reviewSource.excerpt)}}:{}),...(s.status==='blocked'&&inputDraft?{inputDraft:reviewPayload(inputDraft,hidden)}:{}),output:null};
   if(!output)return displayed;
   if(run.live&&external(s)){
    displayed.output=receipt(s);
@@ -61,6 +65,9 @@ export function publicRun(run){
    // bounded generated answer (not the raw response). Privacy-explicit
    // workflows always use a compact receipt and separate synthesis.
    if(!privacy&&!s.write&&s.status==='completed'&&typeof output.body==='string')displayed.output.body=text(output.body);
+   if(!privacy&&s.write&&s.status==='completed'&&output.verified===true&&preview&&writeIntent?.state==='confirmed'&&output.artifact?.kind!=='presentation'){
+    const reviewed=reviewedResult(contract,reviewPreview);if(reviewed)displayed.output.reviewed=reviewed;
+   }
    if(!privacy&&s.write&&s.status==='completed'&&output.verified===true&&output.artifact?.kind==='presentation'){
     // Explicit artifact projection only; never expose raw provider responses.
     displayed.output.artifact={kind:'presentation',draft:output.artifact.draft,link:output.artifact.link||null};
@@ -71,6 +78,7 @@ export function publicRun(run){
   // A generated final deliverable stays useful. In privacy mode mask known
   // identifying data and common identifier forms as an additional safeguard.
   displayed.output={...(output.simulated===true?{simulated:true}:{}),...(typeof output.title==='string'?{title:clean(output.title)}:{}),...(typeof output.body==='string'?{body:clean(output.body)}:{}),...(typeof output.summary==='string'?{summary:clean(output.summary)}:{})};
+  if(!run.live&&s.write&&s.status==='completed'&&output.simulated===true&&preview){const reviewed=reviewedResult(contract,reviewPreview);if(reviewed)displayed.output.reviewed=reviewed}
   return displayed;
  })};
 }

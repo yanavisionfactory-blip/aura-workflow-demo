@@ -118,9 +118,9 @@ function shape(x,depth=0){
   for(const [k,v] of Object.entries(x.properties||{})){if(!field.test(k)||forbidden.test(k))return null;const y=shape(v,depth+1);if(!y)return null;props[k]={...y,title:str(v.title||k,120),description:str(v.description,400)}}
   if(required.some(k=>!Object.hasOwn(props,k)))return null;return {type:'object',properties:props,required,additionalProperties:false};
  }
- if(type==='array'){const y=shape(x.items,depth+1);return y?{type:'array',items:y}:null}
+ if(type==='array'){const y=shape(x.items,depth+1);return y?{type:'array',items:y,...Object.fromEntries(['minItems','maxItems'].filter(k=>Object.hasOwn(x,k)).map(k=>[k,x[k]]))}:null}
  if(!['string','number','integer','boolean','null'].includes(type))return null;
- const out={type};for(const k of ['enum','minimum','maximum','minLength','maxLength','const'])if(Object.hasOwn(x,k))out[k]=x[k];return out;
+ const out={type};for(const k of ['enum','minimum','maximum','exclusiveMinimum','exclusiveMaximum','minLength','maxLength','const','format'])if(Object.hasOwn(x,k))out[k]=x[k];return out;
 }
 export function normalizeComposioTool(raw,account){
  const key=str(raw.slug),slug=account.providerSlug||account.slug;

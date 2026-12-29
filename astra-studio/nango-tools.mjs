@@ -1,7 +1,7 @@
 // Scoped Nango Agent Session MCP tools. All URLs, credentials, and account
 // bindings originate on the server. Discovery never calls an external app tool.
 import crypto from 'node:crypto';
-import {actionPayload,safeResult} from './pipedream.mjs';
+import {actionPayload,safeResult,safeValue} from './pipedream.mjs';
 import {classifyFailure,assertConfirmed,executionError} from './execution-engine.mjs';
 const safeName=/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,180}$/;
 const fieldName=/^[a-zA-Z_][a-zA-Z0-9_-]{0,79}$/;
@@ -62,10 +62,31 @@ function validateValue(s,v,path){
  if(s.type==='array'){if(!Array.isArray(v)||v.length<(s.minItems||0)||v.length>(s.maxItems??200))throw Error(path+' has an invalid list.');v.forEach(x=>validateValue(s.items,x,path+' item'));return}
  if(!s.type)return;
  if(s.type==='integer'?!Number.isSafeInteger(v):s.type==='null'?v!==null:typeof v!==s.type)throw Error(path+' has an invalid type.');
- if(typeof v==='string'&&(v.length<(s.minLength||0)||v.length>(s.maxLength??16000)))throw Error(path+' has an invalid length.');
+ if(typeof v==='string'){
+  if(v.length<(s.minLength||0)||v.length>(s.maxLength??16000))throw Error(path+' has an invalid length.');
+  if(s.format==='email'&&!/^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(v))throw Error(path+' needs a valid email address.');
+  if(s.format==='date-time'&&(!/T.*(?:Z|[+-]\d\d:\d\d)$/i.test(v)||!Number.isFinite(Date.parse(v))))throw Error(path+' needs a valid date and time with a time zone.');
+  if(s.format==='date'&&(!/^\d{4}-\d{2}-\d{2}$/.test(v)||!Number.isFinite(Date.parse(v))))throw Error(path+' needs a valid date.');
+ }
  if(typeof v==='number'&&(v<(s.minimum??-Infinity)||v>(s.maximum??Infinity)||v<=(s.exclusiveMinimum??-Infinity)||v>=(s.exclusiveMaximum??Infinity)))throw Error(path+' is outside its allowed range.');
 }
-export function nangoPayload(a,params){const payload=actionPayload(a,params);validateValue(a.schema,payload,'Parameters');return payload}
+export function nangoPayload(a,params){
+ // The reviewed JSON values are exact, including explicit null and empty
+ // optional strings. Do not parse strings into another type or drop null.
+ if(!object(params))throw Error('Enter the action details.');
+ const allowed=new Set(a.fields.map(f=>f.name)),payload=Object.create(null);
+ for(const [k,v] of Object.entries(params)){
+  if(!allowed.has(k))throw Error('Unknown action parameter: '+str(k,80));
+  const f=a.fields.find(x=>x.name===k);
+  // Old drafts used blank placeholders for optional non-text fields.
+  // They represent an unset field rather than a provider value.
+  if(v===''&&!f.required&&f.type!=='string')continue;
+  if(v===''&&f.required)throw Error('Complete '+f.label+'.');
+  payload[k]=safeValue(v);
+ }
+ if(JSON.stringify(payload).length>40000)throw Error('Action parameters exceed the size limit.');
+ validateValue(a.schema,payload,'Parameters');return payload;
+}
 function digest(x){return crypto.createHash('sha256').update(x).digest('hex').slice(0,32)}
 function stable(x){return Array.isArray(x)?'['+x.map(stable).join(',')+']':object(x)?'{'+Object.keys(x).sort().map(k=>JSON.stringify(k)+':'+stable(x[k])).join(',')+'}':JSON.stringify(x)}
 // Nango catalog schema uses local JSON Pointer refs. Resolve only local

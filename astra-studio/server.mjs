@@ -1,3 +1,4 @@
+import {reviewContract,reviewIssue,reviewMetadataFields,reviewPayload} from './review-contract.mjs';
 import {presentationRequested,requestedSlideCount,presentationAction,validatePresentation,draftFromCompleted,makePresentation,PPTX_MIME,importJob,canvaResult} from './presentation-draft.mjs';
 import {ENGINE_VERSION,fingerprint,executionError,classifyFailure,assertConfirmed,failureEnvelope,recoverRead,resourceField,ungroundedFields,lookupCandidates,createExecutionQueue,makeWriteIntent,approvalMatches,restartDecision} from './execution-engine.mjs';
 import {publicRun} from './workflow-results.mjs';
@@ -8,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {fileURLToPath} from 'node:url';
-import {appEntry,normalizeAction,actionPayload,configuredProps,safeResult} from './pipedream.mjs';
+import {appEntry,normalizeAction,actionPayload,configuredProps,safeResult,safeValue} from './pipedream.mjs';
 import {scanRegistry,buildSearchIndex,verifySearchCoverage,auditCSV} from './catalog-audit.mjs';
 import {discoverNango,executeNango,nangoPayload,getNangoCatalogAction} from './nango-tools.mjs';
 import {scanNango,reconcile} from './nango-audit.mjs';
@@ -517,11 +518,18 @@ async function verifyDynamicContract(a,c){
 }
 async function invokeDynamic(s,a,p,c,projection){await verifyDynamicContract(a,c);return a.provider==='nango'?executeNango(ng,a,p,c):a.provider==='composio'?executeComposio(cp,enduser(s),a,p,c,projection):runPDAction(s,a,p,c)}
 
-function reviewMetadataFields(a){return a?.provider==='nango'&&a.fields?.some(f=>f.name==='input'&&f.type==='object')&&a.fields?.some(f=>f.name==='goal'&&/overall task/i.test(f.description||''))&&a.fields?.some(f=>f.name==='intent'&&/call helps/i.test(f.description||''))?['goal','intent']:[]}
 function withReviewMetadata(a,p,previous){
  if(!p||typeof p!=='object'||Array.isArray(p))return p;
  const out={...p};for(const k of reviewMetadataFields(a)){delete out[k];out[k]=k==='goal'?'Complete the requested workflow using the selected applications.':'Perform the reviewed action using the approved content.'}
  return out;
+}
+function draftPayload(a,x){
+ if(!x||typeof x!=='object'||Array.isArray(x))throw executionError('invalid_input');
+ const draft={};for(const f of a.fields){
+  if(Object.hasOwn(x,f.name))draft[f.name]=safeValue(x[f.name]);
+  else if(Object.hasOwn(f,'default'))draft[f.name]=safeValue(f.default);
+ }
+ return draft;
 }
 async function prepareDynamic(s,r,step,a,c){
  const context=contextFor(r);
@@ -589,9 +597,9 @@ async function prepareDynamic(s,r,step,a,c){
  async function prepareParams(recovery){
   if(recovery?.kind==='not_found'&&!explicit&&!step.write&&!isSpreadsheetRead(a))await actualLookup(a.fields.filter(f=>resourceField(f.name)).map(f=>f.name));
   let params=await modelParams(recovery);
-  let preview=actionPayload(a,params,{strict:false});step.inputDraft=preview;
+  let preview=step.write?draftPayload(a,params):actionPayload(a,params,{strict:false});step.inputDraft=preview;
   params=await discoverOptions(params,preview,recovery);
-  preview=actionPayload(a,params,{strict:false});step.inputDraft=preview;
+  preview=step.write?draftPayload(a,params):actionPayload(a,params,{strict:false});step.inputDraft=preview;
   if(step.write)return preview;
   if(!explicit&&!isSpreadsheetRead(a)){
    let missing=[...new Set([...ungroundedFields(a,params,evidence()),...a.fields.filter(f=>f.required&&resourceField(f.name)&&(params[f.name]===undefined||params[f.name]==='')).map(f=>f.name)])];
@@ -618,7 +626,7 @@ async function prepareDynamic(s,r,step,a,c){
   let preview=await prepareParams(null);
   // Validate the nested contract before declaring the draft ready; permit
   // one correction, and otherwise surface missing/invalid editable fields.
-  try{validateDynamic(a,preview)}catch(err){
+  try{validateApproval(step,a,preview,r)}catch(err){
    try{preview=await prepareParams({kind:'invalid_input',reason:clean(err.message,200),previousParameters:preview})}catch{}
   }
   delete step.inputDraft;return preview;
@@ -652,7 +660,7 @@ function demoPreview(r,step){
  if(step.op==='sheets.append')return {spreadsheetId:'',range:'Sheet1!A1',rows:'Task,Status\n'+p.replace(/,/g,' ') +',Prepared'};
  return {title:step.title,body:'Demo output for “'+p+'”. No external data was accessed.'};
 }
-function normalizePreview(step,x,registry={}){const a=operation(step.op,registry);if(a?.reviewKind==='presentation')return x;if(a?.type==='dynamic')return actionPayload(a,x,{strict:false});const p={};for(const k of actions[step.op].fields||[])p[k]=clean(Array.isArray(x?.[k])?x[k].map(row=>Array.isArray(row)?row.join(','):row).join('\n'):x?.[k],k==='body'||k==='text'||k==='rows'?12000:2000);return p}
+function normalizePreview(step,x,registry={}){const a=operation(step.op,registry);if(a?.reviewKind==='presentation')return x;if(a?.type==='dynamic')return draftPayload(a,x);const p={};for(const k of actions[step.op].fields||[])p[k]=clean(Array.isArray(x?.[k])?x[k].map(row=>Array.isArray(row)?row.join(','):row).join('\n'):x?.[k],k==='body'||k==='text'||k==='rows'?12000:2000);return p}
 function validateApproval(step,a,p,r){
  if(a.provider==='nango'&&a.slug==='canva'&&a.key==='create-design'&&!a.reviewKind&&presentationRequested(r.prompt+' '+step.title))throw Error('Prepare the editable presentation instead. The blank-design action cannot create slide content.');
  if(a.reviewKind==='presentation'){
@@ -662,7 +670,13 @@ function validateApproval(step,a,p,r){
   if(makePresentation(a,draft).toString('base64').length>16000)throw Error('The presentation is too large for this connection. Shorten the slide content.');
   return draft;
  }
- if(a.type==='dynamic')return validateDynamic(a,withReviewMetadata(a,p,step.preview));
+ if(a.type==='dynamic'){
+  const contract=reviewContract(a,step),issue=reviewIssue(contract,reviewPayload(p,contract?.hidden));
+  if(issue)throw Error(issue);
+  return validateDynamic(a,withReviewMetadata(a,p,step.preview));
+ }
+ const contract=reviewContract(a,step),issue=reviewIssue(contract,p);
+ if(issue)throw Error(issue);
  const payload=normalizePreview(step,p,r.registry);if(r.live)validateWrite(step,payload);return payload;
 }
 function validateWrite(step,p){
@@ -1071,7 +1085,7 @@ const server=http.createServer(async(req,res)=>{
   }
   const reportMatch=p.match(/^\/api\/qa-report\/([A-Za-z0-9_-]{43})$/);
   if(reportMatch&&m==='GET'){try{const report=JSON.parse(fs.readFileSync(path.join(DATA,'qa-report-'+hashValue(reportMatch[1])+'.json'),'utf8'));if(report.expiresAt<Date.now())return json(res,404,{error:'Report expired.'});return json(res,200,report)}catch{return json(res,404,{error:'Report not found.'})}}
-  const match=p.match(/^\/api\/runs\/([\w-]+)(?:\/(approve-plan|approve|reject|retry|skip|provide-input|repair-preview|validate-preview|save-preview))?$/);
+  const match=p.match(/^\/api\/runs\/([\w-]+)(?:\/(approve-plan|approve|reject|retry|skip|provide-input|repair-preview|validate-preview|save-preview|validate-input))?$/);
   if(match){
    const r=runFor(s,match[1]),cmd=match[2];if(r.live&&!s.live)throw Error('Live execution is locked.');if(!cmd&&m==='GET'){recover(s,r);return json(res,200,publicRun(r))}
    if(m!=='POST')return json(res,405,{error:'Method not allowed'});const b=await reqBody(req);
@@ -1117,10 +1131,16 @@ const server=http.createServer(async(req,res)=>{
     else{step.status='skipped';step.output={summary:'User skipped or rejected this step. No action performed.'}}
     r.status='running';event(s,r,'Skipped: '+step.title);void advance(s,r);return json(res,200,publicRun(r));
    }
-   if(cmd==='provide-input'){
+   if(cmd==='provide-input'||cmd==='validate-input'){
     if(step.status!=='blocked'||b.stepId!==step.id||step.write||!step.inputDraft)throw Error('No action input is pending.');
     const a=operation(step.op,r.registry);if(a?.type!=='dynamic')throw Error('Invalid action input.');
-    step.suppliedParameters=a.provider==='nango'?nangoPayload(a,b.payload):a.provider==='composio'?composioPayload(a,b.payload):actionPayload(a,b.payload);delete step.inputDraft;delete step.readCheckpoint;delete step.failureKind;step.status='pending';step.error=null;r.status='running';event(s,r,'User provided missing read parameters.');void advance(s,r);return json(res,200,publicRun(r));
+    let payload;
+    try{
+     const contract=reviewContract(a,step),issue=reviewIssue(contract,reviewPayload(b.payload,contract?.hidden));if(issue)throw Error(issue);
+     payload=validateDynamic(a,withReviewMetadata(a,b.payload));
+    }catch(err){if(cmd==='validate-input')return json(res,200,{valid:false,message:customerMessage(err.message)});throw err}
+    if(cmd==='validate-input')return json(res,200,{valid:true});
+    step.suppliedParameters=payload;delete step.inputDraft;delete step.readCheckpoint;delete step.failureKind;step.status='pending';step.error=null;r.status='running';event(s,r,'User provided missing read parameters.');void advance(s,r);return json(res,200,publicRun(r));
    }
    if(cmd==='retry'){
     if(b.stepId!==step.id||step.status!=='blocked'||step.write&&step.preview)throw Error('Only blocked preparation or read steps can be retried; verify uncertain writes.');

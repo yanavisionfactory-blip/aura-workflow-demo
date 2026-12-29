@@ -44,7 +44,7 @@ export function normalizeAction(a,app){
  return {op:'pd:'+key,key,version,slug,tool:app.name,title:name,description:trim(a.description,650),authField:auth[0].name,fields,write,type:'dynamic',provider:'pipedream'};
 }
 function object(v){return v&&typeof v==='object'&&!Array.isArray(v)}
-function safeValue(v,depth=0){
+export function safeValue(v,depth=0){
  if(depth>7)throw Error('Nested values are too deep.');
  if(v===null||typeof v==='boolean'||typeof v==='number'&&Number.isFinite(v))return v;
  if(typeof v==='string'){if(v.length>16000)throw Error('A field is too long.');return v}

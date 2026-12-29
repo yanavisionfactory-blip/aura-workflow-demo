@@ -132,8 +132,13 @@ test('Google OIDC, Nango-first multi-tool execution, Pipedream fallback, and ext
   let recorded=(await readFile(path.join(data,'dynamic.log'),'utf8')).trim().split('\n').map(JSON.parse);assert.equal(recorded.length,1);assert.equal(recorded[0].id,'notion-list-pages');
   assert.equal((await call('/api/runs/'+dynamic.id+'/approve',{stepId:'2',payload:{...dynamic.steps[1].preview,linear:{authProvisionId:'unauthorized'}}})).status,400);
   assert.equal((await call('/api/runs/'+dynamic.id+'/approve',{stepId:'2',payload:{...dynamic.steps[1].preview,title:''}})).status,400);
-  dynamic=(await call('/api/runs/'+dynamic.id+'/approve',{stepId:'2',payload:{...dynamic.steps[1].preview,title:'Edited follow-up',priority:'2',tags:'["test","edited"]'}})).data;dynamic=await poll(call,dynamic,'completed');
-  assert.equal(dynamic.status,'completed');assert.equal(dynamic.steps[1].output.verified,true);assert.ok(!JSON.stringify(dynamic.steps[1].output).includes('issue-real-1'));assert.equal(dynamic.steps[2].status,'completed');
+  assert.equal(dynamic.steps[1].review.kind,'record');
+  assert.equal((await call('/api/runs/'+dynamic.id+'/approve',{stepId:'2',payload:{...dynamic.steps[1].preview,priority:'2',tags:'["test","edited"]'}})).status,400);
+  const edited={...dynamic.steps[1].preview,title:'Edited follow-up',priority:2,tags:['test','edited']};
+  let saved=(await call('/api/runs/'+dynamic.id+'/save-preview',{stepId:'2',payload:edited})).data;assert.equal(saved.valid,true);assert.equal(saved.run.status,'approval');assert.deepEqual(saved.run.steps[1].preview,edited);
+  assert.equal((await readFile(path.join(data,'dynamic.log'),'utf8')).trim().split('\n').length,1);
+  dynamic=(await call('/api/runs/'+dynamic.id+'/approve',{stepId:'2',payload:edited})).data;dynamic=await poll(call,dynamic,'completed');
+  assert.equal(dynamic.status,'completed');assert.equal(dynamic.steps[1].output.verified,true);assert.ok(!JSON.stringify(dynamic.steps[1].output).includes('issue-real-1'));assert.equal(dynamic.steps[1].output.reviewed.kind,'record');assert.ok(JSON.stringify(dynamic.steps[1].output.reviewed).includes('Edited follow-up'));assert.equal(dynamic.steps[2].status,'completed');
   recorded=(await readFile(path.join(data,'dynamic.log'),'utf8')).trim().split('\n').map(JSON.parse);assert.equal(recorded.length,2);assert.equal(recorded[1].configured_props.title,'Edited follow-up');assert.equal(recorded[1].configured_props.linear.authProvisionId,'apn_linear');assert.deepEqual(recorded[1].configured_props.tags,['test','edited']);
   assert.equal((await call('/api/runs/'+dynamic.id+'/approve',{stepId:'2',payload:{}})).status,400);
   const other=client(base);assert.equal((await login(other,'user-two','other@example.com','?next=https%3A%2F%2Fevil.example&app=canva')).runs.length,0);assert.deepEqual((await other('/api/connections')).data.list,[]);assert.equal((await other('/api/runs/'+r.id)).status,404);assert.equal((await guest('/api/runs/'+r.id)).status,404);
@@ -544,7 +549,8 @@ test('V2 real server workflow with three fault-injected connector adapters, pers
  const registry=Object.fromEntries([cpRead,nangoRead,pdRead,pdWrite].map(x=>[x.op,x]));
  const step=(a,c,i,status='pending')=>({id:String(i),op:a.op,title:a.title,instruction:a.title,slug:a.slug,tool:a.tool,provider:a.provider,connectionId:c.id,write:a.write,type:a.type,fields:a.fields,actionName:a.title,status,preview:null,output:null});
  const r={id:'v2-fault-run',live:true,prompt:'Check my Pinterest, Canva and Webflow account metadata, then prepare a fictional test item for review',name:'V2 fault test',status:'running',registry,steps:[step(cpRead,cpAccount,1,'working'),step(nangoRead,nangoAccount,2),step(pdRead,pdAccount,3),step(pdWrite,pdAccount,4)],log:[],createdAt:at,updatedAt:at};
- await writeFile(path.join(data,owner+'.json'),JSON.stringify({id:owner,live:true,user:{email:'qa@example.test',name:'QA',sub:'qa'},createdAt:at,runs:[r]}));
+ const needsInput={...r,id:'v2-input-run',name:'Read missing limit',status:'blocked',steps:[{...step(pdRead,pdAccount,1,'blocked'),inputDraft:{limit:''},failureKind:'invalid_input',error:'Enter the list limit.'}],log:[]};
+ await writeFile(path.join(data,owner+'.json'),JSON.stringify({id:owner,live:true,user:{email:'qa@example.test',name:'QA',sub:'qa'},createdAt:at,runs:[r,needsInput]}));
  await writeFile(path.join(data,'auth-'+session+'.json'),JSON.stringify({workspaceId:owner,email:'qa@example.test',expiresAt:Date.now()+3600000}));
  await writeFile(stub,`
  import fs from 'node:fs';import assert from 'node:assert/strict';
@@ -607,6 +613,15 @@ test('V2 real server workflow with three fault-injected connector adapters, pers
   assert.equal((await api('/api/runs/'+r.id+'/retry',{stepId:'4'})).status,400);
   calls=(await readFile(path.join(data,'calls'),'utf8')).trim().split('\n').map(JSON.parse);assert.equal(calls.filter(x=>x.route==='uncertain-write').length,1);
   assert.deepEqual(calls.at(-1).p,{title:'Approved QA fixture',webflow:{authProvisionId:'pd_web'}});
+  const paused=(await api('/api/runs/'+needsInput.id)).data;assert.equal(paused.steps[0].review.schema.properties.limit.type,'integer');
+  assert.equal((await api('/api/runs/'+needsInput.id+'/validate-input',{stepId:'1',payload:{limit:'3'}})).data.valid,false);
+  assert.equal((await api('/api/runs/'+needsInput.id+'/validate-input',{stepId:'1',payload:{limit:3}})).data.valid,true);
+  assert.equal((await readFile(path.join(data,'calls'),'utf8')).trim().split('\n').length,calls.length);
+  assert.equal((await api('/api/runs/'+needsInput.id+'/provide-input',{stepId:'1',payload:{limit:3}})).status,200);
+  let readResult;for(let i=0;i<80;i++){readResult=(await api('/api/runs/'+needsInput.id)).data;if(readResult.status==='completed')break;await wait(100)}
+  assert.equal(readResult.status,'completed');assert.equal(readResult.steps[0].output.verified,true);
+  const exactRead=(await readFile(path.join(data,'calls'),'utf8')).trim().split('\n').map(JSON.parse).at(-1);assert.equal(exactRead.route,'pipedream-read');assert.equal(exactRead.p.limit,3);
+
  }finally{proc?.kill();await wait(100);await rm(data,{recursive:true,force:true})}
 });
 
@@ -658,4 +673,99 @@ test('Presentation review imports exactly one edited slide from completed work; 
   assert.equal(r.status,'completed');assert.equal(r.steps[1].output.verified,true);assert.deepEqual(r.steps[1].output.artifact.draft,edited);assert.equal(r.steps[1].output.artifact.link,'https://www.canva.com/design/DA_qa/edit');
   assert.equal((await readFile(path.join(data,'mutations'),'utf8')).trim(),'import');
  }finally{proc?.kill();await wait(100);await rm(data,{recursive:true,force:true})}
+});
+
+test('Universal review contract: 30 representative app actions across all three connector routes; exact values, semantic screen, no technical descriptions',async()=>{
+ const {reviewContract,reviewIssue,reviewedResult}=await import('./review-contract.mjs');
+ const string={type:'string'},number={type:'number'},boolean={type:'boolean'},list={type:'array',items:string},matrix={type:'array',items:{type:'array',items:{anyOf:[string,number,boolean,{type:'null'}]}}};
+ const samples=[
+  ['Gmail','send_email','email',{to:string,subject:string,body:string},{to:'qa@example.com',subject:'Review draft',body:'Actual message'}],
+  ['Outlook','send_mail','email',{recipients:list,subject:string,body:string},{recipients:['qa@example.com'],subject:'Update',body:'Draft'}],
+  ['Slack','post_message','message',{channel:string,text:string},{channel:'general',text:'Status update'}],
+  ['Teams','send_message','message',{channel_id:string,message:string},{channel_id:'team-qa',message:'Draft'}],
+  ['Discord','create_message','message',{channel_id:string,content:string},{channel_id:'qa',content:'Draft'}],
+  ['Pinterest','create_pin','message',{board_id:string,title:string,description:string},{board_id:'board-qa',title:'Draft pin',description:'Caption'}],
+  ['Instagram','publish_post','message',{caption:string,media_url:string},{caption:'Draft',media_url:'https://example.com/image.png'}],
+  ['LinkedIn','create_post','message',{text:string,visibility:{type:'string',enum:['PRIVATE','PUBLIC']}},{text:'Draft',visibility:'PRIVATE'}],
+  ['Google Calendar','create_event','event',{summary:string,start:string,end:string},{summary:'Meeting',start:'2026-12-29T10:00:00-06:00',end:'2026-12-29T10:30:00-06:00'}],
+  ['Outlook Calendar','update_event','event',{title:string,start_time:string,end_time:string},{title:'Meeting',start_time:'2026-12-29T10:00:00-06:00',end_time:'2026-12-29T10:30:00-06:00'}],
+  ['Google Sheets','append_rows','table',{spreadsheet_id:string,range:string,values:matrix},{spreadsheet_id:'test-sheet',range:'A1:C2',values:[['Item','Units','Active'],['QA',2,true],[null,0,false]]}],
+  ['Airtable','create_records','table',{table:string,records:{type:'array',items:{type:'object',properties:{name:string,active:boolean},required:['name','active']}}},{table:'QA',records:[{name:'Record',active:false}]}],
+  ['Excel','update_cells','table',{table:string,values:matrix},{table:'Sheet1',values:[[1,2,3]]}],
+  ['Notion','create_page','document',{title:string,content:string,parent_id:string},{title:'QA notes',content:'Actual content',parent_id:'qa-page'}],
+  ['Google Docs','create_document','document',{title:string,body:string},{title:'QA report',body:'Draft document'}],
+  ['Confluence','update_page','document',{page_id:string,title:string,body:string},{page_id:'qa',title:'Updated',body:'Content'}],
+  ['Canva','create_design','document',{title:string,design_type:{type:'object',properties:{type:{type:'string',enum:['preset']},name:string},required:['type','name']}},{title:'QA blank design',design_type:{type:'preset',name:'presentation'}}],
+  ['Google Drive','move_file','file',{file_id:string,folder_id:string},{file_id:'qa-file',folder_id:'qa-folder'}],
+  ['Dropbox','rename_file','file',{file_id:string,name:string},{file_id:'qa-file',name:'New title'}],
+  ['Box','delete_file','remove',{file_id:string},{file_id:'qa-file'}],
+  ['GitHub','create_issue','record',{title:string,body:string,labels:list},{title:'QA issue',body:'Details',labels:['qa']}],
+  ['Linear','create_issue','record',{title:string,description:string,priority:{type:'integer'}},{title:'QA issue',description:'Details',priority:0}],
+  ['Jira','create_issue','record',{title:string,description:string,project_id:string},{title:'QA issue',description:'Details',project_id:'QA'}],
+  ['HubSpot','update_contact','record',{contact_id:string,first_name:string,opt_in:boolean},{contact_id:'qa-contact',first_name:'QA',opt_in:false}],
+  ['Salesforce','create_record','record',{name:string,amount:number},{name:'QA deal',amount:0}],
+  ['Trello','create_board','record',{name:string,visibility:{type:'string',enum:['private','public']}},{name:'QA',visibility:'private'}],
+  ['Meta Ads','update_campaign','campaign',{campaign_id:string,budget:number,status:{type:'string',enum:['PAUSED','ACTIVE']}},{campaign_id:'qa-campaign',budget:20,status:'PAUSED'}],
+  ['Google Ads','update_ad_set','campaign',{ad_set_id:string,budget:number},{ad_set_id:'qa',budget:12}],
+  ['Stripe','create_invoice','transaction',{customer_id:string,amount:number,currency:string},{customer_id:'qa',amount:1,currency:'USD'}],
+  ['Shopify','update_product','action',{title:string,price:number},{title:'QA product',price:19}]
+ ];
+ let count=0;
+ for(const provider of ['composio','nango','pipedream'])for(const [tool,key,kind,properties,payload] of samples){
+  const schema={type:'object',properties:Object.fromEntries(Object.entries(properties).map(([k,v])=>[k,{...v,description:'INTERNAL PROVIDER INSTRUCTIONS'}])),required:Object.keys(properties)};
+  const a={provider,tool,key,op:key,title:key,write:true,type:'dynamic',schema,fields:Object.entries(properties).map(([name,v])=>({name,type:v.type,required:true,description:'INTERNAL PROVIDER INSTRUCTIONS'}))};
+  const contract=reviewContract(a);
+  assert.equal(contract.kind,kind,tool+' '+provider);assert.equal(reviewIssue(contract,payload),null,tool+' '+provider);
+  assert.ok(!JSON.stringify(contract).includes('INTERNAL PROVIDER INSTRUCTIONS'));
+  assert.ok(!JSON.stringify(contract).includes(provider));
+  const shown=reviewedResult(contract,payload);assert.ok(shown.fields.length);assert.equal(shown.kind,kind);
+  assert.match(reviewIssue(contract,{...payload,invented_field:'x'}),/unsupported field/i);
+  count++;
+ }
+ assert.equal(count,90);
+ // Real provider-agnostic fallback: an unregistered/opaque or binary field
+ // never gets a green approval or a made-up editor.
+ const pd={provider:'pipedream',type:'dynamic',title:'Create record',key:'create_record',fields:[{name:'details',type:'object',required:true}]};
+ assert.match(reviewIssue(reviewContract(pd),{details:{name:'QA'}}),/does not describe/i);
+ const binary={provider:'nango',type:'dynamic',key:'upload_file',fields:[{name:'file_content',type:'string',required:true}],schema:{type:'object',properties:{file_content:string},required:['file_content']}};
+ assert.match(reviewIssue(reviewContract(binary),{file_content:'YWJjZA=='}),/encoded file/i);
+ const typed=reviewContract({provider:'pipedream',type:'dynamic',key:'create_issue',fields:[{name:'priority',type:'integer',required:true},{name:'tags',type:'string[]',required:true}]});
+ assert.match(reviewIssue(typed,{priority:'2',tags:['a']}),/valid value/);assert.match(reviewIssue(typed,{priority:2,tags:'["a"]'}),/valid value/);assert.equal(reviewIssue(typed,{priority:2,tags:['a']}),null);
+});
+
+test('Universal review supports optional, nullable and nested fields, exact off/zero values, metadata isolation, and privacy-safe completed receipts',async()=>{
+ const {reviewContract,reviewIssue,reviewedResult,reviewPayload}=await import('./review-contract.mjs');
+ const {nangoPayload}=await import('./nango-tools.mjs');const {publicRun}=await import('./workflow-results.mjs');
+ const a={op:'ng:fixture',provider:'nango',key:'create-item',title:'Create item',tool:'Fixture',type:'dynamic',write:true,fields:[{name:'input',type:'object',required:true},{name:'goal',type:'string',required:true,description:'The overall task'}, {name:'intent',type:'string',required:true,description:'How this call helps'}],schema:{type:'object',properties:{goal:{type:'string'},intent:{type:'string'},input:{type:'object',properties:{name:{type:'string'},enabled:{type:'boolean'},price:{type:'number'},note:{type:['string','null']},details:{oneOf:[{type:'object',properties:{kind:{const:'text'},text:{type:'string'}},required:['kind','text']},{type:'object',properties:{kind:{const:'number'},number:{type:'number'}},required:['kind','number']}]}},required:['name','enabled','price','note','details']}},required:['input','goal','intent']}};
+ const p={input:{name:'QA',enabled:false,price:0,note:null,details:{kind:'text',text:'Exact text'}},goal:'technical goal',intent:'technical intent'};
+ const contract=reviewContract(a);const review=reviewPayload(p,contract.hidden);
+ assert.deepEqual(contract.hidden,['goal','intent']);assert.ok(!Object.hasOwn(contract.schema.properties,'intent'));
+ assert.equal(reviewIssue(contract,review),null);assert.equal(nangoPayload(a,p).input.note,null);assert.equal(nangoPayload(a,p).input.enabled,false);assert.equal(nangoPayload(a,p).input.price,0);
+ const result=reviewedResult(contract,review);assert.ok(JSON.stringify(result).includes('Exact text'));assert.ok(!JSON.stringify(result).includes('technical'));
+ const step={id:'1',op:a.op,type:'dynamic',write:true,status:'completed',preview:p,writeIntent:{state:'confirmed'},output:{verified:true,data:{id:'RAW_PROVIDER_IDENTIFIER',password:'DO_NOT_LEAK'}}};
+ let run={live:true,prompt:'Create a record',registry:{[a.op]:a},steps:[step]};
+ let pub=publicRun(run);assert.equal(pub.steps[0].preview,null);assert.ok(JSON.stringify(pub.steps[0].output.reviewed).includes('Exact text'));assert.ok(!JSON.stringify(pub.steps[0].output).includes('RAW_PROVIDER_IDENTIFIER'));assert.ok(!JSON.stringify(pub.steps[0].output).includes('DO_NOT_LEAK'));
+ pub=publicRun({...run,prompt:'Create a record and give a privacy-friendly summary'});assert.equal(pub.steps[0].output?.reviewed,undefined);
+ pub=publicRun({...run,steps:[{...step,writeIntent:{state:'uncertain'},status:'uncertain'}]});assert.equal(pub.steps[0].output?.reviewed,undefined);
+});
+
+test('Universal review renderer presents human-readable typed controls, spreadsheet table, and safe completed content instead of JSON',async()=>{
+ const vm=await import('node:vm');const {reviewContract,reviewedResult}=await import('./review-contract.mjs');
+ const html=await readFile(new URL('./index.html',import.meta.url),'utf8');
+ // Run the exact frontend functions, not a separate renderer implementation.
+ const src=html.slice(html.indexOf('function reviewLabel('),html.indexOf('function slideCard('))+html.slice(html.indexOf('function reviewedRows('),html.indexOf('function formatOutput('));
+ const context=vm.createContext({e:v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),run:{qa:false},specFor:()=>null,approvalDrafts:new Map(),structuredClone});
+ vm.runInContext(src,context);
+ const action={type:'dynamic',provider:'composio',title:'Send Email',key:'GMAIL_SEND_EMAIL',fields:[{name:'to',type:'string'},{name:'subject',type:'string'},{name:'body',type:'string'}],schema:{type:'object',properties:{to:{type:'string'},subject:{type:'string'},body:{type:'string',description:'INTERNAL SCHEMA INSTRUCTION'},attachments:{type:'array',items:{type:'object',properties:{file_id:{type:'string'}},required:['file_id']}}},required:['to','subject','body']}};
+ const payload={to:'qa@example.com',subject:'Test subject',body:'Actual draft <unsafe>',attachments:[{file_id:'file-qa'}]};
+ const step={op:'qa',type:'dynamic',review:reviewContract(action)};
+ const rendered=context.reviewGeneric(step,payload);
+ assert.match(rendered,/Destination/);assert.match(rendered,/Content/);assert.match(rendered,/Attachments/);
+ assert.match(rendered,/id="payload-subject"[^>]*value="Test subject"/);assert.match(rendered,/<textarea[^>]*>Actual draft &lt;unsafe&gt;<\/textarea>/);
+ assert.match(rendered,/value="file-qa"/);assert.ok(!rendered.includes('INTERNAL SCHEMA INSTRUCTION'));assert.ok(!rendered.includes('[object Object]'));assert.ok(!rendered.includes('&quot;file_id&quot;:'));
+ const sheets={type:'dynamic',provider:'nango',key:'append_rows',title:'Append rows',fields:[],schema:{type:'object',properties:{values:{type:'array',items:{type:'array',items:{type:'number'}}}},required:['values']}};
+ assert.match(context.reviewGeneric({review:reviewContract(sheets)},{values:[[12,13],[14,15]]}),/review-data-table/);
+ const emailResult=reviewedResult(step.review,payload);const receipt=context.reviewedRows(emailResult.fields);assert.match(receipt,/Actual draft &lt;unsafe&gt;/);assert.ok(!receipt.includes('<unsafe>'));
+ const unsupported={type:'dynamic',provider:'pipedream',title:'Upload file',key:'upload_file',fields:[{name:'file_content',type:'string',required:true}]};
+ assert.ok(!context.reviewGeneric({review:reviewContract(unsupported)},{file_content:'RAW_BINARY_DATA'}).includes('RAW_BINARY_DATA'));
 });
