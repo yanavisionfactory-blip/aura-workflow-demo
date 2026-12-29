@@ -415,3 +415,79 @@ export async function fixedDrivePdfSession(cp,user,account){
   close:async()=>{try{await cp(route,{method:'DELETE'})}catch{}}
  };
 }
+
+// Deterministic post-write proof for a workbook, not a worksheet/tab.
+// Search fallback is strictly read-only and tied to the original dispatch window.
+const workbookCreateKeys=new Set(['GOOGLESHEETS_CREATE_GOOGLE_SHEET1','GOOGLESHEETS_CREATE_SPREADSHEET','GOOGLESHEETS_CREATE_GOOGLE_SHEET']);
+export const isWorkbookCreate=a=>a?.provider==='composio'&&a.slug==='googlesheets'&&a.write===true&&workbookCreateKeys.has(a.key);
+export function workbookReceipt(raw){
+ const ids=new Set();
+ function visit(v,d=0){if(!v||typeof v!=='object'||d>10)return;for(const [k,x] of Object.entries(v)){if(['spreadsheetId','spreadsheet_id'].includes(k)&&safeSpreadsheetId(x))ids.add(x);else if(['spreadsheetUrl','spreadsheet_url'].includes(k)&&typeof x==='string'){const m=x.match(/^https:\/\/docs\.google\.com\/spreadsheets\/d\/([A-Za-z0-9_-]{15,150})(?:\/|$)/);if(m)ids.add(m[1])}else if(typeof x==='object')visit(x,d+1)}}
+ visit(raw);return ids.size===1?[...ids][0]:null;
+}
+export function workbookSpec(p){
+ const roots=[p,p?.properties,p?.spreadsheet,p?.spreadsheet?.properties,p?.body,p?.body?.properties,p?.input,p?.input?.properties].filter(obj);
+ const titles=[...new Set(roots.flatMap(x=>[x.title,x.name,x.spreadsheet_title,x.spreadsheetTitle].filter(v=>typeof v==='string'&&v.trim())))];
+ if(titles.length!==1)return null;
+ const tabNames=[];
+ for(const x of roots){for(const list of [x.sheets,x.sheet_names,x.sheetNames])if(Array.isArray(list))for(const tab of list){
+  const name=typeof tab==='string'?tab:tab?.properties?.title||tab?.title;
+  if(typeof name!=='string'||!name.trim())return null;tabNames.push(name);
+ }}
+ // Do not claim initial cell content or other settings from a metadata check.
+ const allowed=new Set(['title','name','spreadsheet_title','spreadsheetTitle','properties','spreadsheet','body','input','sheets','sheet_names','sheetNames','goal','intent']);
+ if(roots.some(x=>Object.keys(x).some(k=>!allowed.has(k)&&x[k]!=null&&x[k]!=='')))return null;
+ for(const x of roots)if(Array.isArray(x.sheets)&&x.sheets.some(t=>obj(t)&&(Object.keys(t).some(k=>!['properties','title'].includes(k))||obj(t.properties)&&Object.keys(t.properties).some(k=>k!=='title'))))return null;
+ return {title:titles[0],tabs:[...new Set(tabNames)]};
+}
+export async function confirmWorkbookCreate({action,account,payload,receiptId,dispatchedAt,discover,execute}){
+ if(!isWorkbookCreate(action)||account?.provider!=='composio'||account.providerSlug!==action.slug||account.configKey!==action.configKey)throw executionError('connection_required');
+ const spec=workbookSpec(payload);if(!spec)throw executionError('unconfirmed');
+ const catalog=await discover(account,['GOOGLESHEETS_GET_SPREADSHEET_INFO','GOOGLESHEETS_SEARCH_SPREADSHEETS','GOOGLESHEETS_GET_DRIVE_FILE_METADATA']);
+ const tool=key=>catalog.find(a=>a.key===key&&a.write===false&&a.provider===action.provider&&a.slug===action.slug&&a.configKey===action.configKey);
+ const meta=tool('GOOGLESHEETS_GET_SPREADSHEET_INFO');
+ if(!meta)throw executionError('schema_changed');
+ const read=async id=>{
+  const props=meta.schema.properties,k=['spreadsheet_id','spreadsheetId'].find(k=>props[k]?.type==='string');if(!k)throw executionError('schema_changed');
+  const raw=await execute(meta,{[k]:id,...(props.fields?.type==='string'?{fields:'spreadsheetId,properties(title),sheets(properties(sheetId,title))'}:{}),...(props.include_grid_data?.type==='boolean'?{include_grid_data:false}:{})},account);
+  const root=locate(raw,o=>(o.spreadsheetId||o.spreadsheet_id)===id&&o.properties?.title===spec.title&&Array.isArray(o.sheets));
+  if(!root||!root.sheets.length||!spec.tabs.every(t=>root.sheets.some(x=>x?.properties?.title===t)))throw executionError('unconfirmed');
+  return {spreadsheetId:id,properties:{title:spec.title},sheets:root.sheets.map(x=>({properties:{sheetId:x?.properties?.sheetId,title:x?.properties?.title}})),spreadsheetUrl:'https://docs.google.com/spreadsheets/d/'+id+'/edit'};
+ };
+ if(safeSpreadsheetId(receiptId))return read(receiptId);
+ if(!Number.isFinite(dispatchedAt)||dispatchedAt<=0)throw executionError('unconfirmed');
+ const search=tool('GOOGLESHEETS_SEARCH_SPREADSHEETS');if(!search)throw executionError('schema_changed');
+ const p=search.schema.properties,args={};
+ const q=['q','query','search_query','search_term','search','title','name','spreadsheet_name'].find(k=>p[k]?.type==='string');
+ if(!q)throw executionError('schema_changed');
+ const escaped=spec.title.replace(/\\/g,'\\\\').replace(/'/g,"\\'");
+ if(p.created_after?.type==='string')args.created_after=new Date(dispatchedAt-3000).toISOString();
+ if(p.search_type?.type==='string')args.search_type='name';
+ if(p.include_shared_drives?.type==='boolean')args.include_shared_drives=false;
+ if(p.include_trashed?.type==='boolean')args.include_trashed=false;
+ args[q]=q==='q'?"name = '"+escaped+"' and trashed = false":spec.title;
+ if(p.fields?.type==='string')args.fields='nextPageToken,incompleteSearch,files(id,name,mimeType,createdTime,trashed)';
+ for(const k of ['page_size','pageSize','limit','max_results'])if(['integer','number'].includes(p[k]?.type))args[k]=100;
+ const result=await execute(search,args,account);
+ const candidates=new Map();let incomplete=false;
+ function scan(v,d=0){if(!v||typeof v!=='object'||d>10)return;
+  if(v.nextPageToken||v.next_page_token||v.has_more||v.incompleteSearch||v.truncated)incomplete=true;
+  const id=v.spreadsheetId||v.spreadsheet_id||v.fileId||v.file_id||v.id;
+  const title=v.name||v.title||v.properties?.title;
+  if(safeSpreadsheetId(id)&&title===spec.title&&v.trashed!==true)candidates.set(id,v);
+  for(const x of Object.values(v))if(typeof x==='object')scan(x,d+1);
+ }
+ scan(result);if(incomplete||!candidates.size||candidates.size>20)throw executionError('unconfirmed');
+ const matches=[];const driveMeta=tool('GOOGLESHEETS_GET_DRIVE_FILE_METADATA');
+ for(const [id,v] of candidates){
+  let created=v.createdTime||v.created_time;
+  if(!created&&driveMeta){
+   const props=driveMeta.schema.properties,k=['file_id','fileId','spreadsheet_id','spreadsheetId'].find(k=>props[k]?.type==='string');
+   if(k){const raw=await execute(driveMeta,{[k]:id,...(props.fields?.type==='string'?{fields:'id,name,createdTime,mimeType,trashed'}:{})},account);const m=locate(raw,o=>(o.id||o.file_id||o.fileId)===id&&(o.name||o.title)===spec.title);created=m?.createdTime||m?.created_time;if(m?.trashed===true)continue}
+  }
+  const time=Date.parse(created);if(!Number.isFinite(time))throw executionError('unconfirmed');
+  if(time>=dispatchedAt-2000&&time<=dispatchedAt+120000)matches.push(id);
+ }
+ if(matches.length!==1)throw executionError('unconfirmed',{detail:'The original account did not identify exactly one new workbook in the approved dispatch window.'});
+ return read(matches[0]);
+}

@@ -1,3 +1,4 @@
+import {isWorkbookCreate,workbookSpec} from './composio.mjs';
 import {drivePdfRequested} from './drive-delivery.mjs';
 import {emailSend,attachmentRequested,pdfExport} from './file-handoff.mjs';
 import {reviewContract,reviewPayload,reviewedResult} from './review-contract.mjs';
@@ -50,7 +51,7 @@ export function publicRun(run){
  return {...visibleRun,...(privacy&&Array.isArray(run.log)?{log:run.log.map(x=>({...x,detail:redact(x.detail,values)}))}:{}),privateSummary:privacy,steps:steps.map(s=>{
   // Never send raw data, receipt IDs, model-added fields or previous action
   // parameters after completion. Keep pending previews editable and exact.
-  const {output,preview,inputDraft,suppliedParameters,readCheckpoint,folderReadCheckpoint,adaptiveRead,adaptiveWrite,writeIntent,reviewSource,recoveryState,contractRefreshAttempted,formatRepairAttempted,legacyRecoveryMigrated,fileExportState,attachmentFiles,attachmentRepairRequested,documentSearch,documentOptions,previousDraft,writeResource,artifactVersions,canvaExisting,driveDeliveryState,drivePdfRef,...rest}=s;
+  const {output,preview,inputDraft,suppliedParameters,readCheckpoint,folderReadCheckpoint,adaptiveRead,adaptiveWrite,workbookRecovery,writeIntent,reviewSource,recoveryState,contractRefreshAttempted,formatRepairAttempted,legacyRecoveryMigrated,fileExportState,attachmentFiles,attachmentRepairRequested,documentSearch,documentOptions,previousDraft,writeResource,artifactVersions,canvaExisting,driveDeliveryState,drivePdfRef,...rest}=s;
   const pendingPreview=!run.live||s.status==='approval'||s.status==='executing';
   const spec=run.registry?.[s.op];
   const repair=needsDraftRepair(run,s,spec);
@@ -61,7 +62,7 @@ export function publicRun(run){
   const reviewPreview=reviewPayload(preview,hidden);
   const clean=privacy?(v=>redact(v,values)):text;
   const download=(f,i)=>({name:f.name,mime:f.mime,size:f.size,download:'/api/runs/'+encodeURIComponent(run.id)+'/files/'+encodeURIComponent(s.id)+'/'+i});
-  const displayed= { ...rest,...(!privacy&&pendingPreview&&Array.isArray(canvaExisting)?{canvaExisting:canvaExisting.slice(0,6).map(x=>({title:text(x.title,150),link:typeof x.link==='string'&&/^https:\/\/(?:www\.)?canva\.com\/(?:design|d)\//.test(x.link)?x.link:null}))}:{}),...(pendingPreview&&attachmentFiles?.length?{attachments:attachmentFiles.map(download)}:{}),...(s.status==='waiting'&&recoveryState?{recovery:{attempt:recoveryState.attempts,retryAt:recoveryState.retryAt,...(!writeIntent&&recoveryState.scope==='model_billing'&&recoveryState.billingScheduleVersion===2&&Number.isFinite(recoveryState.manualRetryAt)?{manualRetryAt:recoveryState.manualRetryAt}:{})}}:{}),...(privacy&&rest.error?{error:redact(rest.error,values)}:{}),preview:pendingPreview&&!repair&&preview?reviewPreview:null,...(repair?{preparingReview:true}:{}),...(contract&&(s.status==='approval'||s.status==='executing'||s.status==='blocked'&&inputDraft||!run.live&&s.write)?{review:contract}:{}),...(hidden.length?{reviewHidden:hidden}:{}),...(pendingPreview&&reviewSource?{reviewSource:{title:clean(reviewSource.title),note:clean(reviewSource.note),excerpt:clean(reviewSource.excerpt)}}:{}),...(s.status==='blocked'&&inputDraft?{inputDraft:reviewPayload(inputDraft,hidden)}:{}),output:null};
+  const displayed= { ...rest,...(s.status==='uncertain'&&isWorkbookCreate(spec)&&workbookSpec(preview)?{workbookCheck:true}:{}),...(!privacy&&pendingPreview&&Array.isArray(canvaExisting)?{canvaExisting:canvaExisting.slice(0,6).map(x=>({title:text(x.title,150),link:typeof x.link==='string'&&/^https:\/\/(?:www\.)?canva\.com\/(?:design|d)\//.test(x.link)?x.link:null}))}:{}),...(pendingPreview&&attachmentFiles?.length?{attachments:attachmentFiles.map(download)}:{}),...(s.status==='waiting'&&recoveryState?{recovery:{attempt:recoveryState.attempts,retryAt:recoveryState.retryAt,...(!writeIntent&&recoveryState.scope==='model_billing'&&recoveryState.billingScheduleVersion===2&&Number.isFinite(recoveryState.manualRetryAt)?{manualRetryAt:recoveryState.manualRetryAt}:{})}}:{}),...(privacy&&rest.error?{error:redact(rest.error,values)}:{}),preview:pendingPreview&&!repair&&preview?reviewPreview:null,...(repair?{preparingReview:true}:{}),...(contract&&(s.status==='approval'||s.status==='executing'||s.status==='blocked'&&inputDraft||!run.live&&s.write)?{review:contract}:{}),...(hidden.length?{reviewHidden:hidden}:{}),...(pendingPreview&&reviewSource?{reviewSource:{title:clean(reviewSource.title),note:clean(reviewSource.note),excerpt:clean(reviewSource.excerpt)}}:{}),...(s.status==='blocked'&&inputDraft?{inputDraft:reviewPayload(inputDraft,hidden)}:{}),output:null};
   if(!output)return displayed;
   if(run.live&&external(s)){
    displayed.output=receipt(s);if(output.verificationLevel)displayed.output.verificationLevel=output.verificationLevel;if(!privacy&&output.verificationLevel==='source_content'&&output.sourceCoverage?.complete===true){displayed.output.summary='Read all '+output.sourceCoverage.pages+' PDF pages successfully.';displayed.output.sourceCoverage=output.sourceCoverage;}
@@ -77,6 +78,10 @@ export function publicRun(run){
     }else if(!s.write&&doc?.kind==='document_link'&&!artifactError){
      displayed.output.artifact={kind:'document_link',link:doc.link,title:doc.title};
     }else displayed.output.artifact={kind:'document_unverified',title:'Google Docs document',message:artifactError?'Could not verify the saved document in the original account.':'Previous result has not been independently checked in Google Docs.'};
+   }
+   if(!privacy&&s.status==='completed'&&output.verified===true&&output.verificationLevel==='resource_readback'&&isWorkbookCreate(spec)&&/^[A-Za-z0-9_-]{15,150}$/.test(output.data?.spreadsheetId||'')){
+    displayed.output.artifact={kind:'spreadsheet_link',title:text(output.data.properties?.title,150),link:'https://docs.google.com/spreadsheets/d/'+output.data.spreadsheetId+'/edit'};
+    displayed.output.summary='Saved workbook verified in Google Sheets.';
    }
    if(!privacy&&output.verified===true&&output.artifact?.kind==='canva_link'){if(s.artifactCheck?.state==='verified'||output.verificationLevel==='readback')displayed.output.artifact={kind:'canva_link',link:output.artifact.link};else displayed.output.summary='Previous link not independently verified.'}
    if(!privacy&&output.verified===true&&output.artifact?.kind==='pdf'){

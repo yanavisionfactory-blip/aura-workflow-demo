@@ -28,7 +28,7 @@ import {appEntry,normalizeAction,actionPayload,configuredProps,safeResult,safeVa
 import {scanRegistry,buildSearchIndex,verifySearchCoverage,auditCSV} from './catalog-audit.mjs';
 import {discoverNango,executeNango,nangoPayload,getNangoCatalogAction} from './nango-tools.mjs';
 import {scanNango,reconcile} from './nango-audit.mjs';
-import {scanComposio,reconcileComposio,composioAccounts,openComposio,openExactComposioLink,fixedCanvaMcpTool,completeComposio,discoverComposio,executeComposio,composioPayload,providerFailure,isSpreadsheetRead,spreadsheetContentIntent,matchingSpreadsheetValueAction,spreadsheetHandoff,spreadsheetBroadRead,readGroundedSpreadsheet,fixedDocsTool,fixedDriveSearch,fixedDriveFolderList,fixedDrivePdfSession} from './composio.mjs';
+import {scanComposio,reconcileComposio,composioAccounts,openComposio,openExactComposioLink,fixedCanvaMcpTool,completeComposio,discoverComposio,executeComposio,composioPayload,providerFailure,isSpreadsheetRead,spreadsheetContentIntent,matchingSpreadsheetValueAction,spreadsheetHandoff,spreadsheetBroadRead,readGroundedSpreadsheet,fixedDocsTool,fixedDriveSearch,fixedDriveFolderList,fixedDrivePdfSession,isWorkbookCreate,workbookReceipt,workbookSpec,confirmWorkbookCreate} from './composio.mjs';
 import {randomToken,hashValue,same,authorizationUrl,exchangeGoogleCode} from './auth.mjs';
 const dir=path.dirname(fileURLToPath(import.meta.url));
 const env=process.env;
@@ -854,6 +854,22 @@ async function adaptRead(s,r,step,a,failure){
  delete step.readCheckpoint;delete step.inputDraft;delete step.contractRefreshAttempted;
  event(s,r,'The evidence did not match the request. Trying another compatible read-only action in the same connected app.','recovery');save(s);return true;
 }
+const WORKBOOK_RECOVERY_VERSION=1;
+async function verifyWorkbookWrite(s,r,step,a,c,p,checkpoint,receiptId=null){
+ if(!approvalMatches(step.writeIntent,{runId:r.id,step,action:a,account:c,payload:p})||!Number.isFinite(step.writeIntent.dispatchedAt))throw executionError('unconfirmed');
+ const old=step.adaptiveWrite?.identity;
+ const typed=old&&['spreadsheetId','spreadsheet_id'].includes(old.key)&&typeof old.value==='string'?old.value:null;
+ const proof=step.workbookRecovery||(step.workbookRecovery={version:WORKBOOK_RECOVERY_VERSION,attempts:0});
+ if(receiptId)proof.receiptId=receiptId;
+ if(!proof.receiptId&&typed)proof.receiptId=typed;
+ if(proof.attempts>=5)throw executionError('unconfirmed');
+ proof.attempts++;checkpoint();
+ event(s,r,'Checking the saved workbook and actual worksheet names in the original Google Sheets account.','recovery');
+ const data=await confirmWorkbookCreate({action:a,account:c,payload:p,receiptId:proof.receiptId,dispatchedAt:step.writeIntent.dispatchedAt,discover:(account,queries)=>discoverComposio(cp,account,queries),execute:(tool,params,account)=>invokeDynamic(s,tool,params,account,x=>x)});
+ proof.receiptId=data.spreadsheetId;checkpoint();
+ console.info(JSON.stringify({event:'workbook_creation_readback_verified',route:a.provider,action:a.key}));
+ return {summary:'Google Sheets independently confirmed the saved workbook and its worksheets.',provider:a.provider,action:a.key,verified:true,verificationLevel:'resource_readback',data,link:data.spreadsheetUrl};
+}
 async function verifyGenericWrite(s,r,step,a,c,p,checkpoint){
  const proof=step.adaptiveWrite;
  if(!proof||proof.version!==ADAPTIVE_VERSION||proof.hash!==approvedFingerprint(a,p,accountBinding(c)))throw executionError('unconfirmed');
@@ -926,6 +942,11 @@ async function prepareDynamic(s,r,step,a,c){
   const allowed=new Set(a.fields.map(f=>f.name));
   const filtered=Object.fromEntries(Object.entries(generated).filter(([k])=>allowed.has(k)));
   if(Object.keys(filtered).length!==Object.keys(generated).length)console.info(JSON.stringify({event:'model_parameters_filtered',route:a.provider,action:a.key,count:Object.keys(generated).length-Object.keys(filtered).length}));
+  const workbook=spreadsheetHandoff(r.steps,step);
+  if(workbook&&a.provider==='composio'&&a.slug==='googlesheets'&&a.fields.some(f=>f.name==='spreadsheet_id'||f.name==='spreadsheetId')){
+   const k=a.fields.find(f=>f.name==='spreadsheet_id'||f.name==='spreadsheetId').name;
+   if(!explicit&&!Object.hasOwn(filtered,k))filtered[k]=workbook.spreadsheet_id;
+  }
   return withReviewMetadata(a,filtered);
  }
  async function discoverOptions(params,preview,recovery){
@@ -1330,6 +1351,13 @@ async function executeWrite(s,step,p,preflightConnection,registry={},files=[],ch
   return canvaOutput(verified,draft,c.provider);
  }
  if(a.type==='dynamic'){
+  const run=workflowScope.getStore();
+  if(isWorkbookCreate(a)&&workbookSpec(p)){
+   const raw=await invokeDynamic(s,a,p,c,x=>x);
+   const saved=workbookReceipt(raw);
+   if(!run)throw executionError('unconfirmed');
+   return verifyWorkbookWrite(s,run,step,a,c,p,checkpoint,saved);
+  }
   const captured=await invokeDynamic(s,a,p,c,raw=>captureEvidence(raw));const data=captured.data;
   if(!data||typeof data==='object'&&!Object.keys(data).length||a.provider==='pipedream'&&data.result==null&&!Object.keys(data.exports||{}).length)throw executionError('unconfirmed');
   if(/^(?:googledocs|google_docs|google-docs)$/.test(a.slug||'')){
@@ -1340,7 +1368,7 @@ async function executeWrite(s,step,p,preflightConnection,registry={},files=[],ch
    const id=canvaId(data)||resourceId(data?.design?.id);if(id){step.writeResource={kind:'presentation',id};checkpoint();return {...canvaOutput(await readCanva(call,id),null,c.provider),action:a.key,verificationLevel:'resource_readback'}}
    throw executionError('unconfirmed',{detail:'Canva did not return a design ID that AURA could independently retrieve.'});
   }
-  const run=workflowScope.getStore();if(!run)throw executionError('unconfirmed');
+  if(!run)throw executionError('unconfirmed');
   step.adaptiveWrite={version:ADAPTIVE_VERSION,hash:approvedFingerprint(a,p,accountBinding(c)),identity:receiptIdentity(data,p,a),attempts:0,checked:[]};checkpoint();
   return verifyGenericWrite(s,run,step,a,c,p,checkpoint);
  }
@@ -1584,6 +1612,11 @@ async function reconcileDispatchedArtifact(s,r,step,nativeLink=null){
   const artifact=await uploadVerifiedDrive(s,c,loadPdf(DATA,s.id,step.drivePdfRef),step.preview,step.driveDeliveryState,()=>save(s));
   finishRecoveredArtifact(s,r,step,{verified:true,verificationLevel:'readback',provider:c.provider,artifact,summary:'PDF saved and verified in Google Drive.'});return true;
  }
+ if(isWorkbookCreate(a)&&workbookSpec(step.preview)){
+  const c=await artifactAccount(s,r,step,a.slug);
+  const output=await verifyWorkbookWrite(s,r,step,a,c,step.preview,()=>save(s));
+  finishRecoveredArtifact(s,r,step,output);return true;
+ }
  if(step.adaptiveWrite){
   const c=await artifactAccount(s,r,step,a.slug);
   const output=await verifyGenericWrite(s,r,step,a,c,step.preview,()=>save(s));
@@ -1654,7 +1687,7 @@ async function dispatchApproved(s,r,step){
   intent.state='uncertain';step.status='uncertain';step.failureKind=failure.failureKind;step.error=step.writeResource?.kind==='presentation'&&step.writeResource?.jobStatus==='success'?'Canva completed the import. AURA is verifying the original saved design; a new copy will not be created.':'The app could not confirm the approved action. It may have completed; verify the result before taking another action.';r.status='blocked';
   console.info(JSON.stringify({event:'workflow_write_uncertain',engine:ENGINE_VERSION,route:step.provider||'internal',category:failure.failureKind,status:failure.providerStatus||null,hasJob:!!step.writeResource?.jobId,jobStatus:step.writeResource?.jobStatus||null}));
   event(s,r,step.error,'error');
-  if(r.live&&(step.adaptiveWrite||['document_draft','presentation','drive_pdf_save'].includes(action?.reviewKind))){
+  if(r.live&&(isWorkbookCreate(action)||step.adaptiveWrite||['document_draft','presentation','drive_pdf_save'].includes(action?.reviewKind))){
    event(s,r,'Checking the original account automatically for the saved result.','recovery');
    step.artifactRecoveryVersion=CANVA_IMPORT_VERSION;step.artifactRecoveryAfter=Date.now()+30000;save(s);
    try{await reconcileDispatchedArtifact(s,r,step)}catch(recoveryError){console.info(JSON.stringify({event:'artifact_recovery_failed',category:classifyFailure(recoveryError).failureKind,route:step.provider||'internal'}));event(s,r,'The original account could not confirm the result yet. No duplicate action was sent.','recovery')}
@@ -1698,9 +1731,13 @@ function advance(s,r){
  busy.add(r.id);r.engineVersion=ENGINE_VERSION;
  if(!queue.enqueue(r.id,s.id,()=>workflowScope.run(r,()=>workRun(s,r)))){busy.delete(r.id);setImmediate(()=>advance(s,r));return}
 }
+function workbookRecoveryPending(r,step){
+ const a=operation(step.op,r.registry);
+ return step.status==='uncertain'&&!!step.writeIntent&&isWorkbookCreate(a)&&!!workbookSpec(step.preview)&&Number(step.workbookRecovery?.attempts||0)<5;
+}
 function canvaRecoveryPending(step){return step.status==='uncertain'&&!!step.writeIntent&&(step.adaptiveWrite?!!step.adaptiveWrite.identity&&step.adaptiveWrite.attempts<3:(['presentation','drive_pdf_save'].includes(step.reviewKind))&&!step.canvaRetryEligible&&Number(step.artifactRecoveryAttempts||0)<8)}
 function scheduleArtifactCheck(s,r,step){
- if(!canvaRecoveryPending(step)||artifactTimers.has(r.id))return;
+ if(!(workbookRecoveryPending(r,step)||canvaRecoveryPending(step))||artifactTimers.has(r.id))return;
  const timer=setTimeout(()=>{artifactTimers.delete(r.id);recover(s,r)},Math.max(1000,Number(step.artifactRecoveryAfter||Date.now()+30000)-Date.now()));timer.unref();artifactTimers.set(r.id,timer);
 }
 function recover(s,r){
@@ -1718,18 +1755,18 @@ function recover(s,r){
   wakeRecovery(s,r);return
  }
  if(r.live&&r.status==='blocked'&&!busy.has(r.id)){
-  const candidate=r.steps.find(x=>x.status==='uncertain'&&x.writeIntent&&(x.artifactRecoveryVersion!==CANVA_IMPORT_VERSION||(canvaRecoveryPending(x)&&Date.now()>=Number(x.artifactRecoveryAfter||0)))&&(x.adaptiveWrite||['document_draft','presentation','drive_pdf_save'].includes(operation(x.op,r.registry)?.reviewKind)));
+  const candidate=r.steps.find(x=>x.status==='uncertain'&&x.writeIntent&&(workbookRecoveryPending(r,x)&&(!x.workbookRecovery||Date.now()>=Number(x.artifactRecoveryAfter||0))||(x.artifactRecoveryVersion!==CANVA_IMPORT_VERSION||(canvaRecoveryPending(x)&&Date.now()>=Number(x.artifactRecoveryAfter||0)))&&(x.adaptiveWrite||['document_draft','presentation','drive_pdf_save'].includes(operation(x.op,r.registry)?.reviewKind))));
   if(candidate){
    if(candidate.artifactRecoveryVersion!==CANVA_IMPORT_VERSION&&candidate.writeResource?.jobStatus==='success'){candidate.artifactRecoveryAttempts=0;delete candidate.canvaRetryEligible;candidate.error='Canva completed the import. AURA is verifying the original saved design; a new copy will not be created.';}candidate.artifactRecoveryVersion=CANVA_IMPORT_VERSION;candidate.artifactRecoveryAttempts=(candidate.artifactRecoveryAttempts||0)+1;candidate.artifactRecoveryAfter=Date.now()+30000;busy.add(r.id);event(s,r,'Checking the original app for the saved artifact. No action will be repeated.','recovery');
    void workflowScope.run(r,()=>reconcileDispatchedArtifact(s,r,candidate)).catch(e=>{console.info(JSON.stringify({event:'artifact_recovery_failed',category:classifyFailure(e).failureKind,route:candidate.provider||'internal'}));event(s,r,'The saved result still requires verification.','recovery')}).finally(()=>{busy.delete(r.id);save(s);scheduleArtifactCheck(s,r,candidate);advance(s,r)});
    return;
   }
-  const pending=r.steps.find(x=>canvaRecoveryPending(x));if(pending)scheduleArtifactCheck(s,r,pending);
+  const pending=r.steps.find(x=>workbookRecoveryPending(r,x)||canvaRecoveryPending(x));if(pending)scheduleArtifactCheck(s,r,pending);
  }
  if(r.status!=='running'||busy.has(r.id)||queue.has(r.id))return;
  const executing=r.steps.find(x=>x.status==='executing');
  if(executing&&restartDecision(executing)==='uncertain'){
-  executing.status='uncertain';executing.error='Execution was interrupted after approval. The action may have reached the app; verify its outcome before trying again.';r.status='blocked';event(s,r,executing.error,'error');if(executing.adaptiveWrite)scheduleArtifactCheck(s,r,executing);return;
+  executing.status='uncertain';executing.error='Execution was interrupted after approval. The action may have reached the app; verify its outcome before trying again.';r.status='blocked';event(s,r,executing.error,'error');if(executing.adaptiveWrite||workbookRecoveryPending(r,executing))scheduleArtifactCheck(s,r,executing);return;
  }
  if(r.steps.some(x=>x.status==='working'))event(s,r,'Resuming from the saved execution checkpoint.','recovery');
  advance(s,r);
@@ -1744,11 +1781,11 @@ async function restoreQueue(){
   if(!/^(?:u-[a-f0-9]{64}|[a-f0-9-]{36})\.json$/.test(name))continue;
   try{
    const id=name.slice(0,-5);let s=files.get(id)||JSON.parse(await fs.promises.readFile(path.join(DATA,name),'utf8'));
-   if(!Array.isArray(s.runs)||!s.runs.some(r=>(['running','waiting'].includes(r.status)||r.status==='blocked'&&r.steps?.some(x=>x.status==='uncertain'&&(x.reviewKind==='presentation'||x.adaptiveWrite)&&(x.artifactRecoveryVersion!==CANVA_IMPORT_VERSION||canvaRecoveryPending(x))))))continue;
+   if(!Array.isArray(s.runs)||!s.runs.some(r=>(['running','waiting'].includes(r.status)||r.status==='blocked'&&r.steps?.some(x=>x.status==='uncertain'&&(workbookRecoveryPending(r,x)||(x.reviewKind==='presentation'||x.adaptiveWrite)&&(x.artifactRecoveryVersion!==CANVA_IMPORT_VERSION||canvaRecoveryPending(x)))))))continue;
    if(s.id!==id||s.user&&(!liveReady||!eligible(s.user.email)))continue;
    if(s.user){s.live=liveReady}else if(s.live)continue;
    s=files.get(id)||s;files.set(id,s);
-   for(const r of s.runs.filter(r=>(['running','waiting'].includes(r.status)||r.status==='blocked'&&r.steps?.some(x=>x.status==='uncertain'&&(x.reviewKind==='presentation'||x.adaptiveWrite)&&(x.artifactRecoveryVersion!==CANVA_IMPORT_VERSION||canvaRecoveryPending(x))))&&(!r.live||s.user&&s.live))){recover(s,r);restored++}
+   for(const r of s.runs.filter(r=>(['running','waiting'].includes(r.status)||r.status==='blocked'&&r.steps?.some(x=>x.status==='uncertain'&&(workbookRecoveryPending(r,x)||(x.reviewKind==='presentation'||x.adaptiveWrite)&&(x.artifactRecoveryVersion!==CANVA_IMPORT_VERSION||canvaRecoveryPending(x)))))&&(!r.live||s.user&&s.live))){recover(s,r);restored++}
   }catch{console.warn('Skipped unreadable persisted workflow checkpoint.')}
   if(restored&&restored%20===0)await sleep(0);
  }
@@ -2184,7 +2221,7 @@ const server=http.createServer(async(req,res)=>{
    const ref=refs[Number(fileMatch[3])];if(!r.live||!ref)return json(res,404,{error:'File not found.'});
    const file=loadPdf(DATA,s.id,ref);res.writeHead(200,{'Content-Type':'application/pdf','Content-Length':file.size,'Content-Disposition':'attachment; filename="'+file.name+'"','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'});return res.end(file.bytes);
   }
-  const match=p.match(/^\/api\/runs\/([\w-]+)(?:\/(check-plan|approve-plan|approve|reject|retry|skip|provide-input|repair-preview|repair-attachment|recover-document|recover-canva|retry-canva-import|validate-preview|save-preview|validate-input|revise-preview))?$/);
+  const match=p.match(/^\/api\/runs\/([\w-]+)(?:\/(check-plan|approve-plan|approve|reject|retry|skip|provide-input|repair-preview|repair-attachment|recover-document|recover-workbook|recover-canva|retry-canva-import|validate-preview|save-preview|validate-input|revise-preview))?$/);
   if(match){
    const r=runFor(s,match[1]),cmd=match[2];if(r.live&&!s.live)throw Error('Live execution is locked.');if(!cmd&&m==='GET'){
     const stale=r.status==='approval'&&r.steps.find(x=>(needsDraftRepair(r,x,operation(x.op,r.registry))||x.status==='approval'&&docCreateIntent(operation(x.op,r.registry),x)&&operation(x.op,r.registry)?.nativeKind!=='docs_create')&&!x.writeIntent);
@@ -2230,6 +2267,15 @@ const server=http.createServer(async(req,res)=>{
     // This is a NEW explicit review, not automatic replay of an ambiguous write.
     delete step.writeIntent;delete step.writeResource;delete step.canvaRetryEligible;delete step.error;delete step.failureKind;delete step.artifactRecoveryAttempts;delete step.artifactRecoveryAfter;
     step.status='approval';r.status='approval';event(s,r,'Review the approved slide again before creating a new Canva import. No duplicate action was sent.','approval');return json(res,200,publicRun(r,s));
+   }
+   if(cmd==='recover-workbook'){
+    const a=operation(step.op,r.registry);
+    if(!r.live||step.status!=='uncertain'||!isWorkbookCreate(a)||!workbookSpec(step.preview)||b.stepId!==step.id||busy.has(r.id))throw Error('The workbook is not awaiting verification or is already being checked.');
+    busy.add(r.id);
+    try{if(step.workbookRecovery?.attempts>=5)step.workbookRecovery.attempts=4;
+     await reconcileDispatchedArtifact(s,r,step);
+    }finally{busy.delete(r.id);save(s)}
+    if(r.status==='running')advance(s,r);return json(res,200,publicRun(r,s));
    }
    if(cmd==='recover-canva'||cmd==='recover-document'){
     const a=operation(step.op,r.registry),kind=cmd==='recover-canva'?'presentation':'document_draft';

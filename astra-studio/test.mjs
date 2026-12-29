@@ -1404,3 +1404,25 @@ test('Drive session uploads exact multipart PDF bytes to the pinned account with
  const route=await fixedDrivePdfSession(cp,'user_test',{provider:'composio',providerSlug:'googledrive',id:'account_test'});
  const reserved=await route.reserve();assert.deepEqual(await route.create({bytes},{name:'Report.pdf',folderId:'root'},reserved),{id});assert.equal(sent,1);await route.close();
 });
+
+test('workbook creation readback uses the true spreadsheet ID and can recover a lost receipt without recreating or adopting old files',async()=>{
+ const {workbookReceipt,workbookSpec,confirmWorkbookCreate}=await import('./composio.mjs');
+ const account={provider:'composio',providerSlug:'googlesheets',configKey:'googlesheets',id:'qa-account'};
+ const action={provider:'composio',slug:'googlesheets',configKey:'googlesheets',key:'GOOGLESHEETS_CREATE_GOOGLE_SHEET1',write:true};
+ const id='real-spreadsheet-id-01234567890',old='old-spreadsheet-id-1234567890',now=Date.now(),title='Approved test workbook';
+ const schema=(key,properties)=>({...action,key,write:false,schema:{properties}});
+ const tools=[schema('GOOGLESHEETS_GET_SPREADSHEET_INFO',{spreadsheet_id:{type:'string'},fields:{type:'string'},include_grid_data:{type:'boolean'}}),schema('GOOGLESHEETS_SEARCH_SPREADSHEETS',{query:{type:'string'},created_after:{type:'string'},search_type:{type:'string'},max_results:{type:'integer'}})];
+ const raw={data:{spreadsheetId:id,properties:{title},sheets:[{properties:{sheetId:0,title:'Sheet1'}}]}};
+ assert.equal(workbookReceipt(raw),id);assert.equal(workbookReceipt({sheetId:123}),null);assert.equal(workbookSpec({title,folder_id:'other-folder'}),null);
+ let calls=[],duplicate=false;
+ const execute=async (tool,args,conn)=>{assert.equal(conn,account);assert.equal(tool.write,false);calls.push(tool.key);
+  if(tool.key===tools[0].key){assert.equal(args.spreadsheet_id,id);return raw}
+  assert.equal(args.query,title);assert.equal(args.search_type,'name');
+  return {spreadsheets:[{id:old,name:title,createdTime:new Date(now-86400000).toISOString()},{id,name:title,createdTime:new Date(now+2000).toISOString()},...(duplicate?[{id:'second-spreadsheet-id-1234567890',name:title,createdTime:new Date(now+4000).toISOString()}]:[])]};
+ };
+ const base={action,account,payload:{title},dispatchedAt:now,discover:async()=>tools,execute};
+ assert.equal((await confirmWorkbookCreate({...base,receiptId:id})).spreadsheetId,id);assert.deepEqual(calls,[tools[0].key]);
+ calls=[];assert.equal((await confirmWorkbookCreate(base)).spreadsheetId,id);assert.deepEqual(calls,[tools[1].key,tools[0].key]);
+ duplicate=true;await assert.rejects(confirmWorkbookCreate(base));assert.equal(calls.filter(x=>x===tools[0].key).length,1);
+ await assert.rejects(confirmWorkbookCreate({...base,account:{...account,providerSlug:'googledrive'}}));
+});
