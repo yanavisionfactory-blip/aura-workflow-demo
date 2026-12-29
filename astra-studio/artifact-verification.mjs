@@ -35,12 +35,14 @@ export function providerDocument(result,id){
 export async function readDoc(call,id){if(!resourceId(id))throw fail('No real Google document ID was returned.');return providerDocument(await call('GET','https://docs.googleapis.com/v1/documents/'+encodeURIComponent(id)),id)}
 // Accept only a provider-returned URL that identifies this exact resource,
  // across native snake_case and catalog camelCase response shapes.
-export function providerCanva(result,id){
+export function providerCanva(result,id,confirmedNativeLink=null){
  const d=locate(result,o=>o.id===id&&typeof o.title==='string');
- const link=[d?.urls?.edit_url,d?.urls?.editUrl,d?.edit_url,d?.editUrl,d?.urls?.view_url,d?.urls?.viewUrl,d?.view_url,d?.viewUrl].map(canvaLink).find(u=>u&&new URL(u).pathname.split('/')[2]===id);
+ const providerLink=[d?.urls?.edit_url,d?.urls?.editUrl,d?.edit_url,d?.editUrl,d?.urls?.view_url,d?.urls?.viewUrl,d?.view_url,d?.viewUrl].map(canvaLink).find(u=>u&&new URL(u).pathname.split('/')[2]===id);
+ const supplied=canvaLink(confirmedNativeLink);
+ const link=providerLink||(supplied&&new URL(supplied).pathname.split('/')[2]===id?supplied:null);
  if(!d||!link)throw fail('Canva did not return a saved design with a usable link.');
  const count=d.page_count??d.pageCount;
- return {id,title:d.title,link,pageCount:Number.isInteger(count)?count:null,thumbnail:d.thumbnail?.url||null,verifiedAt:new Date().toISOString()};
+ return {id,title:d.title,link,linkSource:providerLink?'provider':'confirmed_native_link',pageCount:Number.isInteger(count)?count:null,thumbnail:d.thumbnail?.url||null,verifiedAt:new Date().toISOString()};
 }
 export async function readCanva(call,id){
  if(!resourceId(id))throw fail('No real Canva design ID was returned.');
@@ -85,4 +87,4 @@ export async function editVerifiedDoc(call,id,expectedRevision,body){
  return checked;
 }
 export function docOutput(d,provider){return {summary:'Google Docs returned the saved document and its contents.',title:d.title,verified:true,verificationLevel:'readback',provider,receipt:d.documentId,data:{document:{documentId:d.documentId,title:d.title,link:d.link},content:d.content},artifact:{kind:'document_link',title:d.title,link:d.link,text:d.content,verifiedAt:d.verifiedAt,editable:d.editable,revisionId:d.revisionId}}}
-export function canvaOutput(d,draft,provider){return {summary:'Canva returned the saved design and native edit link.',title:d.title,verified:true,verificationLevel:'readback',provider,receipt:d.id,data:{design:{id:d.id,title:d.title,edit_url:d.link,page_count:d.pageCount}},artifact:{kind:'presentation',title:d.title,link:d.link,pageCount:d.pageCount,verifiedAt:d.verifiedAt,...(draft?{draft}:{})}}}
+export function canvaOutput(d,draft,provider){return {summary:d.linkSource==='confirmed_native_link'?'Canva confirmed the saved design in the connected account; its native link was supplied for verification.':'Canva returned the saved design and native edit link.',title:d.title,verified:true,verificationLevel:'readback',provider,receipt:d.id,data:{design:{id:d.id,title:d.title,edit_url:d.link,page_count:d.pageCount}},artifact:{kind:'presentation',title:d.title,link:d.link,pageCount:d.pageCount,verifiedAt:d.verifiedAt,...(draft?{draft}:{})}}}

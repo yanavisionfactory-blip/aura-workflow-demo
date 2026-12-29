@@ -1618,7 +1618,7 @@ const server=http.createServer(async(req,res)=>{
        if(!listing||listing.continuation||matches.length!==1)throw err;
        listingProof=matches[0];
       }
-      d=providerCanva(listingProof,id);
+      d=providerCanva(listingProof,id,typeof b.payload?.nativeLink==='string'?b.payload.nativeLink:null);
      }
      if(d.title!==draft.title||d.pageCount!==null&&d.pageCount!==draft.slides.length)throw executionError('unconfirmed',{detail:'The saved design does not match the approved title or page count.'});
      step.output=canvaOutput(d,draft,c.provider);step.status='completed';step.writeIntent.state='confirmed';step.writeIntent.confirmedAt=Date.now();delete step.error;delete step.failureKind;

@@ -1080,7 +1080,7 @@ test('Saved link-only Gmail draft automatically becomes a real three-field email
 });
 
 test('Artifact proof: a create receipt alone is insufficient; exact Google Doc content and revision-based edits are read back, and Canva must return a real design link',async()=>{
- const {createVerifiedDoc,editVerifiedDoc,readCanva}=await import('./artifact-verification.mjs');
+ const {createVerifiedDoc,editVerifiedDoc,readCanva,providerCanva}=await import('./artifact-verification.mjs');
  const id='doc_qa',url='https://docs.googleapis.com/v1/documents/'+id;let body='\n',revision=1;const trace=[];
  const call=async(method,u,p)=>{trace.push(method+' '+u);if(method==='POST'&&u==='https://docs.googleapis.com/v1/documents')return {documentId:id};if(method==='GET'&&u===url)return {documentId:id,title:'Real report',revisionId:String(revision),body:{content:[{endIndex:body.length+1,paragraph:{elements:[{textRun:{content:body}}]}}]}};if(method==='POST'&&u===url+':batchUpdate'){assert.equal(p.writeControl.requiredRevisionId,String(revision));for(const r of p.requests){if(r.deleteContentRange){const {startIndex,endIndex}=r.deleteContentRange.range;body=body.slice(0,startIndex-1)+body.slice(endIndex-1)}if(r.insertText){const i=r.insertText.location.index-1;body=body.slice(0,i)+r.insertText.text+body.slice(i)}}revision++;return {documentId:id}}throw Error('unexpected '+method+' '+u)};
  const d=await createVerifiedDoc(call,{title:'Real report',body:'Original content.'});assert.equal(d.content,'Original content.\n');assert.equal(d.editable,true);assert.equal(d.revisionId,'2');assert.equal(trace.filter(x=>x.startsWith('GET')).length,2);
@@ -1089,6 +1089,10 @@ test('Artifact proof: a create receipt alone is insufficient; exact Google Doc c
  await assert.rejects(createVerifiedDoc(async()=>({documentId:id}),{title:'Real report',body:'Report'}),/did not return the saved document/);
  await assert.rejects(readCanva(async()=>({job:{id:'job',status:'success'}}),'DA_real'),/usable link/);
  const c=await readCanva(async(method,u)=>{assert.equal(method,'GET');assert.match(u,/DA_real$/);return {design:{id:'DA_real',title:'Real slide',urls:{edit_url:'https://www.canva.com/design/DA_real/edit'},page_count:1}}},'DA_real');assert.equal(c.link,'https://www.canva.com/design/DA_real/edit');assert.equal(c.pageCount,1);
+ const listing={id:'DA_real',title:'Real slide',page_count:1};
+ assert.throws(()=>providerCanva(listing,'DA_real','https://www.canva.com/design/DA_other/edit'),/usable link/);
+ assert.throws(()=>providerCanva({},'DA_real','https://www.canva.com/design/DA_real/edit'),/usable link/);
+ assert.equal(providerCanva(listing,'DA_real','https://www.canva.com/design/DA_real/view-id/edit').linkSource,'confirmed_native_link');
 });
 
 test('fixed managed Docs route uses only registered operations and the original private account, without native proxy permissions',async()=>{
