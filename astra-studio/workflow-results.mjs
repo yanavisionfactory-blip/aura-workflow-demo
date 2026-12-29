@@ -89,9 +89,9 @@ export function publicRun(run){
     const reviewed=reviewedResult(contract,reviewPreview);if(reviewed&&!(emailSend(spec||s,s,run.prompt)&&attachmentGoal(run,s)&&!output.attachments?.length))displayed.output.reviewed=reviewed;
    }
    if(!privacy&&s.status==='completed'&&output.artifact?.kind==='presentation'){
-    if(!artifactError&&verifiedArtifact&&output.artifact.link){
+    if(!artifactError&&verifiedArtifact&&output.artifact.verifiedAt&&typeof output.data?.design?.id==='string'&&/^[\w-]{1,200}$/.test(output.data.design.id)){
      displayed.output.artifact={kind:'presentation',title:text(output.artifact.title,150),link:output.artifact.link,verifiedAt:output.artifact.verifiedAt,pageCount:output.artifact.pageCount,thumbnail:'/api/runs/'+encodeURIComponent(run.id)+'/artifact-thumbnail?step='+encodeURIComponent(s.id),...(output.artifact.draft?{draft:output.artifact.draft}:{})};
-     displayed.output.summary='Saved design verified in Canva.';
+     displayed.output.summary=output.artifact.link?'Saved design verified in Canva.':'Saved design verified in Canva. Native edit link unavailable.';
     }else{
      displayed.output.artifact={kind:'presentation_unverified',title:'Canva design',message:artifactError?'Canva could not confirm the saved design in the original account.':'Previous result has not been independently checked in Canva.'};
      displayed.output.summary=displayed.output.artifact.message;

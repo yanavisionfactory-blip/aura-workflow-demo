@@ -1067,12 +1067,12 @@ async function readSavedCanva(s,c,id,receiptLink=null,requireThumbnail=false){
   async()=>proxy(s,c,endpoint,'GET'),
   async()=>{const a=await getNangoCatalogAction(ng,c,'get-design'),k=['designId','design_id','id'].find(k=>a.fields.some(f=>f.name===k));if(!k||a.write)throw executionError('schema_changed');return executeNango(ng,a,{[k]:id},c)}
  ];
- for(const [attemptIndex,attempt] of [...attempts,async()=>{await sleep(2000);return attempts[0]()}].entries()){try{const raw=await attempt();let d;try{d=providerCanva(raw,id,receiptLink)}catch(e){
+ for(const [attemptIndex,attempt] of [...attempts,async()=>{await sleep(2000);return attempts[0]()}].entries()){try{const raw=await attempt();let d;try{d=providerCanva(raw,id,receiptLink,{allowMissingLink:true})}catch(e){
    // Diagnostic records only expected field names and structural booleans;
    // never log the design ID, content, URLs, token, or raw connector response.
    const nodes=[],seen=new Set(),walk=(v,depth=0)=>{if(depth>8||!v||nodes.length>=24)return;if(typeof v==='string'){if(v.length<=500000){try{walk(JSON.parse(v),depth+1)}catch{}}return}if(typeof v!=='object'||seen.has(v))return;seen.add(v);if(Array.isArray(v)){v.slice(0,5).forEach(x=>walk(x,depth+1));return}const fields=['id','design_id','designId','title','name','urls','edit_url','editUrl','view_url','viewUrl','thumbnail','page_count','pageCount','design','data','result','response','output','body','content','text','structuredContent','items','designs','status','error','message','url'].filter(k=>Object.hasOwn(v,k));nodes.push({fields,hasId:typeof (v.id??v.design_id??v.designId)==='string',idMatches:(v.id??v.design_id??v.designId)===id,hasTitle:typeof v.title==='string',hasEditLink:typeof (v.urls?.edit_url??v.urls?.editUrl??v.edit_url??v.editUrl)==='string'});for(const k of ['design','data','result','response','output','body','content','text','structuredContent','items','designs'])walk(v[k],depth+1)};walk(raw);
    console.info(JSON.stringify({event:'canva_readback_shape',attemptIndex,hasReceiptLink:!!receiptLink,nodes}));throw e
-  }if(!requireThumbnail||d.thumbnail)return d;throw executionError('unconfirmed')}catch(e){const f=classifyFailure(e);console.info(JSON.stringify({event:'canva_readback_attempt',attemptIndex,category:f.failureKind,status:f.providerStatus||null,route:c.provider}))}}
+  }if(!d.link)console.info(JSON.stringify({event:'canva_exact_metadata_without_link',pageCount:d.pageCount,thumbnailAvailable:!!d.thumbnail}));if(!requireThumbnail||d.thumbnail)return d;throw executionError('unconfirmed')}catch(e){const f=classifyFailure(e);console.info(JSON.stringify({event:'canva_readback_attempt',attemptIndex,category:f.failureKind,status:f.providerStatus||null,route:c.provider}))}}
  throw executionError('unconfirmed',{detail:'Canva has not yet returned verifiable metadata for the saved design.'});
 }
 async function listCanvaOwned(s,c,title){
@@ -1113,7 +1113,7 @@ async function reconcileCanvaArtifact(s,r,step,a,c,nativeLink=null){
  const draft=validatePresentation(a,step.preview),resource=step.writeResource||{};
  let id=resourceId(resource.id),link=resource.link||canvaLink(nativeLink),proof=null;
  // A persisted provider ID is stronger than a title query. Retrieve it directly.
- if(id){try{const d=await readSavedCanva(s,c,id,link);if(d.title===draft.title&&(d.pageCount===null||d.pageCount===draft.slides.length)){step.writeResource={...resource,kind:'presentation',id,link:d.link};save(s);return canvaOutput(d,draft,c.provider)}}catch(e){console.info(JSON.stringify({event:'canva_recorded_id_readback',category:classifyFailure(e).failureKind,route:c.provider}))}}
+ if(id){try{const d=await readSavedCanva(s,c,id,link);if(d.title===draft.title&&d.pageCount===draft.slides.length){step.writeResource={...resource,kind:'presentation',id,link:d.link};save(s);return canvaOutput(d,draft,c.provider)}}catch(e){console.info(JSON.stringify({event:'canva_recorded_id_readback',category:classifyFailure(e).failureKind,route:c.provider}))}}
  if(!id&&resource.jobId){
   try{const transport=await canvaTransport(c);let job;try{job=await transport.poll(resource.jobId)}catch(e){if(resource.transportVersion===CANVA_IMPORT_VERSION)throw e;const poll=await getNangoCatalogAction(ng,c,'get-design-import-job');job=importJob(await executeNango(ng,poll,{jobId:resource.jobId},c))}
    if(job.id!==resource.jobId)throw executionError('unconfirmed');
@@ -1139,8 +1139,8 @@ async function reconcileCanvaArtifact(s,r,step,a,c,nativeLink=null){
  step.writeResource={...resource,kind:'presentation',id,...(link?{link}:{})};save(s);
  let d;try{d=await readSavedCanva(s,c,id,link)}catch(e){if(!proof){
   const response=await listCanvaOwned(s,c,draft.title);proof=ownedCanvaMatch(response,{title:draft.title,dispatchedAt:step.writeIntent.dispatchedAt,id})
- }d=providerCanva(proof,id,link)}
- if(d.title!==draft.title||d.pageCount!==null&&d.pageCount!==draft.slides.length){console.info(JSON.stringify({event:'canva_readback_mismatch',titleMatches:d.title===draft.title,expectedPages:draft.slides.length,actualPages:d.pageCount}));throw executionError('unconfirmed',{detail:'The saved design does not match the approved title or page count.'});}
+ }d=providerCanva(proof,id,link,{allowMissingLink:true})}
+ if(d.title!==draft.title||d.pageCount!==draft.slides.length){console.info(JSON.stringify({event:'canva_readback_mismatch',titleMatches:d.title===draft.title,expectedPages:draft.slides.length,actualPages:d.pageCount}));throw executionError('unconfirmed',{detail:'The saved design does not match the approved title or page count.'});}
  return canvaOutput(d,draft,c.provider);
 }
 
@@ -1277,7 +1277,7 @@ async function executeWrite(s,step,p,preflightConnection,registry={},files=[],ch
   const {job,imported}=await importApprovedCanva({transport,action:a,draft,checkpoint:job=>{step.writeResource={kind:'presentation',jobId:job.id,jobStatus:job.status,transportVersion:CANVA_IMPORT_VERSION};checkpoint()}});
   const id=imported.data.design.id;step.writeResource={...step.writeResource,id,link:imported.artifact.link};checkpoint();
   const verified=await readSavedCanva(s,c,id,imported.artifact.link);
-  if(verified.title!==draft.title||verified.pageCount!==null&&verified.pageCount!==draft.slides.length)throw executionError('unconfirmed',{detail:'Canva returned a design that does not match the approved presentation.'});
+  if(verified.title!==draft.title||verified.pageCount!==draft.slides.length)throw executionError('unconfirmed',{detail:'Canva returned a design that does not match the approved presentation.'});
   return canvaOutput(verified,draft,c.provider);
  }
  if(a.type==='dynamic'){

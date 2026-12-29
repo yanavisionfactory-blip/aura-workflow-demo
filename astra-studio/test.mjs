@@ -1321,3 +1321,13 @@ test('Canva verifies real ID-bound opaque shortlinks without trusting arbitrary 
  const src=await readFile(new URL('./server.mjs',import.meta.url),'utf8');
  assert.match(src,/candidate\.artifactRecoveryVersion!==CANVA_IMPORT_VERSION&&candidate\.writeResource\?\.jobStatus==='success'/);
 });
+
+
+test('Canva exact ID metadata remains verified even when provider edit link is unusable',async()=>{
+ const {providerCanva,canvaOutput}=await import('./artifact-verification.mjs');
+ const d={id:'DA_exact',title:'Real deck',page_count:5,thumbnail:{url:'https://media-public.canva.com/x'},urls:{edit_url:'https://www.canva.com/design/DA_wrong/edit'}};
+ const checked=providerCanva({design:d},'DA_exact',null,{allowMissingLink:true});
+ assert.equal(checked.id,'DA_exact');assert.equal(checked.pageCount,5);assert.equal(checked.link,null);assert.equal(checked.linkSource,'unavailable');
+ assert.equal(canvaOutput(checked,null,'nango').artifact.kind,'presentation');
+ assert.throws(()=>providerCanva({design:{...d,id:'DA_other'}},'DA_exact',null,{allowMissingLink:true}));
+});
