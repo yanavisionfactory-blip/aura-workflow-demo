@@ -493,3 +493,119 @@ test('spreadsheet reads discover the real worksheets, escape names, retain actua
  await assert.rejects(()=>executeComposio(fake,'qa',batch,{spreadsheet_id,ranges:['invalid']},account),e=>e.failureKind==='invalid_range'&&!e.message.includes('private worksheet'));
  assert.equal(executed,1);
 });
+
+test('V2 retry policy: exact transient replay, grounded correction, bounded budgets, same-account refresh, and checkpoint resume',async()=>{
+ const {recoverRead,executionError,classifyFailure,ungroundedFields,lookupCandidates,createExecutionQueue,makeWriteIntent,approvalMatches,restartDecision}=await import('./execution-engine.mjs');
+ const account={id:'ca_test',provider:'composio',configKey:'pinterest',providerSlug:'pinterest'};
+ let prepared=0,invoked=0,checkpoints=0;const state={account};
+ const result=await recoverRead({state,prepare:async()=>{prepared++;return {limit:1}},invoke:async p=>{assert.deepEqual(p,{limit:1});if(++invoked<3)throw executionError(invoked===1?'transient':'rate_limit',{retryAfter:1});return {result:{verified:true}}},checkpoint:()=>{checkpoints++},sleep:async()=>{state.nextAt=0}});
+ assert.equal(prepared,1);assert.equal(invoked,3);assert.ok(checkpoints>=7);assert.equal(state.phase,'confirmed');
+ assert.deepEqual(await recoverRead({state,prepare:()=>assert.fail('confirmed read prepared twice'),invoke:()=>assert.fail('confirmed read executed twice')}),result);
+ const correction={};let inputs=[];
+ await recoverRead({state:correction,prepare:async recovery=>({query:recovery?'actual':'guessed'}),invoke:async p=>{inputs.push(p.query);if(p.query==='guessed')throw executionError('invalid_input');return {ok:true}}});
+ assert.deepEqual(inputs,['guessed','actual']);
+ const rejected={};let sent=0;
+ await assert.rejects(()=>recoverRead({state:rejected,prepare:async()=>({query:'identical'}),invoke:async()=>{sent++;throw executionError('invalid_input')}}),e=>e.failureKind==='invalid_input');assert.equal(sent,1);
+ const explicit={};let count=0;await assert.rejects(()=>recoverRead({state:explicit,explicit:true,prepare:async()=>({id:'typed'}),invoke:async()=>{count++;throw executionError('not_found')}}));assert.equal(count,1);
+ const refresh={account};let calls=0;
+ await recoverRead({state:refresh,prepare:async()=>({}),invoke:async()=>{if(++calls===1)throw executionError('authorization',{status:401});return {ok:true}},recheck:async()=>({...account})});assert.equal(calls,2);
+ await assert.rejects(()=>recoverRead({state:{account},prepare:async()=>({}),invoke:async()=>{throw executionError('authorization',{status:401})},recheck:async()=>({...account,id:'other-user'})}),e=>e.failureKind==='connection_required');
+ for(const [raw,kind] of [[{error:{code:403,message:'private scope'}},'authorization'],[{data:{successful:false,error:'Unable to parse range: private tab'}},'invalid_range'],[{providerStatus:503},'transient'],[{error:{code:429}},'rate_limit'],[{error:{code:404}},'not_found'],[{message:'Nango tool schema or approval classification changed'},'schema_changed']])assert.equal(classifyFailure(raw).failureKind,kind);
+ const action={key:'PINTEREST_GET_BOARD',op:'get',slug:'pinterest',provider:'composio',configKey:'pinterest',fields:[{name:'board_id',required:true}],write:false};
+ assert.deepEqual(ungroundedFields(action,{board_id:'invented'},['find board named marketing']),['board_id']);
+ assert.deepEqual(ungroundedFields(action,{board_id:'real-123'},[{id:'real-123'}]),[]);
+ assert.deepEqual(lookupCandidates(action,['board_id'],{good:{...action,key:'PINTEREST_LIST_BOARDS',op:'list'},wrong:{...action,key:'PINTEREST_LIST_BOARDS',op:'write',write:true},other:{...action,key:'PINTEREST_LIST_BOARDS',op:'other',slug:'other'}}).map(x=>x.op),['list']);
+ const intent=makeWriteIntent({runId:'r',step:{id:'s',op:'write'},action:{op:'write'},account,payload:{title:'approved'}});
+ assert.equal(restartDecision({status:'executing',writeIntent:intent}),'dispatch');
+ assert.ok(approvalMatches(intent,{runId:'r',step:{id:'s',op:'write'},action:{op:'write'},account,payload:{title:'approved'}}));
+ assert.ok(!approvalMatches(intent,{runId:'r',step:{id:'s',op:'write'},action:{op:'write'},account,payload:{title:'tampered'}}));
+ intent.state='dispatched';assert.equal(restartDecision({status:'executing',writeIntent:intent}),'uncertain');
+ const queue=createExecutionQueue({concurrency:3});let max=0,active=0,done=0;const owners=new Set();
+ for(let i=0;i<24;i++){const owner='u'+i%6;assert.ok(queue.enqueue('j'+i,owner,async()=>{assert.ok(!owners.has(owner));owners.add(owner);active++;max=Math.max(max,active);await wait(5);active--;owners.delete(owner);done++}));assert.equal(queue.enqueue('j'+i,owner,()=>assert.fail('duplicate job')),false)}
+ for(let i=0;i<100&&done<24;i++)await wait(10);assert.equal(done,24);assert.equal(max,3);
+});
+
+test('V2 real server workflow with three fault-injected connector adapters, persisted recovery, and no duplicate uncertain write after restart',async()=>{
+ const {normalizeComposioTool}=await import('./composio.mjs');
+ const {normalizeAction}=await import('./pipedream.mjs');
+ const crypto=await import('node:crypto');
+ const data=await mkdtemp(path.join(os.tmpdir(),'aura-v2-fault-')),stub=path.join(data,'provider-stub.mjs');
+ const owner='u-'+'a'.repeat(64),enduser='astra-studio-'+owner,at=new Date().toISOString(),session=crypto.randomUUID();
+ const cpAccount={provider:'composio',slug:'pinterest',providerSlug:'pinterest',configKey:'pinterest',name:'Pinterest',id:'ca_pin',authConfigId:'ac_pin'};
+ const nangoAccount={provider:'nango',slug:'canva',providerSlug:'canva',configKey:'canva',name:'Canva',id:'ng_canva'};
+ const pdAccount={provider:'pipedream',slug:'webflow',providerSlug:'webflow',configKey:'webflow',name:'Webflow',id:'pd_web'};
+ const cpRaw={slug:'PINTEREST_GET_USER_ACCOUNT',human_name:'Get Pinterest account',toolkit:{slug:'pinterest'},tags:['readOnlyHint'],input_parameters:{type:'object',properties:{format:{type:'string'}},required:['format']}};
+ const cpRead=normalizeComposioTool(cpRaw,cpAccount);
+ const schema={type:'object',properties:{},required:[]};
+ const nangoRead={op:'ng:canva-account',key:'get-user-profile',sessionName:'canva__get-user-profile',provider:'nango',configKey:'canva',slug:'canva',tool:'Canva',title:'Get Canva profile',description:'Get connected profile',schema,fields:[],type:'dynamic',write:false,transport:'catalog'};
+ const pdRaw={key:'webflow-list-sites',name:'List Sites',version:'1.0.0',annotations:{readOnlyHint:true},configurable_props:[{name:'webflow',type:'app',app:'webflow'},{name:'limit',type:'integer'}]};
+ const pdRead=normalizeAction(pdRaw,pdAccount);
+ const pdWrite=normalizeAction({key:'webflow-create-item',name:'Create Item',version:'1.0.0',annotations:{readOnlyHint:false},configurable_props:[{name:'webflow',type:'app',app:'webflow'},{name:'title',type:'string'}]},pdAccount);
+ const registry=Object.fromEntries([cpRead,nangoRead,pdRead,pdWrite].map(x=>[x.op,x]));
+ const step=(a,c,i,status='pending')=>({id:String(i),op:a.op,title:a.title,instruction:a.title,slug:a.slug,tool:a.tool,provider:a.provider,connectionId:c.id,write:a.write,type:a.type,fields:a.fields,actionName:a.title,status,preview:null,output:null});
+ const r={id:'v2-fault-run',live:true,prompt:'Check my Pinterest, Canva and Webflow account metadata, then prepare a fictional test item for review',name:'V2 fault test',status:'running',registry,steps:[step(cpRead,cpAccount,1,'working'),step(nangoRead,nangoAccount,2),step(pdRead,pdAccount,3),step(pdWrite,pdAccount,4)],log:[],createdAt:at,updatedAt:at};
+ await writeFile(path.join(data,owner+'.json'),JSON.stringify({id:owner,live:true,user:{email:'qa@example.test',name:'QA',sub:'qa'},createdAt:at,runs:[r]}));
+ await writeFile(path.join(data,'auth-'+session+'.json'),JSON.stringify({workspaceId:owner,email:'qa@example.test',expiresAt:Date.now()+3600000}));
+ await writeFile(stub,`
+ import fs from 'node:fs';import assert from 'node:assert/strict';
+ const dir=process.env.ASTRA_DATA_DIR,owner=${JSON.stringify(enduser)},original=globalThis.fetch,readSchema=${JSON.stringify(schema)},cpRaw=${JSON.stringify(cpRaw)},pdRaw=${JSON.stringify(pdRaw)};
+ const respond=(data,status=200,headers={})=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json',...headers}});
+ function record(route,p){const f=dir+'/calls';fs.appendFileSync(f,JSON.stringify({route,p})+'\\n');return fs.readFileSync(f,'utf8').trim().split('\\n').map(JSON.parse).filter(x=>x.route===route).length}
+ globalThis.fetch=async(url,opt={})=>{const u=new URL(String(url)),p=opt.body?JSON.parse(opt.body):null;
+ if(u.hostname==='api.openai.com'){const sys=p.messages[0].content,input=JSON.parse(p.messages[1].content);let result;
+  if(sys.includes('preparing exact action parameters')){result={parameters:input.action==='Get Pinterest account'?{format:input.recovery?'valid':'rejected'}:input.action==='List Sites'?{limit:1}:input.action==='Create Item'?{title:'Fictional QA item'}:{}}}
+  else result={title:'Verified',body:'Verified read only'};
+  return respond({choices:[{message:{content:JSON.stringify(result)}}]})}
+ if(u.hostname==='backend.composio.dev'){
+  if(u.pathname.endsWith('/connected_accounts'))return respond({items:[{user_id:owner,id:'ca_pin',status:'ACTIVE',toolkit:{slug:'pinterest'},auth_config:{id:'ac_pin'}}]});
+  if(u.pathname.endsWith('/tools'))return respond({items:[cpRaw]});
+  if(u.pathname.endsWith('/tool_router/session')){assert.equal(p.user_id,owner);assert.deepEqual(p.connected_accounts,{pinterest:['ca_pin']});return respond({session_id:'trs_test'})}
+  if(u.pathname.endsWith('/execute')){assert.equal(p.account,'ca_pin');assert.equal(p.tool_slug,'PINTEREST_GET_USER_ACCOUNT');const n=record('composio-read',p.arguments);return n===1?respond({result_type:'completed',data:{successful:false,error:{code:400,message:'Invalid argument'}}}):respond({result_type:'completed',data:{successful:true,data:{id:'pinterest-owned',account_type:'business'}},log_id:'log_test'})}
+  if(opt.method==='DELETE')return respond({});
+ }
+ if(u.hostname==='api.nango.dev'){
+  if(u.pathname==='/connections')return respond({connections:[{connection_id:'ng_canva',provider:'canva',provider_config_key:'canva',tags:{end_user_id:owner}}]});
+  if(u.pathname.includes('/integrations/canva/functions'))return respond({data:[{name:'get-user-profile',enabled:true,source:'tools-catalog'}]});
+  if(u.pathname.includes('/catalog/canva/functions/get-user-profile'))return respond({data:{type:'tool',name:'get-user-profile',description:'Get connected profile',meta:{tags:{read_only_hint:'true'}},input_json_schema:readSchema}});
+  if(u.pathname.includes('/connections/ng_canva/tools/get-user-profile/calls')){assert.equal(opt.headers['Provider-Config-Key'],'canva');const n=record('nango-read',p);return n===1?respond({error:{code:429,message:'rate limit'}},429):respond({id:'canva-owned',status:'active'})}
+ }
+ if(u.hostname==='api.pipedream.com'){
+  if(u.pathname.endsWith('/oauth/token'))return respond({access_token:'mock',expires_in:3600});
+  if(u.pathname.endsWith('/accounts'))return respond({data:[{id:'pd_web',healthy:true,external_id:owner,app:{name_slug:'webflow',name:'Webflow'}}]});
+  if(u.pathname.endsWith('/actions'))return respond({data:[pdRaw,{key:'webflow-create-item',name:'Create Item',version:'1.0.0',annotations:{readOnlyHint:false},configurable_props:[{name:'webflow',type:'app',app:'webflow'},{name:'title',type:'string'}]}]});
+  if(u.pathname.endsWith('/actions/run')){assert.equal(p.external_user_id,owner);assert.equal(p.configured_props.webflow.authProvisionId,'pd_web');if(p.id==='webflow-list-sites'){const n=record('pipedream-read',p.configured_props);return n===1?respond({error:{code:503,message:'temporary unavailable'}},503):respond({ret:[{id:'site-owned'}],exports:{}})}if(p.id==='webflow-create-item'){record('uncertain-write',p.configured_props);return respond({error:{code:503,message:'lost response after write'}},503)}}
+ }
+ throw Error('Unexpected test request hostname '+u.hostname+' path '+u.pathname);
+ };
+ `);
+ const extra={GOOGLE_CLIENT_ID:'test-id',GOOGLE_CLIENT_SECRET:'test-secret',ASTRA_PUBLIC_ORIGIN:'https://astra.example.com',ASTRA_ALLOW_PUBLIC_SIGNIN:'true',OPENAI_API_KEY:'mock',COMPOSIO_API_KEY:'mock',NANGO_API_KEY:'mock',PIPEDREAM_CLIENT_ID:'mock',PIPEDREAM_CLIENT_SECRET:'mock',PIPEDREAM_PROJECT_ID:'mock'};
+ const cookie='astra_session='+session+'.'+crypto.createHmac('sha256','test-secret').update(session).digest('base64url');
+ let proc,base;
+ const persisted=async()=>JSON.parse(await readFile(path.join(data,owner+'.json'),'utf8')).runs[0];
+ const until=async status=>{for(let i=0;i<120;i++){const x=await persisted();if(x.status===status)return x;if(x.status==='blocked'&&status!=='blocked')throw Error('Unexpected block: '+JSON.stringify(x.steps.map(s=>({status:s.status,error:s.error,failure:s.failureKind}))));await wait(100)}throw Error('Timed out waiting for '+status)};
+ const api=async(path,body)=>{const res=await fetch(base+path,{headers:{cookie,...(body?{'Content-Type':'application/json'}:{})},...(body?{method:'POST',body:JSON.stringify(body)}:{})});return {status:res.status,data:await res.json()}};
+ try{
+  ({proc,base}=await start(data,18981,extra,['--import',stub]));
+  // No UI/API polling: the startup worker itself loads and advances the workflow.
+  let result=await until('approval');
+  assert.equal(result.steps[0].recovered,true);assert.equal(result.steps[1].recovered,true);assert.equal(result.steps[2].recovered,true);
+  assert.ok(result.steps.slice(0,3).every(x=>x.output.verified===true&&x.status==='completed'));
+  assert.deepEqual(result.steps[3].preview,{title:'Fictional QA item'});
+  let calls=(await readFile(path.join(data,'calls'),'utf8')).trim().split('\n').map(JSON.parse);
+  assert.deepEqual(calls.map(x=>x.route),['composio-read','composio-read','nango-read','nango-read','pipedream-read','pipedream-read']);
+  assert.deepEqual(calls[2].p,calls[3].p);assert.deepEqual(calls[4].p,calls[5].p);
+  const publicRun=(await api('/api/runs/'+r.id)).data;assert.ok(!JSON.stringify(publicRun).includes('pinterest-owned'));assert.ok(!Object.hasOwn(publicRun.steps[0],'readCheckpoint'));
+  const approved=await api('/api/runs/'+r.id+'/approve',{stepId:'4',payload:{title:'Approved QA fixture'}});assert.equal(approved.status,200);
+  result=await until('blocked');assert.equal(result.steps[3].status,'uncertain');assert.equal(result.steps[3].writeIntent.state,'uncertain');
+  proc.kill();await wait(150);
+  // Simulate a process termination exactly after the persisted dispatch
+  // checkpoint, before the server could persist its uncertain response.
+  const disk=JSON.parse(await readFile(path.join(data,owner+'.json'),'utf8'));disk.runs[0].status='running';disk.runs[0].steps[3].status='executing';disk.runs[0].steps[3].writeIntent.state='dispatched';
+  await writeFile(path.join(data,owner+'.json'),JSON.stringify(disk));
+  ({proc,base}=await start(data,18981,extra,['--import',stub]));
+  result=await until('blocked');assert.equal(result.steps[3].status,'uncertain');
+  assert.equal((await api('/api/runs/'+r.id+'/retry',{stepId:'4'})).status,400);
+  calls=(await readFile(path.join(data,'calls'),'utf8')).trim().split('\n').map(JSON.parse);assert.equal(calls.filter(x=>x.route==='uncertain-write').length,1);
+  assert.deepEqual(calls.at(-1).p,{title:'Approved QA fixture',webflow:{authProvisionId:'pd_web'}});
+ }finally{proc?.kill();await wait(100);await rm(data,{recursive:true,force:true})}
+});

@@ -1,4 +1,5 @@
 import {safeLogoUrl} from './app-logos.mjs';
+import {classifyFailure,assertConfirmed,failureEnvelope,executionError} from './execution-engine.mjs';
 // Composio adapter. Never expose project keys, connected-account credentials,
 // meta tools, sandbox or raw HTTP execution to Astra or the browser.
 import crypto from 'node:crypto';
@@ -144,13 +145,7 @@ export async function discoverComposio(cp,account,queries=[]){
 export const composioPayload=(a,p)=>nangoPayload(a,p);
 // A failed provider call must carry a safe, actionable category, not a raw
 // response containing account identifiers, data, request URLs or credentials.
-export function providerFailure(error){
- const raw=typeof error==='string'?error:(String(error?.message||'')+' '+JSON.stringify(error||{})).slice(0,24000);
- const code=Number(error?.providerStatus||error?.status_code||error?.status||error?.code)||Number(raw.match(/"(?:status_code|statusCode|code)"\s*:\s*(400|401|403|404|408|409|422|429|5\d\d)/)?.[1])||Number(raw.match(/\b(400|401|403|404|408|409|422|429|5\d\d) (?:Client|Server|Bad|Unauthorized|Forbidden|Not Found|Too Many)/i)?.[1])||0;
- const kind=/unable to parse range|invalid (?:a1 |spreadsheet )?range|range.*(?:not found|does not exist)/i.test(raw)?'invalid_range':code===401||code===403||/insufficient.*(?:permission|scope)|unauthenticated|permission.denied|invalid.grant/i.test(raw)?'authorization':code===404||/resource not found/i.test(raw)?'not_found':code===429||/rate.limit|too many requests/i.test(raw)?'rate_limit':code===408||code>=500||/timeout|timed out|temporarily unavailable|ECONNRESET|fetch failed/i.test(raw)?'transient':code===400||code===422||/invalid.argument|validation error/i.test(raw)?'invalid_input':'unknown';
- const messages={invalid_range:'The spreadsheet range does not match an actual worksheet. Check the sheet name or range.',authorization:'The app rejected this account’s authorization. Check its access to the requested resource or reconnect it.',not_found:'The requested resource could not be found in this connected account. Check that it still exists and that this account can access it.',rate_limit:'The app is temporarily rate-limiting requests. Try again shortly.',transient:'The app is temporarily unavailable or did not respond. Try again shortly.',invalid_input:'The app rejected the action parameters. Check the required input and try again.',unknown:'The app did not confirm a successful result. Check the connection or try again.'};
- return Object.assign(Error(messages[kind]),{failureKind:kind,providerStatus:code||undefined});
-}
+export const providerFailure=classifyFailure;
 export async function executeComposio(cp,user,a,params,account,projectReadResult=null){
  if(account?.provider!=='composio'||account.providerSlug!==a.slug||account.configKey!==a.configKey)throw Error('Select the exact authorized Composio account.');
  const payload=composioPayload(a,params);
@@ -158,10 +153,10 @@ export async function executeComposio(cp,user,a,params,account,projectReadResult
  if(!id.test(d.session_id))throw Error('Composio did not confirm an account-scoped execution session.');
  try{
   const r=await cp('/tool_router/session/'+d.session_id+'/execute',{method:'POST',timeout:90000,body:JSON.stringify({tool_slug:a.key,arguments:payload,account:account.id})});
-  if(r.result_type!=='completed'||r.error||r.data?.success===false||r.data?.successful===false||r.data?.ok===false||r.data?.error){
+  if(r.result_type!=='completed'||failureEnvelope(r)){
    const failure=providerFailure(r);console.warn('Connected action failed:',a.key,failure.failureKind,failure.providerStatus||'unknown');throw failure;
   }
-  return projectReadResult&&a.write===false?projectReadResult(r.data):safeResult({result:r.data,logId:r.log_id||null});
+  assertConfirmed(r.data);return projectReadResult&&a.write===false?projectReadResult(r.data):safeResult({result:r.data,logId:r.log_id||null});
  }finally{try{await cp('/tool_router/session/'+d.session_id,{method:'DELETE'})}catch{}}
 }
 

@@ -46,3 +46,40 @@ A catalog listing is not a promise of authorization or executable actions. Third
 ### Full catalog coverage audit
 
 On the deployed service, a read-only background scan walks all Pipedream app pages, plus separate action and trigger registry filters. It compares unique slugs with the provider's reported totals, classifies authorization metadata, records only the presence (not the value) of OAuth client metadata, counts setup fields without retaining any credential definitions, and checks every valid slug against the same indexed search used by Marketplace. The complete directory snapshot is cached on the persistent volume and refreshed after 24 hours. Failed/incomplete scans are marked honestly; server-side provider search remains available before an index exists. The signed-in report at /catalog-audit includes an authenticated CSV export and per-app filtering. It does not create accounts or authorize or execute anything and cannot certify OAuth approval, external account permissions, or Astra action compatibility. 
+
+## Execution Engine V2 — pilot reliability
+
+- All registered dynamic read-only actions use a common recovery engine, including
+  Composio, Nango and Pipedream. Explicit schema hints are required for reads;
+  unclassified actions still require human approval.
+- Bounded retries reuse the exact validated request for transient failures.
+  Invalid or missing resources get one reformulation, with same-app read-only
+  resource lookup where suitable. Identical rejected parameters are not replayed.
+  A 401 may recheck the original account once; AURA never grants new permissions
+  or silently switches accounts. A user may explicitly rebind a blocked step.
+- Each read dispatch and successful result is checkpointed on the persistent
+  volume. Restart recovery scans previously running workflows without a browser.
+  Read data and approval intent hashes remain server-side.
+- Writes use a persisted approval intent tied to the operation, account,
+  exact payload and step. The dispatch checkpoint is persisted before sending.
+  An interrupted/dispatched write is **uncertain**, never automatically replayed.
+  Stale queued approvals require fresh approval after 15 minutes.
+- Fair, bounded in-process worker queue: default four concurrent workflows,
+  at most one active workflow per workspace. Set `ASTRA_WORKER_CONCURRENCY`
+  between 1 and 12. Current volume ownership requires one Railway replica.
+- Logs report only sanitized failure categories and connector route; never
+  include raw provider errors, tokens, account IDs or documents.
+
+Run `npm test` for the integration regression and V2 fault matrix. The matrix
+executes the actual application server with isolated connector and model fixtures:
+invalid input, 429, 503, exact account binding, corrected read, private output,
+approval gate, lost write response, and restart at the dispatch checkpoint.
+
+**Launch gate**: a passing fault matrix is not evidence that every third-party
+app accepts every action. Verify real OAuth and read-only actions for the pilot
+accounts, record unverified app capabilities, run a controlled load test, and
+monitor recovery/blocked/uncertain rates. For multi-replica scale, migrate the
+volume-backed checkpoint queue to transactional shared PostgreSQL storage,
+use durable job leases and idempotency receipts, and validate restart/scale-out
+before increasing replica count. Never claim a successful external mutation
+based solely on the model's text.

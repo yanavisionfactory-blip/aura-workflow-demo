@@ -45,7 +45,7 @@ export function publicRun(run){
  return {...run,...(privacy&&Array.isArray(run.log)?{log:run.log.map(x=>({...x,detail:redact(x.detail,values)}))}:{}),privateSummary:privacy,steps:steps.map(s=>{
   // Never send raw data, receipt IDs, model-added fields or previous action
   // parameters after completion. Keep pending previews editable and exact.
-  const {output,preview,inputDraft,suppliedParameters,...rest}=s;
+  const {output,preview,inputDraft,suppliedParameters,readCheckpoint,writeIntent,...rest}=s;
   const pendingPreview=!run.live||s.status==='approval'||s.status==='executing';
   const displayed= { ...rest,...(privacy&&rest.error?{error:redact(rest.error,values)}:{}),preview:pendingPreview?preview??null:null,...(s.status==='blocked'&&inputDraft?{inputDraft}:{}),output:null};
   if(!output)return displayed;

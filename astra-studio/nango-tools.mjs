@@ -2,6 +2,7 @@
 // bindings originate on the server. Discovery never calls an external app tool.
 import crypto from 'node:crypto';
 import {actionPayload,safeResult} from './pipedream.mjs';
+import {classifyFailure,assertConfirmed,executionError} from './execution-engine.mjs';
 const safeName=/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,180}$/;
 const fieldName=/^[a-zA-Z_][a-zA-Z0-9_-]{0,79}$/;
 const forbidden=/(?:password|secret|access.?token|refresh.?token|api.?key|authorization|private.?key|credential|__proto__|constructor|prototype)/i;
@@ -10,14 +11,14 @@ const meta={nango_tool_search:false,nango_execute:false,nango_proxy:false,nango_
 const object=x=>x&&typeof x==='object'&&!Array.isArray(x);
 const str=(x,n)=>String(x??'').slice(0,n);
 function unwrap(result){
- if(result?.isError)throw Error('Nango tool reported an error.');
+ if(result?.isError)throw classifyFailure(result);
  if(result?.structuredContent!==undefined)return result.structuredContent;
  const parts=(result?.content||[]).filter(x=>x.type==='text').map(x=>{try{return JSON.parse(x.text)}catch{return x.text}});
  return parts.length===1?parts[0]:parts;
 }
-function assertSuccess(x,depth=0){if(depth>6)return;if(Array.isArray(x)){for(const v of x)assertSuccess(v,depth+1);return}if(!object(x))return;if(x.isError===true||x.success===false||x.ok===false||x.error||x.status==='error'||typeof x.statusCode==='number'&&x.statusCode>=400)throw Error('Connected application returned an error.');for(const k of ['result','data','response','content'])if(x[k])assertSuccess(x[k],depth+1)}
+function assertSuccess(x){return assertConfirmed(x)}
 async function receive(res,id){
- if(!res.ok)throw Error('Nango MCP request failed ('+res.status+').');
+ if(!res.ok)throw classifyFailure({providerStatus:res.status,retryAfter:res.headers.get('retry-after')});
  if(res.status===202||res.status===204)return null;
  if((res.headers.get('content-type')||'').includes('text/event-stream')){
   const reader=res.body.getReader(),dec=new TextDecoder();let buf='',total=0;
@@ -39,7 +40,7 @@ async function scoped(ng,account,tool,fn,fetcher=fetch){
   const res=await fetcher(url.href,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json',Accept:'application/json, text/event-stream',...(transportId?{'Mcp-Session-Id':transportId}:{}),...(protocol?{'MCP-Protocol-Version':protocol}:{})},body:JSON.stringify({jsonrpc:'2.0',method,params,...(notify?{}:{id})}),redirect:'error',signal:AbortSignal.timeout(80000)});
   transportId=res.headers.get('mcp-session-id')||transportId;
   if(notify){if(!res.ok)throw Error('Nango MCP initialization failed.');return null}
-  const msg=await receive(res,id);if(!msg||msg.id!==id||msg.error||!Object.hasOwn(msg,'result'))throw Error('Nango MCP did not confirm '+method+'.');return msg.result;
+  const msg=await receive(res,id);if(msg?.error)throw classifyFailure(msg.error);if(!msg||msg.id!==id||!Object.hasOwn(msg,'result'))throw executionError('unconfirmed');return msg.result;
  }
  try{const init=await rpc('initialize',{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'AURA Astra',version:'1.0.0'}});protocol=init.protocolVersion||'2025-03-26';await rpc('notifications/initialized',{},true);return await fn(rpc)}finally{try{await ng('/sessions/'+encodeURIComponent(sid),{method:'DELETE'})}catch{}}
 }
@@ -159,7 +160,7 @@ export async function executeNango(ng,a,params,account,fetcher=fetch){
   const list=await rpc('tools/list',{}),raw=(list.tools||[]).find(x=>x.name===a.sessionName),confirmed=normalize(raw||{},account);
   if(!confirmed||stable(confirmed.schema)!==stable(a.schema)||(!a.write&&confirmed.write))throw Error('Nango tool schema or approval classification changed. Rebuild the workflow.');
   const result=unwrap(await rpc('tools/call',{name:a.sessionName,arguments:payload}));assertSuccess(result);
-  if(result===undefined||result===null||Array.isArray(result)&&!result.length)throw Error('Nango returned no tool result.');
+  if(result===undefined||result===null)throw executionError('unconfirmed');
   return safeResult(result);
  },fetcher);
 }
