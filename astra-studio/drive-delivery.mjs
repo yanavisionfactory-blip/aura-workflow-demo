@@ -11,7 +11,7 @@ export function completeDeliveryPlan(steps,registry,prompt){
  const entries=Object.values(registry),save=entries.find(a=>a.nativeKind==='drive_pdf_save');
  if(!save)return steps;
  // No source document is a substitute for a requested PDF delivery.
- const result=steps.filter(s=>{const a=registry[s.op];return !(a?.nativeKind==='drive_pdf_save'||a?.write&&/googledrive|google_drive/.test(a.slug||'')&&/upload|save|create.file/i.test([a.key,a.title,s.title].join(' '))&&/pdf/i.test(s.title+' '+s.instruction))});
+ const result=steps.filter(s=>{const a=registry[s.op];if(a?.nativeKind==='docs_create'&&!/\b(?:create|write|draft|generate|prepare)\b[^.!?\n]{0,70}\b(?:Google Docs|Google Doc|doc(?:ument)?)\b/i.test(prompt))return false;return !(a?.nativeKind==='drive_pdf_save'||a?.write&&/googledrive|google_drive/.test(a.slug||'')&&/upload|save|create.file/i.test([a.key,a.title,s.title].join(' '))&&/pdf/i.test(s.title+' '+s.instruction))});
  const exportIndex=result.findLastIndex(s=>{const a=registry[s.op];return a?.slug==='canva'&&/export/i.test([a.key,a.title,s.title].join(' '))&&/pdf/i.test(s.title+' '+s.instruction+' '+prompt)});
  if(exportIndex<0){const a=entries.find(a=>a.slug==='canva'&&/export/i.test(a.key+' '+a.title));if(a&&result.some(s=>registry[s.op]?.reviewKind==='presentation'))result.push({op:a.op,title:'Export the reviewed presentation as PDF',instruction:'Download the complete PDF from the original verified Canva design.'});}
  result.push({op:save.op,title:'Save the verified PDF to Google Drive',instruction:'Upload the actual PDF bytes to the requested Drive folder. Verify the saved file independently.'});
@@ -21,12 +21,20 @@ export function validDelivery(p){
  if(!p||typeof p.name!=='string'||!/^[-a-zA-Z0-9 ._]{1,100}\.pdf$/i.test(p.name)||!/^root$|^[\w-]{10,200}$/.test(p.folderId||''))throw executionError('invalid_input',{detail:'Choose a valid PDF file name and Google Drive destination.'});
  return {name:p.name,folderId:p.folderId};
 }
-export async function saveDrivePdf({file,destination,stage,create,read,checkpoint,state={}}){
+export async function saveDrivePdf({file,destination,stage,create,read,findExisting,checkpoint,state={}}){
  const p=validDelivery(destination),digest=crypto.createHash('sha256').update(file.bytes).digest('hex');
  if(digest!==file.id||file.bytes.length!==file.size)throw fail('The original PDF bytes could not be verified.');
  if(state.fileId){
   if(state.digest!==digest||state.name!==p.name||state.folderId!==p.folderId)throw fail('The previous delivery must be verified before changing it.');
  }else{
+  if(findExisting){
+   const existing=await findExisting(p);
+   if(existing?.length===1&&/^[\w-]{10,200}$/.test(existing[0])){
+    const candidate=await read(existing[0]);
+    if(Buffer.isBuffer(candidate)&&crypto.createHash('sha256').update(candidate).digest('hex')===digest){Object.assign(state,{fileId:existing[0],digest,name:p.name,folderId:p.folderId,verified:true});checkpoint(state);return {kind:'drive_pdf',name:p.name,size:file.size,link:'https://drive.google.com/file/d/'+state.fileId+'/view',verifiedAt:new Date().toISOString(),folderId:p.folderId}}
+   }
+   if(existing?.length>0)throw fail('A PDF with that name already exists in this destination. Choose a different filename if it is not the same file.');
+  }
   if(state.dispatched)throw fail('The previous upload may have completed. No duplicate will be created.');
   const staged=await stage(file,p);
   Object.assign(state,{digest,name:p.name,folderId:p.folderId,dispatched:true});checkpoint(state);

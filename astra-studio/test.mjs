@@ -1354,3 +1354,11 @@ test('PDF workflow hides source Google Docs and identifies unsaved Drive deliver
  const r=publicRun({id:'qa',live:true,status:'completed',prompt:'Create a Canva presentation, export it as PDF and save it in Google Drive',steps:[{id:'1',status:'completed',slug:'googledocs',write:false,output:{verified:true,verificationLevel:'readback',body:'Private source text',artifact:{kind:'document_link',title:'Source',link:'https://docs.google.com/document/d/source',verifiedAt:'today'}}},{id:'2',status:'completed',slug:'canva',output:{verified:true,artifact:{kind:'pdf',file:{name:'Report.pdf',mime:'application/pdf',size:100}}}}]});
  assert.equal(r.steps[0].output.artifact,undefined);assert.equal(r.steps[0].output.body,undefined);assert.equal(r.steps[1].output.driveSaveRequired,true);
 });
+
+test('Drive delivery adopts a matching independently verified existing PDF and never uploads a duplicate',async()=>{
+ const {saveDrivePdf}=await import('./drive-delivery.mjs'),crypto=await import('node:crypto'),bytes=Buffer.from('%PDF-1.7\nexisting\n%%EOF');
+ const state={},file={bytes,id:crypto.createHash('sha256').update(bytes).digest('hex'),size:bytes.length};let writes=0;
+ const opts={file,destination:{name:'Report.pdf',folderId:'root'},state,checkpoint:()=>{},findExisting:async()=>['existing_file_1234'],read:async()=>bytes,stage:async()=>{writes++;throw Error('must not stage')},create:async()=>{writes++;throw Error('must not create')}};
+ const output=await saveDrivePdf(opts);assert.equal(output.link,'https://drive.google.com/file/d/existing_file_1234/view');assert.equal(writes,0);
+ await assert.rejects(saveDrivePdf({...opts,state:{},read:async()=>Buffer.from('other file')}));assert.equal(writes,0);
+});

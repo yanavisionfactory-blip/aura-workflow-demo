@@ -737,8 +737,14 @@ async function uploadVerifiedDrive(s,c,file,destination,state,checkpoint){
  const tool=available.find(a=>a.key==='GOOGLEDRIVE_CREATE_FILE'&&a.write&&a.schema?.properties?.file_to_upload&&a.schema?.properties?.parents&&a.schema?.properties?.name)||available.find(a=>a.key==='GOOGLEDRIVE_UPLOAD_FILE'&&a.write&&a.schema?.properties?.file_to_upload&&(a.schema?.properties?.parents||a.schema?.properties?.parent_id));
  if(!tool)throw executionError('schema_changed',{detail:'This Drive connection does not expose a file upload with a verifiable destination.'});
  const props=tool.schema.properties;
- return saveDrivePdf({file,destination,state,checkpoint,stage:async(f,p)=>{
-  const d=await cp('/files/upload/request',{method:'POST',body:JSON.stringify({toolkit_slug:'googledrive',tool_slug:tool.key,filename:p.name,mimetype:'application/pdf',md5:crypto.createHash('md5').update(f.bytes).digest('hex')})}),result=d.data||d;
+ return saveDrivePdf({file,destination,state,checkpoint,findExisting:async p=>{
+  const q="trashed = false and mimeType = 'application/pdf' and name = '"+p.name+"' and '"+p.folderId+"' in parents";
+  const found=await nativeDriveList(s,c,q,{title:p.name,mimeType:'application/pdf'});
+  return found.filter(x=>x.name===p.name&&x.mimeType==='application/pdf'&&x.trashed!==true).map(x=>x.id);
+ },stage:async(f,p)=>{
+  let d;try{d=await cp('/files/upload/request',{method:'POST',body:JSON.stringify({toolkit_slug:'googledrive',tool_slug:tool.key,filename:p.name,mimetype:'application/pdf',md5:crypto.createHash('md5').update(f.bytes).digest('hex')})})}
+  catch(e){const f=classifyFailure(e);console.info('drive_delivery_stage_permission '+f.failureKind+' '+(f.providerStatus||0));if(f.failureKind==='authorization')throw executionError('authorization',{status:f.providerStatus,detail:'AURA’s file transfer service is not authorized to upload the PDF. No file was created in Drive.'});throw f}
+  const result=d.data||d;
   const u=new URL(result.presigned_url||result.presignedUrl||result.upload_url),host=u.hostname;
   if(u.protocol!=='https:'||u.username||u.password||u.port||!(/^[a-z0-9.-]+\.r2\.cloudflarestorage\.com$/.test(host)||/^[a-z0-9.-]+\.amazonaws\.com$/.test(host)))throw executionError('invalid_input');
   const key=result.key||result.s3key||result.s3_key;if(typeof key!=='string'||!key.length||key.length>2000)throw executionError('unconfirmed');
@@ -750,13 +756,14 @@ async function uploadVerifiedDrive(s,c,file,destination,state,checkpoint){
   if(props.name)args.name=p.name;
   if(props.parents)args.parents=[p.folderId];else if(props.parent_id)args.parent_id=p.folderId;
   if(props.mimeType)args.mimeType='application/pdf';if(props.mime_type)args.mime_type='application/pdf';if(props.fields)args.fields='id,name,mimeType,size,parents,webViewLink';
-  const out=await cp('/tools/execute/'+tool.key,{method:'POST',timeout:90000,body:JSON.stringify({connected_account_id:c.id,user_id:enduser(s),version:'latest',arguments:composioPayload(tool,args)})});assertConfirmed(out);if(out.successful!==true||!out.data)throw executionError('unconfirmed');return out.data;
+  let out;try{out=await cp('/tools/execute/'+tool.key,{method:'POST',timeout:90000,body:JSON.stringify({connected_account_id:c.id,user_id:enduser(s),version:'latest',arguments:composioPayload(tool,args)})});assertConfirmed(out);if(out.successful!==true||!out.data)throw executionError('unconfirmed');return out.data}
+  catch(e){const f=classifyFailure(e);console.info('drive_delivery_create '+f.failureKind+' '+(f.providerStatus||0));throw f}
  },read:async id=>{
   const list=await discoverComposio(cp,c,['GOOGLEDRIVE_GET_FILE']),get=list.find(a=>a.key==='GOOGLEDRIVE_GET_FILE'&&!a.write);
   if(!get)throw executionError('schema_changed');
   const gp=get.schema.properties,key=['file_id','fileId','id'].find(k=>gp[k]?.type==='string');
   if(!key)throw executionError('schema_changed');
-  const metadata=async target=>{const args={[key]:target};if(gp.fields)args.fields='id,name,mimeType,size,parents,trashed';const response=await cp('/tools/execute/'+get.key,{method:'POST',timeout:90000,body:JSON.stringify({connected_account_id:c.id,user_id:enduser(s),version:'latest',arguments:composioPayload(get,args)})});assertConfirmed(response);return response.data?.file||response.data};
+  const metadata=async target=>{const args={[key]:target};if(gp.fields)args.fields='id,name,mimeType,size,parents,trashed';const response=await cp('/tools/execute/'+get.key,{method:'POST',timeout:90000,body:JSON.stringify({connected_account_id:c.id,user_id:enduser(s),version:'latest',arguments:composioPayload(get,args)})});assertConfirmed(response);const candidates=[response.data,response.data?.file,response.data?.data,response.data?.response_data,response.data?.data?.file,response.data?.result];return candidates.find(x=>x?.id&&(target==='root'||x.id===target))||null};
   const actual=await metadata(id),parent=destination.folderId==='root'?(await metadata('root'))?.id:destination.folderId;
   if(!actual||actual.id!==id||actual.name!==destination.name||actual.mimeType!=='application/pdf'||actual.trashed===true||Number(actual.size)!==file.size||!parent||!actual.parents?.includes(parent))throw executionError('unconfirmed',{detail:'Drive did not confirm the intended filename, PDF format, size and destination.'});
   for(const direct of [false,true])try{return (await materializeSourcePdf(await registeredDriveSource(s,c,'GOOGLEDRIVE_DOWNLOAD_FILE',id,direct))).bytes}catch{}
@@ -1431,7 +1438,7 @@ async function prepare(s,r,step){
   if(sources.length!==1)throw executionError('grounding_required',{detail:'AURA needs one verified exported PDF before saving it to Drive.'});
   step.drivePdfRef=sources[0].output.artifact.file;
   const folders=priorFolders(r.steps,step,c);
-  const folder=folders.length===1&&/\b(?:same|project|that|this|original)\s+folder\b/i.test(r.prompt)?folders[0]:null;
+  const folder=folders.find(x=>r.prompt.toLowerCase().includes(x.name.toLowerCase())&&/\b(?:save|upload|store)\b/i.test(r.prompt))||(folders.length===1&&/\b(?:same|project|that|this|original)\s+folder\b/i.test(r.prompt)?folders[0]:null);
   step.fields=step.fields.map(f=>f.name==='folderId'?{...f,suggestions:[{value:'root',label:'My Drive'},...folders.map(x=>({value:x.id,label:x.name}))]}:f);
   return {name:step.drivePdfRef.name,folderId:folder?.id||'root'};
  }
@@ -1639,7 +1646,13 @@ async function dispatchApproved(s,r,step){
   event(s,r,'Approved action '+(r.live?'confirmed by app':'simulated')+'.','success');
   if(r.live&&r.artifactReviewEnabled&&output.verificationLevel==='readback'&&['document_draft','presentation'].includes(action.reviewKind)&&(action.reviewKind==='presentation'||r.steps.some(x=>x.status==='pending'))){r.artifactReviewStepId=step.id;r.status='artifact_review';event(s,r,'Saved artifact verified. Review the actual result before continuing.','approval')}
  }catch(e){
-  const failure=classifyFailure(e);intent.state='uncertain';step.status='uncertain';step.failureKind=failure.failureKind;step.error=step.writeResource?.kind==='presentation'&&step.writeResource?.jobStatus==='success'?'Canva completed the import. AURA is verifying the original saved design; a new copy will not be created.':'The app could not confirm the approved action. It may have completed; verify the result before taking another action.';r.status='blocked';
+  const failure=classifyFailure(e);
+  if(action.nativeKind==='drive_pdf_save'&&!step.driveDeliveryState?.dispatched){
+   intent.state='queued';
+   if(queueRecovery(s,r,step,failure))return;
+   delete step.writeIntent;step.status='approval';r.status='approval';step.error=failure.message;event(s,r,'The PDF upload did not reach Google Drive. Completed work is safe.','recovery');return;
+  }
+  intent.state='uncertain';step.status='uncertain';step.failureKind=failure.failureKind;step.error=step.writeResource?.kind==='presentation'&&step.writeResource?.jobStatus==='success'?'Canva completed the import. AURA is verifying the original saved design; a new copy will not be created.':'The app could not confirm the approved action. It may have completed; verify the result before taking another action.';r.status='blocked';
   console.info(JSON.stringify({event:'workflow_write_uncertain',engine:ENGINE_VERSION,route:step.provider||'internal',category:failure.failureKind,status:failure.providerStatus||null,hasJob:!!step.writeResource?.jobId,jobStatus:step.writeResource?.jobStatus||null}));
   event(s,r,step.error,'error');
   if(r.live&&(step.adaptiveWrite||['document_draft','presentation','drive_pdf_save'].includes(action?.reviewKind))){
@@ -1706,7 +1719,7 @@ function recover(s,r){
   wakeRecovery(s,r);return
  }
  if(r.live&&r.status==='blocked'&&!busy.has(r.id)){
-  const candidate=r.steps.find(x=>x.status==='uncertain'&&x.writeIntent&&(x.artifactRecoveryVersion!==CANVA_IMPORT_VERSION||(canvaRecoveryPending(x)&&Date.now()>=Number(x.artifactRecoveryAfter||0)))&&(x.adaptiveWrite||['document_draft','presentation'].includes(operation(x.op,r.registry)?.reviewKind)));
+  const candidate=r.steps.find(x=>x.status==='uncertain'&&x.writeIntent&&(x.artifactRecoveryVersion!==CANVA_IMPORT_VERSION||(canvaRecoveryPending(x)&&Date.now()>=Number(x.artifactRecoveryAfter||0)))&&(x.adaptiveWrite||['document_draft','presentation','drive_pdf_save'].includes(operation(x.op,r.registry)?.reviewKind)));
   if(candidate){
    if(candidate.artifactRecoveryVersion!==CANVA_IMPORT_VERSION&&candidate.writeResource?.jobStatus==='success'){candidate.artifactRecoveryAttempts=0;delete candidate.canvaRetryEligible;candidate.error='Canva completed the import. AURA is verifying the original saved design; a new copy will not be created.';}candidate.artifactRecoveryVersion=CANVA_IMPORT_VERSION;candidate.artifactRecoveryAttempts=(candidate.artifactRecoveryAttempts||0)+1;candidate.artifactRecoveryAfter=Date.now()+30000;busy.add(r.id);event(s,r,'Checking the original app for the saved artifact. No action will be repeated.','recovery');
    void workflowScope.run(r,()=>reconcileDispatchedArtifact(s,r,candidate)).catch(e=>{console.info(JSON.stringify({event:'artifact_recovery_failed',category:classifyFailure(e).failureKind,route:candidate.provider||'internal'}));event(s,r,'The saved result still requires verification.','recovery')}).finally(()=>{busy.delete(r.id);save(s);scheduleArtifactCheck(s,r,candidate);advance(s,r)});
