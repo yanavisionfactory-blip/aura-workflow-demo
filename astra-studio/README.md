@@ -104,3 +104,28 @@ Signed-in customers receive 50 free workflow credits per UTC day (configurable w
 The server reserves conservative model-request capacity for the selected plan before entering execution. Active leases protect that capacity from other workflows and planning calls; unused capacity is released at completion. Capacity beyond the estimate is acquired from unreserved capacity when possible, otherwise the workflow uses persisted recovery. Dormant reservations expire after 48 hours, but previously approved workflows never pay a second credit charge.
 
 The founder testing pool uses only the exact verified email configured by `ASTRA_FOUNDER_EMAIL`, a separate daily credit grant (`ASTRA_FOUNDER_DAILY_CREDITS`) and a separate bounded request allowance (`ASTRA_FOUNDER_MODEL_CALLS_DAY`). The existing global daily model-call allowance remains the public pool. These are not equivalent to monetary API credits or a guaranteed provider budget. The single-replica atomic ledger lives on the existing persistent volume; use a transactional shared store before scaling to multiple replicas.
+
+## Studio AI Assistants pilot
+
+In Connections, choose ChatGPT or Claude and copy the Studio MCP address.
+Add the URL as a custom connector using OAuth with automatic registration
+(DCR). Approve the Studio account shown on the consent screen. In a new
+assistant chat, ask it to use studio_status to check the connection. Confirm
+the matching card in Connections and test Disconnect. Disconnecting invalidates
+both tokens for that assistant only. Remove the connector in the assistant
+as well if you want to remove its listing.
+
+The endpoint is ASTRA_PUBLIC_ORIGIN followed by /mcp. Keep that value at
+the canonical HTTPS origin. ASTRA_ASSISTANTS_DISABLED=true disables access.
+OAuth uses S256 PKCE, provider-specific redirect URLs, a one-use code,
+one-hour access tokens and rotating refresh tokens with a 30-day maximum.
+One active grant is kept per Studio user and assistant. The single Railway
+replica persists only token digests and grant metadata in ASTRA_DATA_DIR.
+Pending consent expires in ten minutes and is lost on restart. Use a shared
+transactional grant store before scaling to multiple replicas.
+
+The tools expose a workflow count, up to 20 workflow summaries, and private
+Composio toolkit names filtered by the server-derived Studio workspace.
+No workflow execution, provider credentials, model calls, proxy or write
+tools are exposed. This does not transfer subscription usage into the
+workflow engine. Test with two distinct Studio accounts before wider rollout.

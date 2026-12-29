@@ -1,3 +1,4 @@
+import {assistants} from './assistants.mjs';
 import {DRIVE_MIME,folderIntent,folderHint,driveFolderQuery,drivePage,driveItem,listDriveComplete,exactFolder,priorFolders,priorManifest,manifestTargets,readSourceCollection} from './drive-discovery.mjs';
 import {ADAPTIVE_VERSION,captureEvidence,inspectRead,evidencePaths,verdictSchema,acceptVerdict,safeRead,sameRoute,alternatives,receiptIdentity,verificationParams,checkWriteEvidence,recoveryEligible,approvedFingerprint,continuationParams,approvalMarker,readHandoffProof} from './adaptive-execution.mjs';
 import {boundedResponse,materializeSourcePdf,extractSourcePdf,sourceTextChunks,pdfReadIntent,localPageOcr,sourceDescriptorShape} from './source-reader.mjs';
@@ -1830,9 +1831,31 @@ function reqBody(req){return new Promise((resolve,reject)=>{let b='';req.on('dat
 function json(res,status,data){res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(data))}
 const frontend=fs.readFileSync(path.join(dir,'index.html'),'utf8');
 const auditFrontend=fs.readFileSync(path.join(dir,'catalog-audit.html'),'utf8');
+const assistantBridge=assistants({
+ origin,data:DATA,ready:authReady&&env.ASTRA_ASSISTANTS_DISABLED!=='true',workspace:getWorkspace,json,
+ eligible:async user=>{
+  if(!clerkMode)return !user.clerkId&&eligible(user.email);
+  if(!user.clerkId)return false;
+  let cached=clerkProfiles.get(user.clerkId);
+  if(!cached||cached.until<=Date.now()){
+   const client=await getClerkBackend();
+   const identity=clerkIdentity(await client.users.getUser(user.clerkId));
+   if(!identity||identity.clerkId!==user.clerkId)return false;
+   cached={identity,until:Date.now()+30000};
+   clerkProfiles.set(user.clerkId,cached);
+  }
+  return eligible(cached.identity.email);
+ },
+ apps:async s=>{
+  if(!cpReady)throw Error('Composio unavailable');
+  const accounts=await composioAccounts(cp,enduser(s));
+  return [...new Set(accounts.map(a=>a.providerSlug))].sort();
+ }
+});
 const server=http.createServer(async(req,res)=>{
  try{
   const u=new URL(req.url,'http://localhost');const p=u.pathname,m=req.method;
+  if(assistantBridge.matches(p))return await assistantBridge.handle(req,res,u).catch(()=>json(res,400,{error:'invalid_request'}));
   if(p==='/health')return json(res,200,{ok:true,service:'astra-studio',engineVersion:ENGINE_VERSION,recoveryVersion:RECOVERY_VERSION,creditVersion:CREDIT_VERSION,founderAllowanceConfigured:!!founderEmail});
   // No provider token is exchanged on a cross-site GET. Move the one-time
   // session URI to a first-party fragment and remove it before loading Clerk.
@@ -1848,6 +1871,7 @@ const server=http.createServer(async(req,res)=>{
   if(m!=='GET'){const origin=req.headers.origin,host=req.headers['x-forwarded-host']||req.headers.host;if(origin&&new URL(origin).host!==host)return json(res,403,{error:'Origin not allowed'});if(!String(req.headers['content-type']).includes('application/json'))return json(res,415,{error:'JSON required'})}
   if(p==='/api/auth/config'&&m==='GET')return json(res,200,{mode:clerkMode?'clerk':'google',ready:authReady,...(clerkReady?{publishableKey:clerkKey,frontendDomain:clerkDomain}:{})});
   const session=await readSession(req,res),s=session.s;
+  if(p==='/api/assistants')return await assistantBridge.account(req,res,session).catch(()=>json(res,400,{error:'Assistant request failed.'}));
   if(p==='/api/state'&&m==='GET')return json(res,200,publicState(s));
   if(p==='/api/unlock'&&m==='POST')return json(res,410,{error:'Access codes have been retired. Sign in to your AURA account.'});
   if(p==='/api/auth/google/start'&&m==='GET'){
