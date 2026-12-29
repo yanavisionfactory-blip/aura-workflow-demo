@@ -23,7 +23,7 @@ export function providerDocument(result,id){
  const walk=(v,n=0)=>{
   if(n>18||v==null||typeof v!=='object')return;
   if(content.length>100000){clipped=true;return}
-  if(v.table||v.tableOfContents||v.sectionBreak||v.inlineObjectElement||v.footnoteReference)complex=true;
+  if(v.table||v.tableOfContents||v.sectionBreak&&v.startIndex>0||v.inlineObjectElement||v.footnoteReference)complex=true;
   if(v.textRun&&typeof v.textRun.content==='string'){content+=v.textRun.content;return}
   for(const x of Object.values(v))if(typeof x==='object')walk(x,n+1);
  };

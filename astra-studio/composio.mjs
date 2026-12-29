@@ -160,6 +160,27 @@ export async function executeComposio(cp,user,a,params,account,projectReadResult
  }finally{try{await cp('/tool_router/session/'+d.session_id,{method:'DELETE'})}catch{}}
 }
 
+// Dedicated, account-scoped registered Docs operations. The proxy capability
+// is not required; the model cannot choose the tool slug or supply raw requests.
+const fixedDocsKeys=new Set(['GOOGLEDOCS_CREATE_DOCUMENT','GOOGLEDOCS_GET_DOCUMENT_BY_ID','GOOGLEDOCS_SEARCH_DOCUMENTS','GOOGLEDOCS_UPDATE_EXISTING_DOCUMENT']);
+export async function fixedDocsTool(cp,user,account,key,makeArgs){
+ if(account?.provider!=='composio'||account.providerSlug!=='googledocs'||!fixedDocsKeys.has(key))throw executionError('connection_required');
+ const catalog=await cp('/tools?'+new URLSearchParams({toolkit_slug:'googledocs',toolkit_versions:'latest',limit:'100',search:key}));
+ const raw=catalog.items?.find(t=>t.slug===key&&t.toolkit?.slug==='googledocs'&&!t.no_auth&&!t.is_deprecated);
+ const schema=raw?.input_parameters,props=schema?.properties||schema;
+ if(!obj(props))throw executionError('schema_changed');
+ const args=makeArgs(props);
+ if(!obj(args)||Object.keys(args).some(k=>!Object.hasOwn(props,k))||(schema.required||[]).some(k=>!Object.hasOwn(args,k)))throw executionError('schema_changed');
+ if(JSON.stringify(args).length>80000)throw executionError('invalid_input');
+ const session=await cp('/tool_router/session',{method:'POST',body:JSON.stringify(sessionBody(user,'googledocs',account,key))});
+ if(!id.test(session.session_id))throw executionError('unconfirmed');
+ try{
+  const r=await cp('/tool_router/session/'+session.session_id+'/execute',{method:'POST',timeout:90000,body:JSON.stringify({tool_slug:key,arguments:args,account:account.id})});
+  if(r.result_type!=='completed'||failureEnvelope(r))throw classifyFailure(r);
+  return assertConfirmed(r.data);
+ }finally{try{await cp('/tool_router/session/'+session.session_id,{method:'DELETE'})}catch{}}
+}
+
 // Ground cell reads in provider-returned spreadsheet metadata, never in
 // predicted worksheet names. No account switch or extra write is permitted.
 const spreadsheetActions=new Set(['GOOGLEDRIVE_BATCH_GET_SPREADSHEET_VALUES','GOOGLEDRIVE_GET_SPREADSHEET_VALUES','GOOGLEDRIVE_READ_SPREADSHEET_VALUES','GOOGLESHEETS_VALUES_GET','GOOGLESHEETS_GET_BATCH_VALUES']);

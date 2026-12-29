@@ -1090,3 +1090,13 @@ test('Artifact proof: a create receipt alone is insufficient; exact Google Doc c
  await assert.rejects(readCanva(async()=>({job:{id:'job',status:'success'}}),'DA_real'),/usable link/);
  const c=await readCanva(async(method,u)=>{assert.equal(method,'GET');assert.match(u,/DA_real$/);return {design:{id:'DA_real',title:'Real slide',urls:{edit_url:'https://www.canva.com/design/DA_real/edit'},page_count:1}}},'DA_real');assert.equal(c.link,'https://www.canva.com/design/DA_real/edit');assert.equal(c.pageCount,1);
 });
+
+test('fixed managed Docs route uses only registered operations and the original private account, without native proxy permissions',async()=>{
+ const {fixedDocsTool}=await import('./composio.mjs');
+ const calls=[],account={provider:'composio',providerSlug:'googledocs',slug:'googledocs',configKey:'googledocs',id:'ca_qa',authConfigId:'ac_qa'};
+ const cp=async(url,opt={})=>{calls.push([url,opt.body?JSON.parse(opt.body):null]);if(url.startsWith('/tools?'))return {items:[{slug:'GOOGLEDOCS_CREATE_DOCUMENT',toolkit:{slug:'googledocs'},input_parameters:{type:'object',properties:{title:{type:'string'},text:{type:'string'}},required:['title','text']}}]};if(url==='/tool_router/session')return {session_id:'session_qa'};if(url.endsWith('/execute'))return {result_type:'completed',data:{documentId:'test-doc'}};return {}};
+ const result=await fixedDocsTool(cp,'user_qa',account,'GOOGLEDOCS_CREATE_DOCUMENT',()=>({title:'QA',text:'approved'}));
+ assert.equal(result.documentId,'test-doc');assert.equal(calls[1][1].connected_accounts.googledocs[0],'ca_qa');assert.equal(calls[2][1].account,'ca_qa');assert.equal(calls[2][1].arguments.text,'approved');
+ await assert.rejects(fixedDocsTool(cp,'user_qa',account,'GOOGLEDOCS_DELETE_DOCUMENT',()=>({})));
+ await assert.rejects(fixedDocsTool(cp,'user_qa',account,'GOOGLEDOCS_CREATE_DOCUMENT',()=>({title:'QA',text:'approved',unexpected:'bad'})));
+});
