@@ -203,10 +203,10 @@ export async function fixedDocsTool(cp,user,account,key,makeArgs){
 }
 
 // A native Drive search uses an allowlisted registered read, not a privileged proxy.
-export async function fixedDriveSearch(cp,user,account,query,title,{mimeType="application/vnd.google-apps.document",pageToken=null,strictQuery=false}={}){
+export async function fixedDriveSearch(cp,user,account,query,title,{mimeType="application/vnd.google-apps.document",pageToken=null,strictQuery=false,preferFind=false}={}){
  if(account?.provider!=='composio'||account.providerSlug!=='googledrive')throw executionError('connection_required');
  const tools=await discoverComposio(cp,account,['GOOGLEDRIVE_FIND_FILE','GOOGLEDRIVE_LIST_FILES']);
- const ordered=strictQuery?['GOOGLEDRIVE_LIST_FILES','GOOGLEDRIVE_FIND_FILE']:['GOOGLEDRIVE_FIND_FILE','GOOGLEDRIVE_LIST_FILES'];
+ const ordered=strictQuery&&!preferFind?['GOOGLEDRIVE_LIST_FILES','GOOGLEDRIVE_FIND_FILE']:['GOOGLEDRIVE_FIND_FILE','GOOGLEDRIVE_LIST_FILES'];
  const a=ordered.map(key=>tools.find(x=>x.key===key&&!x.write&&(!strictQuery||['q','query','search_query'].some(k=>x.schema.properties[k]?.type==='string'))&&(!pageToken||['page_token','pageToken','next_page_token'].some(k=>x.schema.properties[k]?.type==='string')))).find(Boolean);
  if(!a)throw executionError('schema_changed');
  const props=a.schema.properties,args={};
@@ -218,6 +218,19 @@ export async function fixedDriveSearch(cp,user,account,query,title,{mimeType="ap
  if(mimeType&&props.mime_type?.type==='string')args.mime_type=mimeType;
  if(pageToken){const k=['page_token','pageToken','next_page_token'].find(k=>props[k]?.type==='string');if(!k)throw executionError('schema_changed');args[k]=pageToken}
  for(const k of ['supports_all_drives','supportsAllDrives','include_items_from_all_drives','includeItemsFromAllDrives'])if(props[k]?.type==='boolean')args[k]=true;
+ return executeComposio(cp,user,a,args,account,x=>x);
+}
+// Try a specifically folder-scoped catalog action when the provider exposes it.
+export async function fixedDriveFolderList(cp,user,account,folderId,pageToken=null){
+ if(account?.provider!=='composio'||account.providerSlug!=='googledrive'||!id.test(folderId))throw executionError('connection_required');
+ const keys=['GOOGLEDRIVE_LIST_FILES_IN_FOLDER','GOOGLEDRIVE_LIST_FOLDER_CONTENTS','GOOGLEDRIVE_LIST_FOLDER'];
+ const tools=await discoverComposio(cp,account,keys);
+ const a=keys.map(k=>tools.find(x=>x.key===k&&!x.write)).find(Boolean);if(!a)throw executionError('schema_changed');
+ const p=a.schema.properties,k=['folder_id','folderId','parent_id','parentId','id'].find(k=>p[k]?.type==='string');
+ if(!k)throw executionError('schema_changed');const args={[k]:folderId};
+ if(p.fields?.type==='string')args.fields='nextPageToken,incompleteSearch,files(id,name,mimeType,parents,webViewLink)';
+ for(const n of ['page_size','pageSize','limit','max_results'])if(['integer','number'].includes(p[n]?.type))args[n]=25;
+ if(pageToken){const k=['page_token','pageToken','next_page_token'].find(k=>p[k]?.type==='string');if(!k)throw executionError('schema_changed');args[k]=pageToken}
  return executeComposio(cp,user,a,args,account,x=>x);
 }
 // Ground cell reads in provider-returned spreadsheet metadata, never in

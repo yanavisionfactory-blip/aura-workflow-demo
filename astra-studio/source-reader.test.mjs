@@ -65,12 +65,13 @@ test('a located folder with two mixed-format sources is not a Google Docs title 
  assert.equal(driveFolderQuery({folderId:folder.id}),"trashed = false and 'folder-1' in parents");
  const calls=[],files=await listDriveComplete(async token=>{calls.push(token);return token?{files:[{id:'doc-2',name:'problem validation ',mimeType:DRIVE_MIME.doc,parents:['folder-1']}]}:{data:{files:[{id:'pdf-1',name:'Pitch deck.pdf',mimeType:DRIVE_MIME.pdf,parents:['folder-1']}],nextPageToken:'next'}}},{parentId:'folder-1'});
  assert.deepEqual(calls,[null,'next']);assert.equal(files.length,2);
- identify.status='completed';identify.output={verified:true,data:{folderManifest:{folderId:folder.id,complete:true,files}}};
+ identify.status='completed';identify.output={verified:true,data:{folderManifest:{folderId:folder.id,complete:true,membershipVerified:true,files}}};
  const pdf={title:'Read any PDF sources'},slides={title:'Read any Google Slides source'},docs={title:'Read any Google Docs source'};
  const m=priorManifest([find,identify,pdf,slides,docs],pdf);
  assert.equal(manifestTargets(m,pdf).file.id,'pdf-1');assert.equal(manifestTargets(m,slides).kind,'absent');assert.equal(manifestTargets(m,docs).file.id,'doc-2');
  assert.equal(manifestTargets(m,{title:'Read Google Slides source'}),null);
  await assert.rejects(listDriveComplete(async()=>({files:[{id:'wrong',name:'Other file',mimeType:DRIVE_MIME.doc,parents:['different-folder']}]}),{parentId:'folder-1'}),/outside/);
+ await assert.rejects(listDriveComplete(async()=>({files:[{id:'missing',name:'Unscoped',mimeType:DRIVE_MIME.pdf}]}),{parentId:'folder-1'}),/missing parent metadata/);
  await assert.rejects(listDriveComplete(async()=>({files:[],nextPageToken:'same'})),/pagination/);
  assert.equal(exactFolder([folder,{...folder,id:'folder-2'}],folder.name),null);
 });

@@ -27,7 +27,7 @@ import {appEntry,normalizeAction,actionPayload,configuredProps,safeResult,safeVa
 import {scanRegistry,buildSearchIndex,verifySearchCoverage,auditCSV} from './catalog-audit.mjs';
 import {discoverNango,executeNango,nangoPayload,getNangoCatalogAction} from './nango-tools.mjs';
 import {scanNango,reconcile} from './nango-audit.mjs';
-import {scanComposio,reconcileComposio,composioAccounts,openComposio,openExactComposioLink,fixedCanvaMcpTool,completeComposio,discoverComposio,executeComposio,composioPayload,providerFailure,isSpreadsheetRead,readGroundedSpreadsheet,fixedDocsTool,fixedDriveSearch} from './composio.mjs';
+import {scanComposio,reconcileComposio,composioAccounts,openComposio,openExactComposioLink,fixedCanvaMcpTool,completeComposio,discoverComposio,executeComposio,composioPayload,providerFailure,isSpreadsheetRead,readGroundedSpreadsheet,fixedDocsTool,fixedDriveSearch,fixedDriveFolderList} from './composio.mjs';
 import {randomToken,hashValue,same,authorizationUrl,exchangeGoogleCode} from './auth.mjs';
 const dir=path.dirname(fileURLToPath(import.meta.url));
 const env=process.env;
@@ -515,15 +515,19 @@ async function alignReadOperation(s,r,step){
  }
 }
 async function nativeDriveList(s,c,q,{title='',mimeType=null,parentId=null}={}){
- const fetchPage=async pageToken=>{
-  if(c.provider==='composio')try{
-   const result=await fixedDriveSearch(cp,enduser(s),c,q,title,{mimeType,pageToken,strictQuery:true});
-   drivePage(result);return result;
-  }catch(e){if(!['schema_changed','unconfirmed'].includes(classifyFailure(e).failureKind))throw e}
+ const proxyPage=pageToken=>{
   const params={q,pageSize:'100',fields:'nextPageToken,incompleteSearch,files(id,name,mimeType,parents,webViewLink)',supportsAllDrives:'true',includeItemsFromAllDrives:'true',...(pageToken?{pageToken}:{})};
   return fileProxy(s,c,'https://www.googleapis.com/drive/v3/files?'+new URLSearchParams(params),'GET');
  };
- return listDriveComplete(fetchPage,{parentId});
+ const routes=c.provider==='composio'?(parentId?[
+  {name:'native',call:proxyPage},
+  {name:'scoped_folder',call:token=>fixedDriveFolderList(cp,enduser(s),c,parentId,token)},
+  {name:'registered_find',call:pageToken=>fixedDriveSearch(cp,enduser(s),c,q,title,{mimeType,pageToken,strictQuery:true,preferFind:true})},
+  {name:'registered_list',call:pageToken=>fixedDriveSearch(cp,enduser(s),c,q,title,{mimeType,pageToken,strictQuery:true})}
+ ]:[{name:'registered_find',call:pageToken=>fixedDriveSearch(cp,enduser(s),c,q,title,{mimeType,pageToken,strictQuery:true,preferFind:true})},{name:'native',call:proxyPage}]):[{name:'native',call:proxyPage}];
+ let last;
+ for(const route of routes)try{return await listDriveComplete(route.call,{parentId})}catch(e){last=classifyFailure(e);console.info(JSON.stringify({event:'drive_inventory_route_failed',route:route.name,category:last.failureKind}));if(['rate_limit','quota','transient'].includes(last.failureKind))throw last}
+ throw last||executionError('unconfirmed');
 }
 async function resolveDriveFolder(s,r,step,c){
  const earlier=r.steps.slice(0,r.steps.indexOf(step));
@@ -551,7 +555,7 @@ async function nativeDriveFolder(s,r,step,a,c){
  const folder=await resolveDriveFolder(s,r,step,c);
  if(a.nativeKind==='drive_folder_find')return {title:folder.name,body:'Found the requested Drive folder.',verified:true,provider:c.provider,data:{folder}};
  const manifest=await nativeDriveList(s,c,driveFolderQuery({folderId:folder.id}),{parentId:folder.id});
- const data={folder,folderManifest:{folderId:folder.id,complete:true,files:manifest}};
+ const data={folder,folderManifest:{folderId:folder.id,complete:true,membershipVerified:true,files:manifest}};
  console.info(JSON.stringify({event:'drive_folder_inventory_verified',route:c.provider,files:manifest.length}));
  event(s,r,'Resolved actual files from the verified folder, including their file types.','recovery');
  return {title:'Project sources identified',body:manifest.length?manifest.map(x=>x.name).join('\n'):'The verified folder is empty.',verified:true,provider:c.provider,verificationLevel:'folder_inventory',data};
@@ -2173,6 +2177,12 @@ const server=http.createServer(async(req,res)=>{
      const c=await connectionFor(s,a.slug,step.provider,b.payload.connectionId,a.type==='dynamic',a.configKey);
      if(step.status!=='blocked'||r.status!=='blocked'||busy.has(r.id))throw Error('The step is no longer blocked.');
      step.connectionId=c.id;step.provider=c.provider;step.connectionRequired=false;step.accountSelectionRequired=false;
+    }
+    // A previously reported inventory without independently matched parent IDs is
+    // not sufficient evidence. Restore only that read, before dependent work.
+    const staleInventory=r.steps.slice(0,r.steps.indexOf(step)).find(x=>x.status==='completed'&&x.output?.data?.folderManifest&&!x.output.data.folderManifest.membershipVerified);
+    if(staleInventory&&!staleInventory.writeIntent&&!r.steps.slice(r.steps.indexOf(staleInventory)+1).some(x=>x.writeIntent&&x.writeIntent.state!=='queued')){
+     staleInventory.status='pending';delete staleInventory.output;delete staleInventory.readCheckpoint;event(s,r,'Rechecking the folder inventory against original parent-folder IDs before reading any source.','recovery');
     }
     if(b.payload?.connectionId||!step.recoveryState)delete step.readCheckpoint;else resumeCheckpoint(step.readCheckpoint);delete step.recoveryState;delete step.failureKind;step.status='pending';step.error=null;r.status='running';event(s,r,'Resuming the blocked step: '+step.title);advance(s,r);return json(res,200,publicRun(r,s))
    }

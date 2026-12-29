@@ -52,7 +52,7 @@ export async function listDriveComplete(request,{maxPages=8,parentId=null}={}){
  const files=new Map(),seen=new Set();let token=null;
  for(let i=0;i<maxPages;i++){
   const page=drivePage(await request(token));
-  for(const item of page.files){if(parentId&&item.parents&&!item.parents.includes(parentId))throw executionError('evidence_incomplete',{detail:'Drive returned a file outside the requested folder.'});files.set(item.id,item)}
+  for(const item of page.files){if(parentId&&(!item.parents||!item.parents.includes(parentId)))throw executionError('evidence_incomplete',{detail:'Drive did not verify this file belongs to the requested folder (outside or missing parent metadata).'});files.set(item.id,item)}
   if(!page.token)return [...files.values()];
   if(seen.has(page.token))break;seen.add(page.token);token=page.token;
  }
@@ -67,7 +67,7 @@ export function priorFolders(steps,current,c){
  return [...found.values()];
 }
 export function priorManifest(steps,current){
- const found=steps.slice(0,steps.indexOf(current)).filter(x=>x.status==='completed'&&x.output?.verified===true&&x.output?.data?.folderManifest?.complete===true);
+ const found=steps.slice(0,steps.indexOf(current)).filter(x=>x.status==='completed'&&x.output?.verified===true&&x.output?.data?.folderManifest?.complete===true&&x.output.data.folderManifest.membershipVerified===true);
  return found.length===1?found[0].output.data.folderManifest:null;
 }
 // Only distinct, explicitly conditional steps may be omitted from a complete
