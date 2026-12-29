@@ -83,7 +83,9 @@ export function makePresentation(a,draft){
 }
 // Only accept the explicit success with a real design ID. Pending is not done.
 export function importJob(response){
- for(const v of [response?.job,response?.data?.job,response?.result?.job,response?.data?.data?.job,response?.data,response?.result,response])if(v&&typeof v.id==='string'&&/^[\w-]{1,160}$/.test(v.id)&&['in_progress','success','failed'].includes(v.status))return v;
+ const find=(v,depth=0)=>{if(!v||typeof v!=='object'||depth>8)return null;if(typeof v.id==='string'&&/^[\w-]{1,160}$/.test(v.id)&&['in_progress','success','failed'].includes(v.status))return v;
+ for(const k of ['job','data','result','response','output']){const x=find(v[k],depth+1);if(x)return x}
+ return null};const job=find(response);if(job)return job;
  throw executionError('unconfirmed');
 }
 export function canvaResult(job,draft){

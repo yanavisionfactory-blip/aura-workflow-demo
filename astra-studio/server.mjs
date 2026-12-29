@@ -769,6 +769,17 @@ async function docBatch(s,c,id,body){
 }
 // This fixed native adapter never accepts model-supplied URLs or file bytes.
 async function fileProxy(s,c,endpoint,method,body){
+ if(c.provider==='nango'&&c.providerSlug==='canva'&&method==='GET'){
+  const u=new URL(endpoint),m=u.origin==='https://api.canva.com'&&u.pathname.match(/^\/rest\/v1\/designs\/([\w-]+)$/);
+  if(m){
+   // First use the provider's native get-design action on the same account.
+   try{const a=await getNangoCatalogAction(ng,c,'get-design');
+   const k=['designId','design_id','id'].find(k=>a.fields.some(f=>f.name===k));
+   if(!k)throw executionError('schema_changed');
+   const result=await executeNango(ng,a,{[k]:m[1]},c);if(canvaId(result)===m[1])return result;
+   }catch{} // fallback to the fixed read-only native endpoint; never re-import
+  }
+ }
  if(c.provider!=='composio')return proxy(s,c,endpoint,method,body);
  const u=new URL(endpoint);
  if(c.providerSlug==='googledocs'&&u.origin==='https://docs.googleapis.com'){
@@ -914,7 +925,7 @@ async function executeWrite(s,step,p,preflightConnection,registry={},files=[],ch
   const transport=await canvaTransport(c),draft=validatePresentation(a,p),bytes=makePresentation(a,draft);
   const payload={title:draft.title,file_content:bytes.toString('base64'),mime_type:PPTX_MIME};
   // Once imported, only poll the same job; never replay the mutation.
-  let job=importJob(await executeNango(ng,transport.create,payload,c));
+  let job=importJob(await executeNango(ng,transport.create,payload,c));step.writeResource={kind:'presentation',jobId:job.id};checkpoint();
   for(let i=0;i<20&&job.status==='in_progress';i++){await sleep(2500);const next=importJob(await executeNango(ng,transport.poll,{jobId:job.id},c));if(next.id!==job.id)throw executionError('unconfirmed');job=next}
   const imported=canvaResult(job,draft),id=imported.data.design.id;step.writeResource={kind:'presentation',id};checkpoint();
   const verified=await readCanva(call,id);if(verified.pageCount!==null&&verified.pageCount!==draft.slides.length)throw executionError('unconfirmed',{detail:'Canva returned a design with a different page count than the approved draft.'});return canvaOutput(verified,draft,c.provider);
@@ -1527,7 +1538,7 @@ const server=http.createServer(async(req,res)=>{
    const ref=refs[Number(fileMatch[3])];if(!r.live||!ref)return json(res,404,{error:'File not found.'});
    const file=loadPdf(DATA,s.id,ref);res.writeHead(200,{'Content-Type':'application/pdf','Content-Length':file.size,'Content-Disposition':'attachment; filename="'+file.name+'"','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'});return res.end(file.bytes);
   }
-  const match=p.match(/^\/api\/runs\/([\w-]+)(?:\/(check-plan|approve-plan|approve|reject|retry|skip|provide-input|repair-preview|repair-attachment|recover-document|validate-preview|save-preview|validate-input|revise-preview))?$/);
+  const match=p.match(/^\/api\/runs\/([\w-]+)(?:\/(check-plan|approve-plan|approve|reject|retry|skip|provide-input|repair-preview|repair-attachment|recover-document|recover-canva|validate-preview|save-preview|validate-input|revise-preview))?$/);
   if(match){
    const r=runFor(s,match[1]),cmd=match[2];if(r.live&&!s.live)throw Error('Live execution is locked.');if(!cmd&&m==='GET'){
     const stale=r.status==='approval'&&r.steps.find(x=>(needsDraftRepair(r,x,operation(x.op,r.registry))||x.status==='approval'&&docCreateIntent(operation(x.op,r.registry),x)&&operation(x.op,r.registry)?.nativeKind!=='docs_create')&&!x.writeIntent);
@@ -1571,6 +1582,36 @@ const server=http.createServer(async(req,res)=>{
    }
    const step=r.steps.find(x=>['approval','blocked','uncertain','waiting'].includes(x.status));
    if(!step)throw Error('No step is awaiting a decision.');
+   if(cmd==='recover-canva'){
+    const a=operation(step.op,r.registry);
+    if(!r.live||step.status!=='uncertain'||a?.reviewKind!=='presentation'||b.stepId!==step.id||busy.has(r.id))throw Error('This design is not awaiting verification.');
+    busy.add(r.id);
+    try{
+     const c=await artifactAccount(s,r,step,'canva'),draft=validatePresentation(a,step.preview),call=(method,u,body)=>fileProxy(s,c,u,method,body);
+     let id=resourceId(step.writeResource?.id);
+     if(!id&&step.writeResource?.jobId){
+      const transport=await canvaTransport(c),job=importJob(await executeNango(ng,transport.poll,{jobId:step.writeResource.jobId},c));
+      if(job.id!==step.writeResource.jobId)throw executionError('unconfirmed');
+      id=canvaResult(job,draft).data.design.id;
+     }
+     if(!id){
+      const response=await proxy(s,c,'https://api.canva.com/rest/v1/designs?'+new URLSearchParams({query:draft.title,ownership:'owned'}),'GET');
+      function find(v,n=0){if(!v||typeof v!=='object'||n>6)return null;if(Array.isArray(v.items))return v;for(const x of Object.values(v)){const h=find(x,n+1);if(h)return h}return null}
+      const listing=find(response);if(!listing||listing.continuation)throw executionError('unconfirmed',{detail:'Canva did not confirm a complete list of matching designs.'});
+      const earliest=(step.writeIntent.dispatchedAt||0)/1000-120;
+      const matches=listing.items.filter(x=>x.title===draft.title&&Number(x.created_at)>=earliest&&resourceId(x.id));
+      if(matches.length!==1)throw executionError('unconfirmed',{detail:matches.length?'More than one matching design exists. Open Canva to identify the correct design.':'No matching saved design was confirmed. AURA will not create duplicate designs.'});
+      id=matches[0].id;
+     }
+     step.writeResource={kind:'presentation',id};save(s);
+     const d=await readCanva(call,id);
+     if(d.title!==draft.title||d.pageCount!==null&&d.pageCount!==draft.slides.length)throw executionError('unconfirmed',{detail:'The saved design does not match the approved title or page count.'});
+     step.output=canvaOutput(d,draft,c.provider);step.status='completed';step.writeIntent.state='confirmed';step.writeIntent.confirmedAt=Date.now();delete step.error;delete step.failureKind;
+     r.status=r.artifactReviewEnabled&&r.steps.some(x=>x.status==='pending')?'artifact_review':'running';if(r.status==='artifact_review')r.artifactReviewStepId=step.id;
+     event(s,r,'Recovered and verified the original saved Canva design. No new design was created.','success');
+    }finally{busy.delete(r.id);save(s)}
+    if(r.status==='running')advance(s,r);return json(res,200,publicRun(r,s));
+   }
    if(cmd==='recover-document'){
     const a=operation(step.op,r.registry);
     if(!r.live||step.status!=='uncertain'||a?.reviewKind!=='document_draft'||b.stepId!==step.id||busy.has(r.id))throw Error('This document is not awaiting verification.');
