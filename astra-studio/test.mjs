@@ -1374,7 +1374,7 @@ test('Composio Canva readback accepts ordered editable pages with native locator
  const {readCanvaEditable}=await import('./canva-native-editor.mjs');
  let cancelled=false;
  const client=composioCanvaEditorClient(async(key,args)=>{
-  if(key==='CANVA_MCP_READ_DESIGN')return {design_content:{pages:[{id:'p1',isEditable:true,locator_id:'page_locator',type:'page',elements:[{locator_id:'e1',text:'Initial text'}]},{id:'p2',isEditable:true,locator_id:'page2',type:'page',elements:[{locator_id:'e2',text:{regions:[{text:'Second'},{text:' slide'}]}}]}]},transaction:{transaction_id:'txn'}};
+  if(key==='CANVA_MCP_READ_DESIGN')return {design_content:{pages:[{id:'p1',isEditable:true,locator_id:'page_locator',type:'page',elements:[{locator_id:'e1',textContents:[{textRegions:[{characters:'Initial '},{characters:'text'}]}]}]},{id:'p2',isEditable:true,locator_id:'page2',type:'page',elements:[{locator_id:'e2',text:{regions:[{text:'Second'},{text:' slide'}]}}]}]},transaction:{transaction_id:'txn'}};
   assert.equal(args.finalize,'cancel');cancelled=true;return {};
  });
  const snapshot=await readCanvaEditable(client,'design123');

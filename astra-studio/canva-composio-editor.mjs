@@ -24,6 +24,14 @@ function structure(value,depth=0){
  return typeof value;
 }
 function textFor(x){
+ // Live Canva MCP response uses textContents[].textRegions[].characters.
+ // Only expose a single editable text content per native element, not locked
+ // shapes or concatenated independent text targets.
+ if(x.isLocked===true||x.is_locked===true)return null;
+ if(Array.isArray(x.textContents)&&x.textContents.length===1){
+  const regions=x.textContents[0]?.textRegions;
+  if(Array.isArray(regions)&&regions.length&&regions.every(r=>typeof r.characters==='string'))return regions.map(r=>r.characters).join('');
+ }
  if(typeof x.text==='string')return x.text;
  for(const value of [x.text?.text,x.text?.content,x.richtext?.text,x.richText?.text,x.content?.text,x.plainText,x.plain_text])if(typeof value==='string')return value;
  for(const a of [x.regions,x.text?.regions,x.richtext?.regions,x.richText?.regions,x.textRegions,x.text?.runs,x.content?.regions,x.content?.runs,x.runs])if(Array.isArray(a)&&a.length&&a.every(y=>typeof y.text==='string'))return a.map(y=>y.text).join('');

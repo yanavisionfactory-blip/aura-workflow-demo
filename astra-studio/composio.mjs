@@ -170,13 +170,18 @@ export async function fixedCanvaMcpTool(cp,user,account,key,args){
  if(account?.provider!=='composio'||account.providerSlug!=='canva_mcp'||!id.test(account.authConfigId||'')||!allowed.has(key))throw executionError('connection_required');
  const raw=(await cp('/tools?'+new URLSearchParams({toolkit_slug:'canva_mcp',toolkit_versions:'latest',limit:'100',search:key}))).items?.find(t=>t.slug===key&&t.toolkit?.slug==='canva_mcp'&&!t.no_auth&&!t.is_deprecated);
  const schema=raw?.input_parameters,props=schema?.properties||schema;
- if(!obj(props)||!obj(args)||Object.keys(args).some(k=>!Object.hasOwn(props,k))||(schema.required||[]).some(k=>!Object.hasOwn(args,k)))throw executionError('schema_changed');
+ if(!obj(props)||!obj(args)||Object.keys(args).some(k=>!Object.hasOwn(props,k))||(schema.required||[]).some(k=>!Object.hasOwn(args,k))){
+  console.info(JSON.stringify({event:'canva_editor_contract_mismatch',tool:key,fields:Object.keys(props||{}),required:schema?.required||[],provided:Object.keys(args||{})}));
+  throw executionError('schema_changed');
+ }
  if(JSON.stringify(args).length>80000)throw executionError('invalid_input');
  const session=await cp('/tool_router/session',{method:'POST',body:JSON.stringify(sessionBody(user,'canva_mcp',account,key))});
  if(!id.test(session.session_id))throw executionError('unconfirmed');
  try{
   const r=await cp('/tool_router/session/'+session.session_id+'/execute',{method:'POST',timeout:90000,body:JSON.stringify({tool_slug:key,arguments:args,account:account.id})});
-  if(r.result_type!=='completed'||failureEnvelope(r))throw classifyFailure(r);
+  if(r.result_type!=='completed'||failureEnvelope(r)){
+   const f=classifyFailure(r);console.info(JSON.stringify({event:'canva_editor_provider_failure',tool:key,category:f.failureKind,status:f.providerStatus||null,operationFields:Object.keys(props?.operations?.items?.properties||{}),operationRequired:props?.operations?.items?.required||[],operationTypeChoices:props?.operations?.items?.properties?.type?.enum||[]}));throw f;
+  }
   return assertConfirmed(r.data);
  }finally{try{await cp('/tool_router/session/'+session.session_id,{method:'DELETE'})}catch{}}
 }
@@ -197,7 +202,9 @@ export async function fixedDocsTool(cp,user,account,key,makeArgs){
  if(!id.test(session.session_id))throw executionError('unconfirmed');
  try{
   const r=await cp('/tool_router/session/'+session.session_id+'/execute',{method:'POST',timeout:90000,body:JSON.stringify({tool_slug:key,arguments:args,account:account.id})});
-  if(r.result_type!=='completed'||failureEnvelope(r))throw classifyFailure(r);
+  if(r.result_type!=='completed'||failureEnvelope(r)){
+   const f=classifyFailure(r);console.info(JSON.stringify({event:'canva_editor_provider_failure',tool:key,category:f.failureKind,status:f.providerStatus||null,operationFields:Object.keys(props?.operations?.items?.properties||{}),operationRequired:props?.operations?.items?.required||[],operationTypeChoices:props?.operations?.items?.properties?.type?.enum||[]}));throw f;
+  }
   return assertConfirmed(r.data);
  }finally{try{await cp('/tool_router/session/'+session.session_id,{method:'DELETE'})}catch{}}
 }
