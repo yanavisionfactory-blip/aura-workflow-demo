@@ -45,3 +45,5 @@ test('evidence failure triggers bounded corrective read; failed input is never r
 });
 
 test('pagination only follows exact returned tokens with matching registered fields',()=>{const a=route('composio','LIST_ITEMS',{fields:[{name:'page_token',type:'string'}]});assert.deepEqual(continuationParams(captureEvidence({nextPageToken:'next',items:[]}),a,{filter:'same'}),{filter:'same',page_token:'next'});assert.equal(continuationParams(captureEvidence({nextPageToken:'https://evil.example/x'}),a,{}),null);assert.equal(continuationParams(captureEvidence({nextPageToken:'next'}),a,{page_token:'next'}),null)});
+
+test('live Pinterest profile metadata is not mistaken for file content',()=>{const e=captureEvidence({data:{username:'private',account_type:'business'}});assert.equal(inspectRead(e,{title:'Check Pinterest access',instruction:'Read the connected Pinterest profile. Record only whether the authenticated request succeeded; omit profile values and content counts.'}).ok,true);assert.equal(inspectRead(captureEvidence({id:'file',title:'report'}),{title:'Read actual PDF contents',instruction:'Extract full text, omit unrelated values.'}).ok,false)});

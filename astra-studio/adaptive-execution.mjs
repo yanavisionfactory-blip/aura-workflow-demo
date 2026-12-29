@@ -51,7 +51,13 @@ function meaningful(v,key='',depth=0){
  if(typeof v==='string')return !!v.trim()&&!/^(?:ok|success|completed|true|\[redacted\]|\[truncated\])$/i.test(v.trim());
  return scalar(v)&&(!containers.test(key)||typeof v!=='boolean');
 }
-const contentDemand=x=>/\b(?:read|extract|transcribe|summari[sz]e|analy[sz]e|inspect|review)\b.{0,120}\b(?:contents?|body|full text|actual text|pages?|pdf|document|article|slides?|transcript|file contents?)\b/i.test(x);
+// Do not interpret a later negated instruction (e.g. "omit content
+// counts") or readiness/profile metadata check as requesting file bytes.
+const contentDemand=x=>String(x).split(/[.!?;\n]+/).some(line=>{
+ if(/\b(?:omit|exclude|without|do not|don't|no|never)\b[^,;]*\b(?:content|documents?|pages?|body|text|pdf|slides?)\b/i.test(line)&&!/\b(?:extract|read|retrieve)\s+(?:the\s+)?(?:actual|full|complete)\b/i.test(line))return false;
+ if(/\b(?:metadata|profile|account access|connection (?:check|status)|readiness|site[- ]list)\b/i.test(line)&&!/\b(?:full text|actual content|file contents?|document body|read actual)\b/i.test(line))return false;
+ return /\b(?:read|extract|transcribe|summari[sz]e|analy[sz]e|inspect|review)\b[^.!?;]{0,95}\b(?:contents?|body|full text|actual text|pages?|pdf|document|article|slides?|transcript|file contents?)\b/i.test(line);
+});
 function hasContent(v){
  let found=false;
  walk(v,o=>{for(const [k,x] of Object.entries(o)){if(/^(?:body|text|content|plaintext|plain_text|markdown|html|document|pages|slides|sections|paragraphs|values|rows|transcript|extracted[_-]?text)$/i.test(k)){

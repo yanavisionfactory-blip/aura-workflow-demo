@@ -96,7 +96,7 @@ export async function recoverRead({state,prepare,invoke,recheck,checkpoint=()=>{
     state.phase='preparing';checkpoint();
     const params=await prepare(recovery);
     const hash=fingerprint(params);
-    if(state.rejectedHash&&hash===state.rejectedHash)throw executionError('invalid_input');
+    if(state.rejectedHash&&hash===state.rejectedHash)throw executionError(state.recovery?.kind||'invalid_input');
     state.params=params;state.hash=hash;state.phase='prepared';checkpoint();
    }
    state.calls++;state.phase='dispatched';checkpoint();
