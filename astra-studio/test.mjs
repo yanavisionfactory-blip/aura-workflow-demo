@@ -231,19 +231,21 @@ test('Composio catalog chooses only managed OAuth, preserves Nango/other routes,
 });
 
 test('Composio exact managed link and approved tool execution are pinned to the user and account',async()=>{
- const {composioAccounts,openComposio,normalizeComposioTool,composioPayload,executeComposio}=await import('./composio.mjs');
+ const {composioAccounts,openComposio,completeComposio,normalizeComposioTool,composioPayload,executeComposio}=await import('./composio.mjs');
  const requests=[],owner='astra-studio-u-test';
  const cp=async(path,opt={})=>{const b=opt.body?JSON.parse(opt.body):null;requests.push({path,b,method:opt.method});
-  if(path.startsWith('/connected_accounts?')){assert.equal(new URL('https://test.example'+path).searchParams.get('user_ids'),owner);return {items:[{id:'ca_owned',user_id:owner,toolkit:{slug:'gmail'},status:'ACTIVE'},{id:'ca_other',user_id:'other',toolkit:{slug:'gmail'},status:'ACTIVE'},{id:'ca_pend',user_id:owner,toolkit:{slug:'gmail'},status:'INITIALIZING'}]}}
+  if(path.startsWith('/connected_accounts?')){assert.equal(new URL('https://test.example'+path).searchParams.get('user_ids'),owner);return {items:[{id:'ca_owned',user_id:owner,toolkit:{slug:'gmail'},auth_config:{id:'ac_managed'},status:'ACTIVE'},{id:'ca_other',user_id:'other',toolkit:{slug:'gmail'},status:'ACTIVE'},{id:'ca_pend',user_id:owner,toolkit:{slug:'gmail'},status:'INITIALIZING'}]}}
   if(path==='/tool_router/session'){assert.equal(b.user_id,owner);assert.deepEqual(b.toolkits.enable,['gmail']);assert.equal(b.instant,false);assert.equal(b.workbench.enable,false);assert.equal(b.proxy_execute.enable,false);return {session_id:'trs_1'}}
-  if(path.endsWith('/link')){assert.equal(b.toolkit,'gmail');return {redirect_url:'https://connect.composio.dev/link/test',connected_account_id:'ca_new'}}
+  if(path.startsWith('/auth_configs?'))return {items:[{id:'ac_custom',toolkit:{slug:'gmail'},auth_scheme:'OAUTH2',is_composio_managed:false},{id:'ac_wrong',toolkit:{slug:'canva'},auth_scheme:'OAUTH2',is_composio_managed:true},{id:'ac_managed',toolkit:{slug:'gmail'},auth_scheme:'OAUTH2',is_composio_managed:true}]};
+  if(path==='/connected_accounts/link'){assert.equal(b.auth_config_id,'ac_managed');assert.equal(b.user_id,owner);return {redirect_url:'https://connect.composio.dev/link/test',connected_account_id:'ca_new'}}
+  if(path==='/connected_accounts/complete_auth'){assert.equal(b.user_id,owner);assert.equal(b.session_uri,'one-time-test');return {connected_account_id:'ca_new',toolkit_slug:'gmail'}}
   if(path.endsWith('/execute')){assert.equal(b.tool_slug,'GMAIL_CREATE_LABEL');assert.equal(b.account,'ca_owned');assert.deepEqual(b.arguments,{name:'approved label'});return {result_type:'completed',data:{id:'label_1',name:'approved label'},log_id:'log_1'}}
   if(opt.method==='DELETE')return {};
   throw Error('Unexpected '+path);
  };
  const accounts=await composioAccounts(cp,owner);assert.equal(accounts.length,1);const a=accounts[0];
  await assert.rejects(()=>openComposio(cp,owner,{slug:'canva',managed:false},'https://example.com/'));
- const link=await openComposio(cp,owner,{slug:'gmail',managed:true},'https://example.com/');assert.equal(link.accountId,'ca_new');assert.match(link.url,/connect.composio.dev/);
+ const link=await openComposio(cp,owner,{slug:'gmail',managed:true},'https://example.com/');assert.equal(link.accountId,'ca_new');assert.match(link.url,/connect.composio.dev/);assert.equal(link.authConfigId,'ac_managed');assert.deepEqual(await completeComposio(cp,owner,{accountId:'ca_new',toolkit:'gmail'},'one-time-test'),{accountId:'ca_new',toolkit:'gmail'});await assert.rejects(()=>completeComposio(cp,owner,{accountId:'ca_wrong',toolkit:'gmail'},'one-time-test'));
  const raw={slug:'GMAIL_CREATE_LABEL',toolkit:{slug:'gmail'},input_parameters:{type:'object',properties:{name:{type:'string'}},required:['name']},tags:['writeHint']};
  const tool=normalizeComposioTool(raw,a);assert.ok(tool.write);assert.equal(tool.provider,'composio');
  assert.equal(normalizeComposioTool({...raw,slug:'GMAIL_LIST_LABELS',tags:['readOnlyHint']},a).write,false);
@@ -251,7 +253,7 @@ test('Composio exact managed link and approved tool execution are pinned to the 
  assert.throws(()=>composioPayload(tool,{name:'x',secret:'bad'}));assert.throws(()=>composioPayload(tool,{}));
  assert.equal(requests.filter(r=>r.path.endsWith('/execute')).length,0);
  const result=await executeComposio(cp,owner,tool,{name:'approved label'},a);assert.equal(result.result.id,'label_1');
- const pinned=requests.filter(r=>r.path==='/tool_router/session').at(-1).b;assert.deepEqual(pinned.connected_accounts,{gmail:['ca_owned']});assert.deepEqual(pinned.tools,{gmail:{enable:['GMAIL_CREATE_LABEL']}});
+ const pinned=requests.filter(r=>r.path==='/tool_router/session').at(-1).b;assert.deepEqual(pinned.connected_accounts,{gmail:['ca_owned']});assert.deepEqual(pinned.auth_configs,{gmail:'ac_managed'});assert.deepEqual(pinned.tools,{gmail:{enable:['GMAIL_CREATE_LABEL']}});
  await assert.rejects(()=>executeComposio(cp,owner,tool,{name:'x'},{...a,providerSlug:'slack'}));
  assert.equal(requests.filter(r=>r.path.endsWith('/execute')).length,1);
 });
@@ -271,9 +273,11 @@ test('marketplace OAuth filters split routes without duplication and preserve se
   const fetchOriginal=globalThis.fetch;
   globalThis.fetch=async(url,opt={})=>{
    const u=new URL(String(url));if(u.hostname==='backend.composio.dev'){
-    const body=JSON.parse(opt.body),reply=data=>new Response(JSON.stringify(data),{status:200});
-    if(u.pathname.endsWith('/tool_router/session')){assert.deepEqual(body.toolkits.enable,['gmail']);assert.ok(body.user_id.startsWith('astra-studio-u-'));return reply({session_id:'session_test'})}
-    if(u.pathname.endsWith('/session_test/link')){assert.equal(body.toolkit,'gmail');assert.equal(new URL(body.callback_url).origin,'https://astra.example.com');return reply({redirect_url:'https://connect.composio.dev/test',connected_account_id:'ca_test'})}
+    const body=opt.body?JSON.parse(opt.body):null,reply=data=>new Response(JSON.stringify(data),{status:200});
+    if(u.pathname.endsWith('/auth_configs')&&opt.method==='POST'){assert.equal(body.toolkit.slug,'gmail');assert.equal(body.auth_config.type,'use_composio_managed_auth');return reply({toolkit:{slug:'gmail'},auth_config:{id:'ac_test',auth_scheme:'OAUTH2',is_composio_managed:true}})}
+    if(u.pathname.endsWith('/auth_configs'))return reply({items:[]});
+    if(u.pathname.endsWith('/connected_accounts/link')){assert.equal(body.auth_config_id,'ac_test');assert.ok(body.user_id.startsWith('astra-studio-u-'));assert.equal(new URL(body.callback_url).origin,'https://astra.example.com');return reply({redirect_url:'https://connect.composio.dev/test',connected_account_id:'ca_test'})}
+    if(u.pathname.endsWith('/connected_accounts/complete_auth')){assert.ok(body.user_id.startsWith('astra-studio-u-'));assert.equal(body.session_uri,'test-callback-token');return reply({connected_account_id:'ca_test',toolkit_slug:'gmail'})}
    }
    return fetchOriginal(url,opt);
   };`);
@@ -292,7 +296,12 @@ test('marketplace OAuth filters split routes without duplication and preserve se
   assert.equal((await call('/api/catalog?auth=composio&q=Canva&category=Design')).data.entries[0].slug,'canva');
   assert.equal((await call('/api/catalog?auth=nango&q=Gmail')).data.total,0);
   const post=body=>fetch(base+'/api/connect',{method:'POST',headers:{cookie,'Content-Type':'application/json'},body:JSON.stringify(body)});
-  const route=await post({slug:'gmail'});assert.equal(route.status,200);assert.equal((await route.json()).provider,'composio');
+  const route=await post({slug:'gmail'});assert.equal(route.status,200);const linked=await route.json();assert.equal(linked.provider,'composio');
+  const complete=body=>fetch(base+'/api/connect/complete',{method:'POST',headers:{cookie,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  assert.equal((await complete({attempt:'a'.repeat(36),sessionUri:'test-callback-token'})).status,409);
+  assert.equal((await fetch(base+'/api/connect/complete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({attempt:linked.attempt,sessionUri:'test-callback-token'})})).status,401);
+  const verified=await complete({attempt:linked.attempt,sessionUri:'test-callback-token'});assert.equal(verified.status,200);assert.deepEqual(await verified.json(),{verified:true,accountId:'ca_test'});
+  assert.equal((await complete({attempt:linked.attempt,sessionUri:'test-callback-token'})).status,409);
   assert.equal((await post({slug:'gmail',provider:'nango'})).status,400);
   assert.equal((await post({slug:'gmail',integration:'other'})).status,400);
   const state=await (await fetch(base+'/api/state',{headers:{cookie}})).json();assert.equal(state.user.email,email);assert.ok(!Object.hasOwn(state,'model'));assert.ok(!Object.hasOwn(state,'providers'));

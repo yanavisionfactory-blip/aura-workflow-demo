@@ -98,6 +98,14 @@ button{font-weight:500;border-radius:8px;border-color:#ffffff14;background:var(-
 const $=s=>document.querySelector(s), app=$('#app'), overlay=$('#overlay');
 let state={},view='account',run=null,tab='monitor',draftPlan=[],catalog=[],connected=[],category='All tools',search='',loading=false,poll=null,lastApproval='',toastTimer,pollEpoch=0,monitorSince=0,marketNext=null,marketTotal=null,marketDynamic=false,marketError='',marketEpoch=0,marketTimer=null,marketLoading=false,marketCategories=new Set(),pendingConnection=null,connectionMessage='',connectionTimer=null,connectionChecking=false,connectionStarting=false;
 const MIN_MONITOR_MS=1800;
+// The one-time callback credential is kept in memory only and removed from
+// the address bar before any third-party script is loaded.
+let returnedConnection=null;
+if(String(location.hash||'').startsWith('#aura_connection=')){
+ try{returnedConnection=decodeURIComponent(location.hash.slice('#aura_connection='.length));}catch{}
+ window.history.replaceState(null,'','/');
+}
+
 let clerkClient=null,clerkConfig=null,clerkMounted=null,accountBootStage='config';let accountIntent=null,accountError='',demoEnabled=false;try{demoEnabled=sessionStorage.getItem('auraDemo')==='1';accountIntent=JSON.parse(sessionStorage.getItem('astraMarketIntent')||'null')}catch{}
 const e=t=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // Clerk's session cookie is available to same-origin requests even while
@@ -407,8 +415,16 @@ initializeAuth().catch(err=>{if(!clerkClient?.user&&!clerkClient?.session)throw 
  accountBootStage='workspace';
  const q=new URLSearchParams(location.search);
  if(q.has('auth_error')){accountError=q.get('auth_error');view='account';render();window.history.replaceState(null,'','/');return}
- if(!state.user){view=demoEnabled?'home':'account';render();return}
+ if(!state.user){if(returnedConnection){returnedConnection=null;accountError='Sign in to your AURA account, then start the app authorization again.';demoEnabled=false;recordPending(null)}view=demoEnabled?'home':'account';render();return}
  demoEnabled=false;try{sessionStorage.removeItem('auraDemo')}catch{}
+ if(returnedConnection){
+  let p;try{p=JSON.parse(sessionStorage.getItem('astraPendingConnection')||'null')}catch{}
+  const token=returnedConnection;returnedConnection=null;
+  if(p?.provider==='composio'&&Date.now()-p.created<900000){
+   try{const result=await api('/connect/complete',{attempt:p.attempt,sessionUri:token},{fresh:true});if(result.verified&&result.accountId===p.expectedAccountId){q.set('connect_return','success');q.set('connect_attempt',p.attempt)}else throw Error('Authorization did not match.');}
+   catch(err){q.set('connect_return','error');q.set('connect_attempt',p.attempt)}
+  }else{search='';view='market';connectionStatus('This connection attempt could not be restored. Start a new connection from Marketplace.');render();await loadCatalog();return;}
+ }
  if(await resumeConnection(q))return;
  const intent=accountIntent||((q.get('view')==='market')?{view:'market',slug:q.get('app'),search:q.get('app')||''}:null);
  accountIntent=null;try{sessionStorage.removeItem('astraMarketIntent')}catch{}

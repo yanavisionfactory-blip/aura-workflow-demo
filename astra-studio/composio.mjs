@@ -56,7 +56,7 @@ export async function composioAccounts(cp,user){
   if(!Array.isArray(d.items))throw Error('Composio account listing returned an invalid response.');
   for(const a of d.items){
    if(a.user_id!==user||a.status!=='ACTIVE'||a.is_disabled||a.auth_config?.is_disabled||a.experimental?.account_type&&a.experimental.account_type!=='PRIVATE'||!id.test(a.id)||!id.test(a.toolkit?.slug))continue;
-   list.push({provider:'composio',slug:a.toolkit.slug,providerSlug:a.toolkit.slug,configKey:a.toolkit.slug,name:a.toolkit.slug,id:a.id});
+   list.push({provider:'composio',slug:a.toolkit.slug,providerSlug:a.toolkit.slug,configKey:a.toolkit.slug,name:a.toolkit.slug,id:a.id,...(id.test(a.auth_config?.id||'')?{authConfigId:a.auth_config.id}:{})});
   }
   if(!d.next_cursor)return list;if(d.next_cursor===cursor)throw Error('Composio connection cursor repeated.');cursor=d.next_cursor;
  }
@@ -64,15 +64,40 @@ export async function composioAccounts(cp,user){
 }
 function sessionBody(user,slug,account,tool){
  if(!id.test(slug)||account&&!id.test(account.id)||tool&&!id.test(tool))throw Error('Invalid Composio session binding.');
- return {user_id:user,toolkits:{enable:[slug]},instant:false,manage_connections:{enable:!account,enable_connection_removal:false,enable_wait_for_connections:false},workbench:{enable:false,enable_proxy_execution:false},proxy_execute:{enable:false},...(account?{connected_accounts:{[slug]:[account.id]},multi_account:{enable:true,require_explicit_selection:true},tools:{[slug]:{enable:[tool]}}}:{})};
+ return {user_id:user,toolkits:{enable:[slug]},instant:false,manage_connections:{enable:!account,enable_connection_removal:false,enable_wait_for_connections:false},workbench:{enable:false,enable_proxy_execution:false},proxy_execute:{enable:false},...(account?{...(account.authConfigId?{auth_configs:{[slug]:account.authConfigId}}:{}),connected_accounts:{[slug]:[account.id]},multi_account:{enable:true,require_explicit_selection:true},tools:{[slug]:{enable:[tool]}}}:{})};
+}
+// Resolve a project-owned managed config before creating any link, rather
+// than allowing a router to select an unrelated custom OAuth client.
+const configFlights=new Map();
+async function managedConfig(cp,slug){
+ if(!id.test(slug))throw Error('Invalid app identifier.');
+ const valid=a=>a?.toolkit?.slug===slug&&a.is_composio_managed===true&&a.is_disabled!==true&&a.status!=='DISABLED'&&oauth(a.auth_scheme)&&id.test(a.id||'');
+ const name='AURA Studio - '+slug;
+ let cursor='';const rows=[];
+ for(let i=0;i<20;i++){
+  const d=await cp('/auth_configs?'+new URLSearchParams({toolkit_slug:slug,is_composio_managed:'true',show_disabled:'false',limit:'200',...(cursor?{cursor}:{})}));
+  if(!Array.isArray(d.items))throw Error('Could not verify the app authorization configuration.');
+  rows.push(...d.items.filter(valid));if(!d.next_cursor)break;if(d.next_cursor===cursor||i===19)throw Error('Invalid authorization configuration pagination.');cursor=d.next_cursor;
+ }
+ if(rows.length)return rows.sort((a,b)=>Number(b.name===name)-Number(a.name===name)||a.id.localeCompare(b.id))[0].id;
+ const d=await cp('/auth_configs',{method:'POST',body:JSON.stringify({toolkit:{slug},auth_config:{type:'use_composio_managed_auth',credentials:{},name}})});
+ const a={...d.auth_config,toolkit:d.toolkit};if(!valid(a))throw Error('The app did not confirm a managed OAuth configuration.');return a.id;
 }
 export async function openComposio(cp,user,toolkit,callback){
- if(!toolkit?.managed)throw Error('This toolkit has no verified Composio-managed OAuth.');
- const d=await cp('/tool_router/session',{method:'POST',body:JSON.stringify(sessionBody(user,toolkit.slug))});
- if(!id.test(d.session_id))throw Error('Composio did not confirm a scoped session.');
- const x=await cp('/tool_router/session/'+d.session_id+'/link',{method:'POST',body:JSON.stringify({toolkit:toolkit.slug,callback_url:callback})});
- const link=new URL(x.redirect_url);if(link.protocol!=='https:'||!(link.hostname==='composio.dev'||link.hostname.endsWith('.composio.dev'))||link.username||link.password)throw Error('Unexpected Composio authorization URL.');
- return {url:link.href,toolkit:toolkit.slug,accountId:id.test(x.connected_account_id)?x.connected_account_id:null};
+ if(!toolkit?.managed)throw Error('This app has no managed OAuth configuration.');
+ const slug=toolkit.slug;if(!configFlights.has(slug))configFlights.set(slug,managedConfig(cp,slug).finally(()=>configFlights.delete(slug)));
+ const authConfigId=await configFlights.get(slug);
+ const x=await cp('/connected_accounts/link',{method:'POST',body:JSON.stringify({auth_config_id:authConfigId,user_id:user,callback_url:callback})});
+ const link=new URL(x.redirect_url);if(link.protocol!=='https:'||!(link.hostname==='composio.dev'||link.hostname.endsWith('.composio.dev'))||link.username||link.password||!id.test(x.connected_account_id||''))throw Error('Unexpected app authorization response.');
+ return {url:link.href,toolkit:slug,authConfigId,accountId:x.connected_account_id};
+}
+export async function completeComposio(cp,user,attempt,sessionUri){
+ if(!id.test(attempt?.accountId||'')||!id.test(attempt?.toolkit||'')||typeof sessionUri!=='string'||sessionUri.length<8||sessionUri.length>4096||/[\x00-\x20\x7f]/.test(sessionUri))throw Error('Invalid or expired app authorization.');
+ // The provider, not the callback URL, verifies the exact project's user and
+ // consumes the one-time URI. No credentials ever enter AURA's client.
+ const d=await cp('/connected_accounts/complete_auth',{method:'POST',body:JSON.stringify({user_id:user,session_uri:sessionUri})});
+ if(d.connected_account_id!==attempt.accountId||d.toolkit_slug!==attempt.toolkit)throw Error('The returned authorization does not match this connection attempt.');
+ return {accountId:d.connected_account_id,toolkit:d.toolkit_slug};
 }
 // Normalize the actual provider schema. Freeform or complex/unknown schemas
 // are excluded rather than silently dropping required parameters.

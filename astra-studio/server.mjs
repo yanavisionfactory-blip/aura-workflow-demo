@@ -9,7 +9,7 @@ import {appEntry,normalizeAction,actionPayload,configuredProps,safeResult} from 
 import {scanRegistry,buildSearchIndex,verifySearchCoverage,auditCSV} from './catalog-audit.mjs';
 import {discoverNango,executeNango,nangoPayload} from './nango-tools.mjs';
 import {scanNango,reconcile} from './nango-audit.mjs';
-import {scanComposio,reconcileComposio,composioAccounts,openComposio,discoverComposio,executeComposio,composioPayload} from './composio.mjs';
+import {scanComposio,reconcileComposio,composioAccounts,openComposio,completeComposio,discoverComposio,executeComposio,composioPayload} from './composio.mjs';
 import {randomToken,hashValue,same,authorizationUrl,exchangeGoogleCode} from './auth.mjs';
 const dir=path.dirname(fileURLToPath(import.meta.url));
 const env=process.env;
@@ -551,6 +551,13 @@ const server=http.createServer(async(req,res)=>{
  try{
   const u=new URL(req.url,'http://localhost');const p=u.pathname,m=req.method;
   if(p==='/health')return json(res,200,{ok:true,service:'astra-studio'});
+  // No provider token is exchanged on a cross-site GET. Move the one-time
+  // session URI to a first-party fragment and remove it before loading Clerk.
+  if(p==='/oauth/verify'&&m==='GET'){
+   const token=u.searchParams.get('session_uri');
+   if(!origin||new URL(origin).host!==(req.headers['x-forwarded-host']||req.headers.host)||!token||token.length>4096||/[\x00-\x20\x7f]/.test(token))return redirect(res,'/?view=market&connect_error=expired');
+   return redirect(res,'/#aura_connection='+encodeURIComponent(token));
+  }
   if(p==='/nango-audit'&&m==='GET'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY'});return res.end(fs.readFileSync(path.join(dir,'nango-audit.html'),'utf8'))}
   if(p==='/catalog-audit'&&m==='GET'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY'});return res.end(auditFrontend)}
   if(p==='/'&&m==='GET'){if(clerkReady&&(req.headers['x-forwarded-host']||req.headers.host)!==new URL(origin).host){const target=new URL(origin);for(const name of ['view','app','connect_return','connect_attempt'])if(u.searchParams.has(name))target.searchParams.set(name,u.searchParams.get(name));return redirect(res,target.href)}res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY'});return res.end(frontend)}
@@ -673,6 +680,15 @@ const server=http.createServer(async(req,res)=>{
    if(!session.authenticated)throw Error('Sign in with Google to connect accounts.');
    return json(res,200,{integrations:await nangoIntegrations()});
   }
+  if(p==='/api/connect/complete'&&m==='POST'){
+   if(!session.authenticated)return json(res,401,{error:'Sign in to the same AURA account to finish the connection.'});
+   if(!cpReady)return json(res,503,{error:'App authorization is temporarily unavailable.'});
+   const b=await reqBody(req),key=typeof b.attempt==='string'?b.attempt:'',a=/^[a-f0-9-]{36}$/.test(key)?s.connectionAttempts?.[key]:null;
+   if(!a||a.created<Date.now()-900000||a.status!=='pending')return json(res,409,{error:'This connection attempt is missing, expired, or already used. Start again from Marketplace.'});
+   a.status='verifying';save(s);
+   try{const result=await completeComposio(cp,enduser(s),a,b.sessionUri);a.status='verified';save(s);return json(res,200,{verified:true,accountId:result.accountId});}
+   catch{a.status='failed';save(s);return json(res,409,{error:'The app could not verify this authorization. Retry from Marketplace with the same account, and check any permissions requested by the app.'});}
+  }
   if(p==='/api/connect'&&m==='POST'){
    if(!session.authenticated)return json(res,401,{error:'Sign in to your AURA account before connecting an application.'});
    const b=await reqBody(req),slug=clean(b.slug,160);
@@ -685,7 +701,10 @@ const server=http.createServer(async(req,res)=>{
    const toolkit=cpReady&&cpAudit?.complete?cpRoutes.get(slug):null;
    if(toolkit?.managed){
     const attempt=uuid(),callback=origin+'/?connect_return=success&connect_attempt='+attempt;
-    const result=await openComposio(cp,enduser(s),toolkit,callback);return json(res,200,{url:result.url,attempt,provider:'composio',integration:toolkit.slug,accountId:result.accountId});
+    const result=await openComposio(cp,enduser(s),toolkit,callback);
+    s.connectionAttempts=Object.fromEntries(Object.entries(s.connectionAttempts||{}).filter(([,a])=>a.created>Date.now()-900000));
+    s.connectionAttempts[attempt]={accountId:result.accountId,toolkit:toolkit.slug,authConfigId:result.authConfigId,created:Date.now(),status:'pending'};save(s);
+    return json(res,200,{url:result.url,attempt,provider:'composio',integration:toolkit.slug,accountId:result.accountId});
    }
    const options=nangoReady?eligibleNangoOptions(slug):[],preferred=nangoRows.get(slug)?.preferred;
    let selected=null;
