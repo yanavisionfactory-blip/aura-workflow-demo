@@ -1,6 +1,6 @@
 // Folder resolution and typed source handoff. Every ID originates in the
 // connected Drive response (or an explicit user-supplied Drive folder URL).
-import {executionError,assertConfirmed} from './execution-engine.mjs';
+import {executionError,assertConfirmed,fingerprint} from './execution-engine.mjs';
 export const DRIVE_MIME={folder:'application/vnd.google-apps.folder',pdf:'application/pdf',doc:'application/vnd.google-apps.document',slides:'application/vnd.google-apps.presentation',sheet:'application/vnd.google-apps.spreadsheet'};
 const id=v=>typeof v==='string'&&/^[\w-]{1,180}$/.test(v)?v:null;
 const normalize=v=>String(v||'').normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
@@ -34,7 +34,7 @@ export function driveItem(x){
  if(!x||typeof x!=='object')return null;
  const fileId=id(x.id||x.fileId||x.file_id||x.documentId||x.folderId),name=x.name??x.title, mime=x.mimeType??x.mime_type;
  if(!fileId||typeof name!=='string'||typeof mime!=='string'||!name.trim())return null;
- return {id:fileId,name:name.trim().slice(0,500),mimeType:mime,...(Array.isArray(x.parents??x.parent_ids)?{parents:(x.parents??x.parent_ids).filter(id)}:{})};
+ return {id:fileId,name:name.trim().slice(0,500),mimeType:mime,...(typeof x.trashed==='boolean'?{trashed:x.trashed}:{}),...(Array.isArray(x.parents??x.parent_ids)?{parents:(x.parents??x.parent_ids).filter(id)}:{})};
 }
 export function drivePage(raw){
  assertConfirmed(raw);
@@ -52,7 +52,7 @@ export async function listDriveComplete(request,{maxPages=8,parentId=null}={}){
  const files=new Map(),seen=new Set();let token=null;
  for(let i=0;i<maxPages;i++){
   const page=drivePage(await request(token));
-  for(const item of page.files){if(parentId&&(!item.parents||!item.parents.includes(parentId)))throw executionError('evidence_incomplete',{detail:'Drive did not verify this file belongs to the requested folder (outside or missing parent metadata).'});files.set(item.id,item)}
+  for(const item of page.files){if(item.trashed===true)continue;if(parentId&&(!item.parents||!item.parents.includes(parentId)))throw executionError('evidence_incomplete',{detail:'Drive did not verify this file belongs to the requested folder (outside or missing parent metadata).'});files.set(item.id,item)}
   if(!page.token)return [...files.values()];
   if(seen.has(page.token))break;seen.add(page.token);token=page.token;
  }
@@ -87,5 +87,20 @@ export function manifestTargets(manifest,step){
  if(!matches.length)return null;
  if(matches.length===1)return {kind:'one',type,file:matches[0]};
  const named=matches.filter(x=>normalize(step.title+' '+step.instruction).includes(normalize(x.name)));
- return named.length===1?{kind:'one',type,file:named[0]}:{kind:'multiple',type,files:matches};
+ return named.length===1?{kind:'one',type,file:named[0]}:{kind:type.conditional||type.plural?'collection':'multiple',type,files:matches};
+}
+
+// A plural/conditional source read must exhaust the verified collection. Persist
+// each complete file, keyed by manifest and account; never repeat finished reads.
+export async function readSourceCollection(target,state,account,read,checkpoint=()=>{}){
+ if(target?.kind!== 'collection'||!Array.isArray(target.files)||target.files.length>12)throw executionError('evidence_incomplete',{detail:'The source collection exceeds the current per-step file limit.'});
+ const binding=fingerprint([account,target.files.map(f=>[f.id,f.mimeType])]);
+ if(state.binding!==binding){state.binding=binding;state.files={};checkpoint()}
+ for(const file of target.files){
+  if(Object.hasOwn(state.files,file.id))continue;
+  const result=await read(file);
+  if(result?.fileId!==file.id||result?.complete!==true)throw executionError('evidence_incomplete');
+  Object.defineProperty(state.files,file.id,{value:result,enumerable:true,configurable:true,writable:true});checkpoint();
+ }
+ return target.files.map(f=>state.files[f.id]);
 }

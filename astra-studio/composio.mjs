@@ -214,7 +214,7 @@ export async function fixedDriveSearch(cp,user,account,query,title,{mimeType="ap
  if(k)args[k]=query;
  else{if(strictQuery)throw executionError('schema_changed');const name=['name','file_name','fileName','filename'].find(k=>props[k]?.type==='string');if(!name)throw executionError('schema_changed');args[name]=title}
  for(const k of ['page_size','pageSize','max_results','limit'])if(['integer','number'].includes(props[k]?.type))args[k]=25;
- if(props.fields?.type==='string')args.fields=strictQuery?'nextPageToken,incompleteSearch,files(id,name,mimeType,parents,webViewLink)':'nextPageToken,files(id,name,mimeType,webViewLink)';
+ if(props.fields?.type==='string')args.fields=strictQuery?'nextPageToken,incompleteSearch,files(id,name,mimeType,parents,trashed,webViewLink)':'nextPageToken,files(id,name,mimeType,webViewLink)';
  if(mimeType&&props.mime_type?.type==='string')args.mime_type=mimeType;
  if(pageToken){const k=['page_token','pageToken','next_page_token'].find(k=>props[k]?.type==='string');if(!k)throw executionError('schema_changed');args[k]=pageToken}
  for(const k of ['supports_all_drives','supportsAllDrives','include_items_from_all_drives','includeItemsFromAllDrives'])if(props[k]?.type==='boolean')args[k]=true;
@@ -228,7 +228,7 @@ export async function fixedDriveFolderList(cp,user,account,folderId,pageToken=nu
  const a=keys.map(k=>tools.find(x=>x.key===k&&!x.write)).find(Boolean);if(!a)throw executionError('schema_changed');
  const p=a.schema.properties,k=['folder_id','folderId','parent_id','parentId','id'].find(k=>p[k]?.type==='string');
  if(!k)throw executionError('schema_changed');const args={[k]:folderId};
- if(p.fields?.type==='string')args.fields='nextPageToken,incompleteSearch,files(id,name,mimeType,parents,webViewLink)';
+ if(p.fields?.type==='string')args.fields='nextPageToken,incompleteSearch,files(id,name,mimeType,parents,trashed,webViewLink)';
  for(const n of ['page_size','pageSize','limit','max_results'])if(['integer','number'].includes(p[n]?.type))args[n]=25;
  if(pageToken){const k=['page_token','pageToken','next_page_token'].find(k=>p[k]?.type==='string');if(!k)throw executionError('schema_changed');args[k]=pageToken}
  return executeComposio(cp,user,a,args,account,x=>x);

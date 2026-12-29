@@ -75,3 +75,14 @@ test('a located folder with two mixed-format sources is not a Google Docs title 
  await assert.rejects(listDriveComplete(async()=>({files:[],nextPageToken:'same'})),/pagination/);
  assert.equal(exactFolder([folder,{...folder,id:'folder-2'}],folder.name),null);
 });
+
+test('read every matching verified source, checkpoint by account and file, and never accept an incomplete read',async()=>{
+ const {DRIVE_MIME,manifestTargets,readSourceCollection,listDriveComplete}=await import('./drive-discovery.mjs');
+ const folderId='folder-a';const pdf=id=>({id,name:id+'.pdf',mimeType:DRIVE_MIME.pdf,parents:[folderId]});
+ const files=await listDriveComplete(async()=>({files:[pdf('a'),pdf('b'),{...pdf('trash'),trashed:true}]}),{parentId:folderId});assert.equal(files.length,2);
+ const target=manifestTargets({complete:true,files},{title:'Read any PDF sources'});assert.equal(target.kind,'collection');
+ const state={},account={id:'account-1',provider:'composio'},calls=[];
+ await assert.rejects(readSourceCollection(target,state,account,async f=>{calls.push(f.id);if(f.id==='b')throw Error('temporary');return {fileId:f.id,complete:true}}),/temporary/);
+ const results=await readSourceCollection(target,state,account,async f=>{calls.push(f.id);return {fileId:f.id,complete:true}});assert.deepEqual(calls,['a','b','b']);assert.equal(results.length,2);
+ await assert.rejects(readSourceCollection(target,state,{...account,id:'account-2'},async f=>({fileId:f.id,complete:false})),/incomplete/);
+});

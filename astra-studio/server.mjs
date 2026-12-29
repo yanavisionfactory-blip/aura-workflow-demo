@@ -1,4 +1,4 @@
-import {DRIVE_MIME,folderIntent,folderHint,driveFolderQuery,drivePage,driveItem,listDriveComplete,exactFolder,priorFolders,priorManifest,manifestTargets} from './drive-discovery.mjs';
+import {DRIVE_MIME,folderIntent,folderHint,driveFolderQuery,drivePage,driveItem,listDriveComplete,exactFolder,priorFolders,priorManifest,manifestTargets,readSourceCollection} from './drive-discovery.mjs';
 import {ADAPTIVE_VERSION,captureEvidence,inspectRead,evidencePaths,verdictSchema,acceptVerdict,safeRead,sameRoute,alternatives,receiptIdentity,verificationParams,checkWriteEvidence,recoveryEligible,approvedFingerprint,continuationParams,approvalMarker,readHandoffProof} from './adaptive-execution.mjs';
 import {boundedResponse,materializeSourcePdf,extractSourcePdf,sourceTextChunks,pdfReadIntent,localPageOcr,sourceDescriptorShape} from './source-reader.mjs';
 import {googleDocId,canvaId,resourceId,readDoc,readCanva,providerCanva,ownedCanvaMatch,canvaOwnedCandidates,completeCanvaListing,canvaReuseCandidate,canvaLink,docOutput,canvaOutput,validateDocumentDraft,matchesContent,createVerifiedDoc,editVerifiedDoc} from './artifact-verification.mjs';
@@ -516,7 +516,7 @@ async function alignReadOperation(s,r,step){
 }
 async function nativeDriveList(s,c,q,{title='',mimeType=null,parentId=null}={}){
  const proxyPage=pageToken=>{
-  const params={q,pageSize:'100',fields:'nextPageToken,incompleteSearch,files(id,name,mimeType,parents,webViewLink)',supportsAllDrives:'true',includeItemsFromAllDrives:'true',...(pageToken?{pageToken}:{})};
+  const params={q,pageSize:'100',fields:'nextPageToken,incompleteSearch,files(id,name,mimeType,parents,trashed,webViewLink)',supportsAllDrives:'true',includeItemsFromAllDrives:'true',...(pageToken?{pageToken}:{})};
   return fileProxy(s,c,'https://www.googleapis.com/drive/v3/files?'+new URLSearchParams(params),'GET');
  };
  const routes=c.provider==='composio'?(parentId?[
@@ -555,7 +555,7 @@ async function nativeDriveFolder(s,r,step,a,c){
  const folder=await resolveDriveFolder(s,r,step,c);
  if(a.nativeKind==='drive_folder_find')return {title:folder.name,body:'Found the requested Drive folder.',verified:true,provider:c.provider,data:{folder}};
  const manifest=await nativeDriveList(s,c,driveFolderQuery({folderId:folder.id}),{parentId:folder.id});
- const data={folder,folderManifest:{folderId:folder.id,complete:true,membershipVerified:true,files:manifest}};
+ const data={folder,folderManifest:{folderId:folder.id,complete:true,membershipVerified:true,trashFilterVersion:1,files:manifest}};
  console.info(JSON.stringify({event:'drive_folder_inventory_verified',route:c.provider,files:manifest.length}));
  event(s,r,'Resolved actual files from the verified folder, including their file types.','recovery');
  return {title:'Project sources identified',body:manifest.length?manifest.map(x=>x.name).join('\n'):'The verified folder is empty.',verified:true,provider:c.provider,verificationLevel:'folder_inventory',data};
@@ -1324,6 +1324,23 @@ async function prepare(s,r,step){
  }
  if(r.live&&source?.kind==='multiple'&&['pdf','doc'].includes(source.type.type)&&readIntent(step))throw executionError('grounding_required',{detail:'Multiple files of the requested type are present. Specify which file to read or give each source its own read step; AURA will not silently omit a file.'});
  let c=null;if(r.live&&action.slug){c=await connectionFor(s,action.slug,step.provider,step.connectionId,action.type==='dynamic',action.configKey);step.provider=c.provider;step.connectionId=c.id;step.connectionRequired=false;step.accountSelectionRequired=false;event(s,r,'Verified connection for '+action.tool);}
+ if(r.live&&c&&source?.kind==='collection'&&['pdf','doc'].includes(source.type.type)&&readIntent(step)&&!step.writeIntent){
+  const state=step.folderReadCheckpoint||{};step.folderReadCheckpoint=state;save(s);
+  const outputs=await readSourceCollection(source,state,accountBinding(c),async file=>{
+   event(s,r,'Reading another matching source from the verified folder.','recovery');
+   if(source.type.type==='pdf'){
+    const data=await readDrivePdf(s,r,step,c,file.id);
+    if(data.coverage?.complete!==true)throw executionError('evidence_incomplete');
+    const summary=await summarizeSource(s,r,step,file.name,data.pages.map(p=>'Page '+p.page+'\n'+p.text).join('\n\n'));
+    return {fileId:file.id,title:file.name,complete:true,data,summary};
+   }
+   const data=await readDoc((method,u,body)=>fileProxy(s,c,u,method,body),file.id);
+   if(data.clipped)throw executionError('evidence_incomplete');
+   return {fileId:file.id,title:file.name,complete:true,data,summary:await summarizeSource(s,r,step,file.name,data.content)};
+  },()=>save(s));
+  event(s,r,'Read and checked every matching source file in the verified folder.','success');
+  return {title:'Read '+outputs.length+' '+(source.type.type==='pdf'?'PDF':'Google Docs')+' sources',body:outputs.map(x=>x.title+'\n'+x.summary.body).join('\n\n'),provider:c.provider,verified:true,verificationLevel:'source_content',sourceCoverage:{files:outputs.length,complete:true},data:{sources:outputs}};
+ }
  if(r.live&&c&&action.provider==='aura_ai'){
   reserveModel(s);
   const strip=(value,depth=0)=>{if(depth>10)return null;if(Array.isArray(value))return value.map(v=>strip(v,depth+1));if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([k])=>!/api.?key|password|secret|authorization|cookie|(?:access|refresh|session).?token|credential/i.test(k)).map(([k,v])=>[k,strip(v,depth+1)]));return value};
@@ -2180,7 +2197,7 @@ const server=http.createServer(async(req,res)=>{
     }
     // A previously reported inventory without independently matched parent IDs is
     // not sufficient evidence. Restore only that read, before dependent work.
-    const staleInventory=r.steps.slice(0,r.steps.indexOf(step)).find(x=>x.status==='completed'&&x.output?.data?.folderManifest&&!x.output.data.folderManifest.membershipVerified);
+    const staleInventory=r.steps.slice(0,r.steps.indexOf(step)).find(x=>x.status==='completed'&&x.output?.data?.folderManifest&&(!x.output.data.folderManifest.membershipVerified||x.output.data.folderManifest.trashFilterVersion!==1));
     if(staleInventory&&!staleInventory.writeIntent&&!r.steps.slice(r.steps.indexOf(staleInventory)+1).some(x=>x.writeIntent&&x.writeIntent.state!=='queued')){
      staleInventory.status='pending';delete staleInventory.output;delete staleInventory.readCheckpoint;event(s,r,'Rechecking the folder inventory against original parent-folder IDs before reading any source.','recovery');
     }
