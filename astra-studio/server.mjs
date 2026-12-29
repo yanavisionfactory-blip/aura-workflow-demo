@@ -757,13 +757,35 @@ async function docsSearchExact(s,c,title){
  return r.files.filter(x=>(x.name||x.title)===title).map(x=>resourceId(x.id||x.documentId||x.document_id)).filter(Boolean);
 }
 async function docBatch(s,c,id,body){
+ const expected=body?.writeControl?.requiredRevisionId;
+ if(!expected||!Array.isArray(body.requests)||body.requests.some(x=>Object.keys(x).some(k=>!['insertText','deleteContentRange'].includes(k))))throw executionError('invalid_input');
+ // Refresh the exact source before selecting the registered tool adapter.
+ const current=await readDoc((method,url,body)=>fileProxy(s,c,url,method,body),id);
+ if(!current.editable||current.revisionId!==expected)throw executionError('invalid_input',{detail:'The document changed. Refresh before saving.'});
+ const original=current.content.endsWith('\n')?current.content.slice(0,-1):current.content;
+ let next=original;
+ for(const r of body.requests){
+  if(r.deleteContentRange){const {startIndex,endIndex}=r.deleteContentRange.range;if(startIndex<1||endIndex>next.length+1||endIndex<startIndex)throw executionError('invalid_input');next=next.slice(0,startIndex-1)+next.slice(endIndex-1)}
+  if(r.insertText){const {index}=r.insertText.location;if(index<1||index>next.length+1)throw executionError('invalid_input');next=next.slice(0,index-1)+r.insertText.text+next.slice(index-1)}
+ }
  return fixedDoc(s,c,'GOOGLEDOCS_UPDATE_EXISTING_DOCUMENT',p=>{
   const args=documentFields(p,id),key=['editDocs','edit_docs','body'].find(k=>Object.hasOwn(p,k));
-  // Only permit the revision-guarded Google request when the registered
-  // tool explicitly accepts that field. Never substitute blind overwrite.
   if(!key)throw executionError('schema_changed',{detail:'Open the native Google Docs editor to save this change.'});
-  const schema=p[key];if(schema?.properties&&!Object.hasOwn(schema.properties,'writeControl')&&schema.additionalProperties!==true)throw executionError('schema_changed',{detail:'The connected app does not support revision-guarded edits. Open Google Docs to edit safely.'});
-  if(!body?.writeControl?.requiredRevisionId||!Array.isArray(body.requests)||body.requests.some(x=>Object.keys(x).some(k=>!['insertText','deleteContentRange'].includes(k))))throw executionError('invalid_input');
+  const schema=p[key],guard=['writeControl','write_control'].find(k=>Object.hasOwn(p,k));
+  if(schema?.type==='array'||key==='edit_docs'&&schema?.type!=='object'){
+   if(guard)return {...args,[key]:body.requests,[guard]:body.writeControl};
+   // The registered action has no revision-guard parameter. Use a unique,
+   // case-sensitive content match (not position or document-wide overwrite),
+   // preserving concurrent changes outside that occurrence. Read back after.
+   let prefix=0,suffix=0;while(prefix<original.length&&prefix<next.length&&original[prefix]===next[prefix])prefix++;
+   while(suffix<original.length-prefix&&suffix<next.length-prefix&&original[original.length-1-suffix]===next[next.length-1-suffix])suffix++;
+   let start=original.lastIndexOf('\n',Math.max(0,prefix-1))+1,end=original.indexOf('\n',original.length-suffix);if(end<0)end=original.length;
+   let match=original.slice(start,end),replace=next.slice(start,next.length-(original.length-end));
+   if(!match||original.indexOf(match)!==original.lastIndexOf(match)){match=original;replace=next}
+   if(!match||match.includes('\n'))throw executionError('schema_changed',{detail:'This edit spans multiple paragraphs. Open Google Docs to edit the original safely.'});
+   return {...args,[key]:[{replaceAllText:{containsText:{text:match,matchCase:true},replaceText:replace}}]};
+  }
+  if(schema?.properties&&!Object.hasOwn(schema.properties,'writeControl')&&schema.additionalProperties!==true)throw executionError('schema_changed',{detail:'The connected app does not support revision-guarded edits. Open Google Docs to edit safely.'});
   return {...args,[key]:body};
  });
 }
