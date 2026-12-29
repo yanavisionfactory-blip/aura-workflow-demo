@@ -1387,3 +1387,20 @@ test('Canva edit adapter confirms the exact draft on the returned native page ev
  assert.equal(result.edit_operation_results[0].status,'success');
  await assert.rejects(adapter('perform-editing-operations',{transaction_id:'tx',page_index:1,operations:[{type:'replace_text',element_id:'target',text:'not changed'}]}));
 });
+test('Drive session uploads exact multipart PDF bytes to the pinned account with preallocated resource ID',async()=>{
+ const {fixedDrivePdfSession}=await import('./composio.mjs');
+ const id='reserved_file_12345',bytes=Buffer.from('%PDF-1.7\nTest\n%%EOF');let sent=0;
+ const cp=async(route,opt)=>{
+  const b=opt.body?JSON.parse(opt.body):null;
+  if(route==='/tool_router/session'){assert.deepEqual(b.connected_accounts,{googledrive:['account_test']});assert.equal(b.proxy_execute.enable,true);assert.equal(b.manage_connections.enable,false);return {session_id:'session_test'}}
+  if(opt.method==='DELETE')return {};
+  assert.equal(route,'/tool_router/session/session_test/proxy_execute');
+  assert.equal(b.toolkit_slug,'googledrive');
+  if(b.method==='GET')return {status:200,data:{ids:[id]}};
+  assert.equal(b.endpoint.split('?')[0],'https://www.googleapis.com/upload/drive/v3/files');
+  const payload=Buffer.from(b.binary_body.base64,'base64');assert.ok(payload.includes(bytes));assert.ok(payload.includes(id));assert.ok(payload.includes('Report.pdf'));assert.ok(b.binary_body.content_type.startsWith('multipart/related; boundary='));
+  sent++;return {status:200,data:{id}};
+ };
+ const route=await fixedDrivePdfSession(cp,'user_test',{provider:'composio',providerSlug:'googledrive',id:'account_test'});
+ const reserved=await route.reserve();assert.deepEqual(await route.create({bytes},{name:'Report.pdf',folderId:'root'},reserved),{id});assert.equal(sent,1);await route.close();
+});

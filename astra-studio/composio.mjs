@@ -379,3 +379,36 @@ export async function readGroundedSpreadsheet({a,account,params,goal,previous=[]
  else for(const range of ranges)groups.push(...await execute(a,{...base,range},account,boundedCells));
  return compactCells(groups,{partial,rangeCount:ranges.length,worksheetCount:tabs.length,limits:broad?'Up to 12 visible worksheets, first 200 rows and 40 columns per worksheet.':'User-selected ranges only.'});
 }
+
+// A dedicated, short-lived Drive session. Native proxy permission is enabled
+// only within this server-owned session bound to the caller's exact account;
+// no arbitrary endpoint or model/HTTP client can access this adapter.
+export async function fixedDrivePdfSession(cp,user,account){
+ if(account?.provider!=='composio'||account.providerSlug!=='googledrive')throw executionError('connection_required');
+ const config={...sessionBody(user,'googledrive',account,'GOOGLEDRIVE_CREATE_FILE'),proxy_execute:{enable:true}};
+ const session=await cp('/tool_router/session',{method:'POST',body:JSON.stringify(config)});
+ if(!id.test(session.session_id))throw executionError('unconfirmed');
+ const route='/tool_router/session/'+session.session_id;
+ const proxy=async(request)=>{
+  const response=await cp(route+'/proxy_execute',{method:'POST',timeout:90000,body:JSON.stringify({toolkit_slug:'googledrive',...request})});
+  assertConfirmed(response);
+  const status=Number(response.status??response.status_code??response.data?.status??response.data?.status_code);
+  if(status>=400)throw classifyFailure({providerStatus:status,error:response.data});
+  return response.data??response;
+ };
+ const validId=x=>typeof x==='string'&&/^[\w-]{10,200}$/.test(x);
+ const endpoint='https://www.googleapis.com/drive/v3/files/';
+ return {
+  reserve:async()=>{const d=await proxy({method:'GET',endpoint:'https://www.googleapis.com/drive/v3/files/generateIds?count=1&space=drive&type=files'});const result=d?.ids?.[0]||d?.data?.ids?.[0];if(!validId(result))throw executionError('unconfirmed');return result;},
+  create:async(file,dest,resource)=>{
+   if(!validId(resource)||!Buffer.isBuffer(file.bytes)||file.bytes.length>5*1024*1024||!/^[-a-zA-Z0-9 ._]{1,100}\.pdf$/i.test(dest.name)||dest.folderId!=='root'&&!validId(dest.folderId))throw executionError('invalid_input');
+   const boundary='aura_'+crypto.randomBytes(24).toString('hex');
+   const metadata=JSON.stringify({id:resource,name:dest.name,mimeType:'application/pdf',parents:[dest.folderId]});
+   const multipart=Buffer.concat([Buffer.from('--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+metadata+'\r\n--'+boundary+'\r\nContent-Type: application/pdf\r\n\r\n'),file.bytes,Buffer.from('\r\n--'+boundary+'--\r\n')]);
+   const out=await proxy({method:'POST',endpoint:'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,mimeType,size,parents,webViewLink',binary_body:{base64:multipart.toString('base64'),content_type:'multipart/related; boundary='+boundary}});
+   const resourceId=out?.id??out?.data?.id;if(resourceId!==resource)throw executionError('unconfirmed');return {id:resource};
+  },
+  metadata:async(resource)=>{if(resource!=='root'&&!validId(resource))throw executionError('invalid_input');return proxy({method:'GET',endpoint:endpoint+encodeURIComponent(resource)+'?fields=id,name,mimeType,size,parents,trashed,sha256Checksum&supportsAllDrives=true'})},
+  close:async()=>{try{await cp(route,{method:'DELETE'})}catch{}}
+ };
+}

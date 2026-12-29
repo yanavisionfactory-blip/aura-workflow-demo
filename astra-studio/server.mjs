@@ -28,7 +28,7 @@ import {appEntry,normalizeAction,actionPayload,configuredProps,safeResult,safeVa
 import {scanRegistry,buildSearchIndex,verifySearchCoverage,auditCSV} from './catalog-audit.mjs';
 import {discoverNango,executeNango,nangoPayload,getNangoCatalogAction} from './nango-tools.mjs';
 import {scanNango,reconcile} from './nango-audit.mjs';
-import {scanComposio,reconcileComposio,composioAccounts,openComposio,openExactComposioLink,fixedCanvaMcpTool,completeComposio,discoverComposio,executeComposio,composioPayload,providerFailure,isSpreadsheetRead,spreadsheetContentIntent,matchingSpreadsheetValueAction,spreadsheetHandoff,spreadsheetBroadRead,readGroundedSpreadsheet,fixedDocsTool,fixedDriveSearch,fixedDriveFolderList} from './composio.mjs';
+import {scanComposio,reconcileComposio,composioAccounts,openComposio,openExactComposioLink,fixedCanvaMcpTool,completeComposio,discoverComposio,executeComposio,composioPayload,providerFailure,isSpreadsheetRead,spreadsheetContentIntent,matchingSpreadsheetValueAction,spreadsheetHandoff,spreadsheetBroadRead,readGroundedSpreadsheet,fixedDocsTool,fixedDriveSearch,fixedDriveFolderList,fixedDrivePdfSession} from './composio.mjs';
 import {randomToken,hashValue,same,authorizationUrl,exchangeGoogleCode} from './auth.mjs';
 const dir=path.dirname(fileURLToPath(import.meta.url));
 const env=process.env;
@@ -735,42 +735,31 @@ async function registeredDriveSource(s,c,key,id,direct=false){
 }
 async function uploadVerifiedDrive(s,c,file,destination,state,checkpoint){
  if(c.provider!=='composio'||!matchSlug(c,'google_drive'))throw executionError('connection_required');
- const available=await discoverComposio(cp,c,['GOOGLEDRIVE_CREATE_FILE','GOOGLEDRIVE_UPLOAD_FILE']);
- const tool=available.find(a=>a.key==='GOOGLEDRIVE_CREATE_FILE'&&a.write&&a.schema?.properties?.file_to_upload&&a.schema?.properties?.parents&&a.schema?.properties?.name)||available.find(a=>a.key==='GOOGLEDRIVE_UPLOAD_FILE'&&a.write&&a.schema?.properties?.file_to_upload&&(a.schema?.properties?.parents||a.schema?.properties?.parent_id));
- if(!tool)throw executionError('schema_changed',{detail:'This Drive connection does not expose a file upload with a verifiable destination.'});
- const props=tool.schema.properties;
- return saveDrivePdf({file,destination,state,checkpoint,findExisting:async p=>{
+ let native;
+ // Use Composio's documented account-scoped session binary API rather than
+ // its denied legacy file staging route. No additional project key required.
+ try{
+ return await saveDrivePdf({file,destination,state,checkpoint,findExisting:async p=>{
   const q="trashed = false and mimeType = 'application/pdf' and name = '"+p.name+"' and '"+p.folderId+"' in parents";
   const found=await nativeDriveList(s,c,q,{title:p.name,mimeType:'application/pdf'});
   return found.filter(x=>x.name===p.name&&x.mimeType==='application/pdf'&&x.trashed!==true).map(x=>x.id);
  },stage:async(f,p)=>{
-  let d;try{d=await external('https://backend.composio.dev/api/v3/files/upload/request',{method:'POST',redirect:'error',headers:{'x-api-key':env.COMPOSIO_API_KEY},body:JSON.stringify({toolkit_slug:'googledrive',tool_slug:tool.key,filename:p.name,mimetype:'application/pdf',md5:crypto.createHash('md5').update(f.bytes).digest('hex')})})}
-  catch(e){const f=classifyFailure(e);console.info('drive_delivery_stage_permission '+f.failureKind+' '+(f.providerStatus||0));if(f.failureKind==='authorization')throw executionError('authorization',{status:f.providerStatus,detail:'AURA’s file transfer service is not authorized to upload the PDF. No file was created in Drive.'});throw f}
-  const result=d.data||d;
-  const u=new URL(result.presigned_url||result.presignedUrl||result.upload_url),host=u.hostname;
-  if(u.protocol!=='https:'||u.username||u.password||u.port||!(/^[a-z0-9.-]+\.r2\.cloudflarestorage\.com$/.test(host)||/^[a-z0-9.-]+\.amazonaws\.com$/.test(host)))throw executionError('invalid_input');
-  const key=result.key||result.s3key||result.s3_key;if(typeof key!=='string'||!key.length||key.length>2000)throw executionError('unconfirmed');
-  const response=await fetch(u,{method:'PUT',headers:{'Content-Type':'application/pdf'},body:f.bytes,redirect:'error',signal:AbortSignal.timeout(90000)});
-  if(!response.ok)throw executionError('transient');
-  return {s3key:key,name:p.name,mimetype:'application/pdf'};
+  try{native=await fixedDrivePdfSession(cp,enduser(s),c);const reserved=await native.reserve();state.reservedId=reserved;checkpoint(state);return {reserved}}
+  catch(e){const f=classifyFailure(e);console.info('drive_delivery_session_preflight '+f.failureKind+' '+(f.providerStatus||0));throw f}
  },create:async(staged,p)=>{
-  const args={file_to_upload:staged};
-  if(props.name)args.name=p.name;
-  if(props.parents)args.parents=[p.folderId];else if(props.parent_id)args.parent_id=p.folderId;
-  if(props.mimeType)args.mimeType='application/pdf';if(props.mime_type)args.mime_type='application/pdf';if(props.fields)args.fields='id,name,mimeType,size,parents,webViewLink';
-  let out;try{out=await cp('/tools/execute/'+tool.key,{method:'POST',timeout:90000,body:JSON.stringify({connected_account_id:c.id,user_id:enduser(s),version:'latest',arguments:composioPayload(tool,args)})});assertConfirmed(out);if(out.successful!==true||!out.data)throw executionError('unconfirmed');return out.data}
-  catch(e){const f=classifyFailure(e);console.info('drive_delivery_create '+f.failureKind+' '+(f.providerStatus||0));throw f}
+  try{return await native.create(file,p,staged.reserved)}catch(e){const f=classifyFailure(e);console.info('drive_delivery_session_create '+f.failureKind+' '+(f.providerStatus||0));throw f}
  },read:async id=>{
-  const list=await discoverComposio(cp,c,['GOOGLEDRIVE_GET_FILE']),get=list.find(a=>a.key==='GOOGLEDRIVE_GET_FILE'&&!a.write);
-  if(!get)throw executionError('schema_changed');
-  const gp=get.schema.properties,key=['file_id','fileId','id'].find(k=>gp[k]?.type==='string');
-  if(!key)throw executionError('schema_changed');
-  const metadata=async target=>{const args={[key]:target};if(gp.fields)args.fields='id,name,mimeType,size,parents,trashed';const response=await cp('/tools/execute/'+get.key,{method:'POST',timeout:90000,body:JSON.stringify({connected_account_id:c.id,user_id:enduser(s),version:'latest',arguments:composioPayload(get,args)})});assertConfirmed(response);const candidates=[response.data,response.data?.file,response.data?.data,response.data?.response_data,response.data?.data?.file,response.data?.result];return candidates.find(x=>x?.id&&(target==='root'||x.id===target))||null};
-  const actual=await metadata(id),parent=destination.folderId==='root'?(await metadata('root'))?.id:destination.folderId;
+  if(!native)native=await fixedDrivePdfSession(cp,enduser(s),c);
+  const normalized=x=>[x,x?.data,x?.file,x?.data?.file,x?.response_data].find(d=>d?.id);
+  const actual=normalized(await native.metadata(id)),parent=destination.folderId==='root'?normalized(await native.metadata('root'))?.id:destination.folderId;
   if(!actual||actual.id!==id||actual.name!==destination.name||actual.mimeType!=='application/pdf'||actual.trashed===true||Number(actual.size)!==file.size||!parent||!actual.parents?.includes(parent))throw executionError('unconfirmed',{detail:'Drive did not confirm the intended filename, PDF format, size and destination.'});
+  // Google returns SHA-256 for binary files. It independently proves exact
+  // content without another transfer, and mismatch is never accepted.
+  if(typeof actual.sha256Checksum==='string'&&actual.sha256Checksum.toLowerCase()===file.id)return file.bytes;
   for(const direct of [false,true])try{return (await materializeSourcePdf(await registeredDriveSource(s,c,'GOOGLEDRIVE_DOWNLOAD_FILE',id,direct))).bytes}catch{}
   return (await materializeSourcePdf(await drivePdfProxy(s,c,id))).bytes;
  }});
+ }finally{await native?.close()}
 }
 async function drivePdfProxy(s,c,id){
  const endpoint='https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(id)+'?alt=media&supportsAllDrives=true';let response;
@@ -1582,7 +1571,7 @@ function finishRecoveredArtifact(s,r,step,output){
 async function reconcileDispatchedArtifact(s,r,step,nativeLink=null){
  const a=operation(step.op,r.registry);
  if(!r.live||step.status!=='uncertain'||!a)return false;
- if(a.nativeKind==='drive_pdf_save'&&step.driveDeliveryState?.fileId){
+ if(a.nativeKind==='drive_pdf_save'&&(step.driveDeliveryState?.fileId||step.driveDeliveryState?.reservedId)){
   const c=await connectionFor(s,a.slug,step.provider,step.connectionId,true,a.configKey);
   const artifact=await uploadVerifiedDrive(s,c,loadPdf(DATA,s.id,step.drivePdfRef),step.preview,step.driveDeliveryState,()=>save(s));
   finishRecoveredArtifact(s,r,step,{verified:true,verificationLevel:'readback',provider:c.provider,artifact,summary:'PDF saved and verified in Google Drive.'});return true;

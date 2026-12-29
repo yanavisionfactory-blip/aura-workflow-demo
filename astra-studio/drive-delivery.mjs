@@ -37,7 +37,8 @@ export function validDelivery(p){
 export async function saveDrivePdf({file,destination,stage,create,read,findExisting,checkpoint,state={}}){
  const p=validDelivery(destination),digest=crypto.createHash('sha256').update(file.bytes).digest('hex');
  if(digest!==file.id||file.bytes.length!==file.size)throw fail('The original PDF bytes could not be verified.');
- if(state.fileId){
+ if(state.fileId||state.dispatched&&state.reservedId){
+  if(!state.fileId)state.fileId=state.reservedId;
   if(state.digest!==digest||state.name!==p.name||state.folderId!==p.folderId)throw fail('The previous delivery must be verified before changing it.');
  }else{
   if(findExisting){
