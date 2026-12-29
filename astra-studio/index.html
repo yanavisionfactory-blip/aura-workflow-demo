@@ -324,6 +324,7 @@ function updateConnected(r){if(!r.errors?.length)connected=r.list||[];else conne
 
 function creditInfo(balance=state.credits){
  if(!state.user||!balance)return '';
+ if(balance.unlimited)return '<div class="credit-balance"><span>Founder access · No AURA workflow quota</span></div>';
  if(balance.unavailable)return '<p class="subtle">Credit balance is temporarily unavailable.</p>';
  return '<div class="credit-balance"><strong>'+e(balance.available)+' credits available</strong><span>'+e(balance.founder?'Testing allowance':'Daily pilot credits')+' · replenishes '+e(new Date(balance.refillAt).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}))+'</span></div>';
 }
@@ -331,8 +332,9 @@ function planCreditInfo(){
  if(!run?.live)return '';
  const balance=run.creditBalance||state.credits;
  if(!balance||balance.unavailable)return '<div class="callout">Your credit balance is temporarily unavailable. Try again shortly.</div>';
+ if(balance.unlimited)return '<div class="workflow-credit-quote"><strong>Founder access</strong><p class="subtle">No AURA credit charge or workflow allowance limit.</p></div>';
  const price=2+2*draftPlan.length+draftPlan.filter(x=>isWrite(x.op)).length;
- return '<div class="workflow-credit-quote"><div><strong>Workflow cost: '+price+' credits</strong><span>'+e(balance.available)+' available</span></div><p class="subtle">Execution capacity is reserved before starting. Automatic retries and repairs are included at no extra credit cost.</p>'+(price>balance.available?'<p class="error">You need '+(price-balance.available)+' more credits. Your plan will be kept until your daily allowance replenishes.</p>':'')+'</div>';
+ return '<div class="workflow-credit-quote"><div><strong>Workflow cost: '+price+' credits</strong><span>'+e(balance.available)+' available</span></div><p class="subtle">Automatic retries and repairs are included. Workflows queue automatically if execution is busy.</p>'+(price>balance.available?'<p class="error">You need '+(price-balance.available)+' more credits. Your plan will be kept until your daily allowance replenishes.</p>':'')+'</div>';
 }
 function applyRunBalance(value){if(value?.creditBalance)state.credits=value.creditBalance}
 function home(){
@@ -561,7 +563,7 @@ function actualArtifact(s){
  const hasActual=!!a.verifiedAt,ed=artifactEdits.get(artifactKey(s));
  const link=typeof a.link==='string'&&/^https:\/\/(?:docs\.google\.com\/document\/d\/|(?:www\.)?canva\.com\/(?:design|d)\/)/.test(a.link)?'<a class="secondary" href="'+e(a.link)+'" target="_blank" rel="noopener noreferrer">'+(isDoc?'Open in Google Docs':'Open in Canva')+' ↗</a>':'';
  return '<div class="artifact-view"><div class="artifact-head"><div><div class="artifact-verified">'+(hasActual?'✓ Verified in '+(isDoc?'Google Docs':'Canva'):'Saved link')+'</div><h3>'+e(a.title||s.title)+'</h3></div><div class="artifact-toolbar">'+link+'<button class="secondary" data-artifact-refresh="'+id+'">Refresh</button></div></div>'+
- (isDoc&&hasActual?'<div class="artifact-paper"><h2>'+e(a.title)+'</h2>'+(ed?'<textarea data-artifact-text="'+id+'">'+e(ed.body)+'</textarea>':'<pre>'+e(a.text||'')+'</pre>')+'</div>':isDesign&&hasActual?'<div class="artifact-image"><img alt="Actual Canva design thumbnail" src="'+e(a.thumbnail)+'" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span hidden style="padding:20px">Preview unavailable. Open the real design in Canva.</span></div>':'')+
+ (isDoc&&hasActual?'<div class="artifact-paper"><h2>'+e(a.title)+'</h2>'+(ed?'<textarea data-artifact-text="'+id+'">'+e(ed.body)+'</textarea>':'<pre>'+e(a.text||'')+'</pre>')+'</div>':isDesign&&hasActual?'<div class="artifact-image" data-preview-url="'+e(a.thumbnail)+'"><img alt="Actual Canva design" hidden><span style="padding:20px">Loading the actual Canva design…</span></div>':'')+
  (isDoc&&hasActual&&a.editable?(ed?'<div class="ai-change"><textarea data-artifact-instruction="'+id+'" placeholder="Ask AURA to revise the document…" rows="2"></textarea><button class="secondary" data-artifact-revise="'+id+'">Revise with AI</button></div><div class="artifact-toolbar"><button class="secondary" data-artifact-cancel="'+id+'">Cancel edits</button><button class="primary" data-artifact-save="'+id+'">Save to Google Docs</button></div>':'<div class="artifact-toolbar"><button class="primary" data-artifact-edit="'+id+'">Edit document</button><button class="secondary" data-artifact-edit="'+id+'">Revise with AI</button></div>'):isDoc&&hasActual?'<p class="subtle">Edit the actual document in Google Docs, then refresh here.</p>':'')+
  (isDesign&&hasActual?'<p class="subtle">Edit the real design in Canva. Refresh to see the saved changes.</p>'+(a.draft?(canvaEdits.has(artifactKey(s))?canvaRevisionEditor(s,canvaEdits.get(artifactKey(s))):'<div class="artifact-toolbar"><button class="secondary" data-canva-revise-open="'+id+'">Revise a copy with AI or manually</button></div>'):''):'')+'</div>';
 }
@@ -569,9 +571,40 @@ function canvaRevisionEditor(s,d){
  const id=e(s.id);
  return '<div class="artifact-view"><h3>Prepare a revised copy</h3><p class="subtle">This is the original AURA-authored slide text, not a live Canva editor. Saving creates a new verified design and leaves the current one unchanged.</p><div class="field"><label>New version name</label><input data-canva-field="'+id+'" data-canva-path="'+pathAttr(['title'])+'" value="'+e(d.title)+'"></div>'+d.slides.map((slide,i)=>'<div class="slide-unit"><div class="field"><label>Slide heading</label><input data-canva-field="'+id+'" data-canva-path="'+pathAttr(['slides',i,'title'])+'" value="'+e(slide.title)+'"></div>'+slide.points.map((point,j)=>'<textarea rows="2" aria-label="Slide point" data-canva-field="'+id+'" data-canva-path="'+pathAttr(['slides',i,'points',j])+'">'+e(point)+'</textarea>').join('')+'</div>').join('')+'<div class="ai-change"><textarea data-canva-instruction="'+id+'" placeholder="What should change?" rows="2"></textarea><button class="secondary" data-canva-ai="'+id+'">Revise with AI</button></div><div class="artifact-toolbar"><button class="secondary" data-canva-cancel="'+id+'">Cancel</button><button class="primary" data-canva-save="'+id+'">Create revised Canva copy</button></div></div>';
 }
+const previewCache=new Map();
+function clearArtifactPreviews(){
+ for(const v of previewCache.values())if(v.url)URL.revokeObjectURL(v.url);
+ previewCache.clear();
+}
+function loadArtifactPreviews(){
+ document.querySelectorAll('[data-preview-url]').forEach(async node=>{
+  const path=node.dataset.previewUrl;
+  if(!/^\/api\/runs\/[\w-]+\/artifact-thumbnail\?step=[\w-]+$/.test(path))return;
+  const img=node.querySelector('img'),message=node.querySelector('span');
+  try{
+   let entry=previewCache.get(path);
+   if(!entry){
+    entry={};previewCache.set(path,entry);
+    entry.promise=(async()=>{
+     const headers={Accept:'image/png,image/jpeg,image/webp','X-AURA-Account':'required'};
+     if(clerkClient?.session){try{const token=await withDeadline(clerkClient.session.getToken(),6000,'Session timeout');if(token)headers.Authorization='Bearer '+token}catch{}}
+     const r=await fetch(path,{credentials:'same-origin',headers,signal:AbortSignal.timeout(90000)});
+     if(!r.ok||!/^image\/(?:png|jpeg|webp)$/.test(r.headers.get('content-type')||''))throw Error('Preview unavailable');
+     const blob=await r.blob();if(blob.size>4*1024*1024)throw Error('Preview unavailable');
+     entry.url=URL.createObjectURL(blob);if(previewCache.get(path)!==entry){URL.revokeObjectURL(entry.url);throw Error('Preview refreshed')}return entry.url;
+    })();
+   }
+   const url=entry.url||await entry.promise;if(!node.isConnected)return;
+   img.onload=()=>{img.hidden=false;message.hidden=true;message.style.display='none'};
+   img.onerror=()=>{img.hidden=true;message.hidden=false;message.style.display='block';message.textContent='Preview unavailable. Open in Canva or refresh.'};
+   img.src=url;
+  }catch{if(node.isConnected){message.textContent='Preview unavailable. Open in Canva or refresh.';previewCache.delete(path)}}
+ });
+}
 function bindArtifacts(){
+ loadArtifactPreviews();
  const current=id=>run.steps.find(s=>s.id===id);
- const refresh=async(id)=>{if(loading)return;loading=true;try{run=await api('/runs/'+run.id+'/verify-artifacts',id?{stepId:id}:{});if(id)artifactEdits.delete(artifactKey(current(id)));render()}catch(err){error(err)}finally{loading=false}};
+ const refresh=async(id)=>{if(loading)return;loading=true;clearArtifactPreviews();try{run=await api('/runs/'+run.id+'/verify-artifacts',id?{stepId:id}:{});if(id)artifactEdits.delete(artifactKey(current(id)));render()}catch(err){error(err)}finally{loading=false}};
  document.querySelectorAll('[data-artifact-refresh]').forEach(b=>b.onclick=()=>refresh(b.dataset.artifactRefresh));
  handle('verify-all-artifacts',()=>refresh(null));
  document.querySelectorAll('[data-artifact-edit]').forEach(b=>b.onclick=()=>{const s=current(b.dataset.artifactEdit),a=s?.output?.artifact;if(!a?.editable)return;artifactEdits.set(artifactKey(s),{body:(a.text||'').replace(/\n$/,''),revisionId:a.revisionId});render()});

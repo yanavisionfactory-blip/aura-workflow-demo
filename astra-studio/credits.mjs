@@ -16,7 +16,7 @@ export function workflowQuote(steps){
  if(!Array.isArray(steps)||steps.length<1||steps.length>8)throw creditError('A workflow needs 1–8 steps.',400);
  return {credits:2+steps.length*2+steps.filter(s=>s.write===true).length,capacity:2+steps.reduce((n,s)=>n+(s.type==='dynamic'?16:s.slug?8:4),0)};
 }
-export function createCreditLedger({file,legacyUsageFile,regularCredits=50,founderCredits=250,publicCapacity=300,founderCapacity=250,clock=Date.now}){
+export function createCreditLedger({file,legacyUsageFile,regularCredits=50,founderCredits=250,publicCapacity=300,founderCapacity=250,founderUnlimited=false,queueAdmission=false,clock=Date.now}){
  const grants={public:positive(regularCredits,50),founder:positive(founderCredits,250)};
  const limits={public:positive(publicCapacity,300),founder:positive(founderCapacity,250)};
  let data;
@@ -57,17 +57,20 @@ export function createCreditLedger({file,legacyUsageFile,regularCredits=50,found
   return a;
  }
  function outstanding(kind){return Object.values(data.runs).reduce((n,r)=>n+(r.kind===kind&&!r.finishedAt?r.remaining:0),0)}
- function capacity(kind){return Math.max(0,limits[kind]-data.daily[kind]-outstanding(kind))}
+ const unlimited=kind=>founderUnlimited&&kind==='founder';
+ function capacity(kind){return unlimited(kind)?Infinity:Math.max(0,limits[kind]-data.daily[kind]-(queueAdmission?0:outstanding(kind)))}
  function poolError(kind,admission=false){
+  if(admission&&queueAdmission)return creditError('Workflow planning is temporarily busy. Your existing workflows will continue automatically.',429);
   if(admission)return creditError('Execution capacity is currently reserved for workflows already in progress. Your plan is saved and no credits have been charged. Try starting again later.',429);
   return executionError('quota',{scope:kind==='founder'?'user_model':'global_model',retryAt:data.daily[kind]>=limits[kind]?reset(clock())+1000:clock()+60000});
  }
  function snapshot(owner,kind){
   const a=account(owner,kind);
+  if(unlimited(kind))return {unlimited:true,available:null,allowance:null,refillAt:null,founder:true};
   return {available:Math.max(0,grants[kind]-a.spent),allowance:grants[kind],refillAt:reset(clock()),founder:kind==='founder'};
  }
  function beginPlanning(owner,kind){
-  const a=account(owner,kind,true);if(snapshot(owner,kind).available<4)throw creditError('You have fewer than 4 workflow credits left. Your pilot credits replenish at the next daily reset.');
+  const a=account(owner,kind,true);if(unlimited(kind))return;if(snapshot(owner,kind).available<4)throw creditError('You have fewer than 4 workflow credits left. Your pilot credits replenish at the next daily reset.');
   if(capacity(kind)<2)throw poolError(kind,true);
   a.planAttempts=a.planAttempts.filter(t=>clock()-t<3600000);
   if(a.planAttempts.length>=(kind==='founder'?20:5))throw creditError('You have reached the plan creation limit for this hour. Your saved workflows can still continue.',429);
@@ -82,12 +85,12 @@ export function createCreditLedger({file,legacyUsageFile,regularCredits=50,found
    if(!grandfather&&existing.signature!==sig)throw creditError('The approved plan changed. Create a new plan before starting.',409);
    return {charged:existing.credits,available:snapshot(owner,kind).available};
   }
-  const a=account(owner,kind,true),charge=grandfather?0:q.credits;
-  if(!grandfather&&Object.values(data.runs).filter(x=>x.owner===owner&&!x.finishedAt&&x.remaining>0).length>=(kind==='founder'?4:2))throw creditError('Your other workflows already have reserved execution capacity. Finish one before starting another. No credits have been charged.',429);
-  if(a.spent+charge>grants[kind])throw creditError('This workflow requires '+charge+' credits. You have '+Math.max(0,grants[kind]-a.spent)+' available. Your plan is saved; credits replenish daily.');
-  if(q.capacity>limits[kind])throw creditError('This workflow exceeds the available execution capacity. Split it into smaller workflows.',429);
-  if(capacity(kind)<q.capacity)throw poolError(kind,true);
-  a.spent+=charge;data.runs[runId]={owner,kind,signature:sig,credits:charge,remaining:q.capacity,consumed:0,chargedAt:clock(),leaseUntil:clock()+LEASE};store();
+  const a=account(owner,kind,true),charge=grandfather||unlimited(kind)?0:q.credits;
+  if(!grandfather&&!unlimited(kind)&&!queueAdmission&&Object.values(data.runs).filter(x=>x.owner===owner&&!x.finishedAt&&x.remaining>0).length>=(kind==='founder'?4:2))throw creditError('Your other workflows already have reserved execution capacity. Finish one before starting another. No credits have been charged.',429);
+  if(!unlimited(kind)&&a.spent+charge>grants[kind])throw creditError('This workflow requires '+charge+' credits. You have '+Math.max(0,grants[kind]-a.spent)+' available. Your plan is saved; credits replenish daily.');
+  if(!queueAdmission&&!unlimited(kind)&&q.capacity>limits[kind])throw creditError('This workflow exceeds the available execution capacity. Split it into smaller workflows.',429);
+  if(!queueAdmission&&!unlimited(kind)&&capacity(kind)<q.capacity)throw poolError(kind,true);
+  a.spent+=charge;data.runs[runId]={owner,kind,signature:sig,credits:charge,remaining:unlimited(kind)||queueAdmission?0:q.capacity,consumed:0,chargedAt:clock(),leaseUntil:clock()+LEASE};store();
   return {charged:charge,available:snapshot(owner,kind).available};
  }
  function consume({owner,kind,runId,steps}){
@@ -98,20 +101,20 @@ export function createCreditLedger({file,legacyUsageFile,regularCredits=50,found
     try{reserve({owner,kind,runId,steps,grandfather:true})}catch(e){if(e.status===429)throw poolError(kind);throw e}r=data.runs[runId]
    }
    if(r.owner!==owner||r.kind!==kind||r.finishedAt)throw creditError('Workflow credit ownership could not be verified.',403);
-   if(data.daily[kind]>=limits[kind])throw poolError(kind);
-   if(r.remaining<=0){
+   if(!unlimited(kind)&&data.daily[kind]>=limits[kind])throw poolError(kind);
+   if(!unlimited(kind)&&!queueAdmission&&r.remaining<=0){
     // Recovery beyond the initial conservative estimate is included, not
     // charged again. Only use unreserved capacity; never steal another run's.
     if(capacity(kind)<=0)throw poolError(kind);
     r.remaining=Math.min(8,capacity(kind));
    }
-   r.remaining--;r.consumed++;r.leaseUntil=clock()+LEASE;
+   if(r.remaining>0)r.remaining--;r.consumed++;r.leaseUntil=clock()+LEASE;
   }else{
    const a=account(owner,kind,true);
    if(capacity(kind)<=0)throw poolError(kind);
    // Planning attacks cannot burn all the daily public capacity from one
    // workspace; admitted workflow requests are exempt from this planning cap.
-   if(a.planning>=(kind==='founder'?100:20))throw creditError('Your plan creation allowance has been reached for today. Workflows already started can continue.',429);
+   if(!unlimited(kind)&&a.planning>=(kind==='founder'?100:20))throw creditError('Your plan creation allowance has been reached for today. Workflows already started can continue.',429);
    a.planning++;
   }
   data.daily[kind]++;store();

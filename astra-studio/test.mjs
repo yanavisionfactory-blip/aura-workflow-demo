@@ -47,9 +47,9 @@ test('Google OIDC, Nango-first multi-tool execution, Pipedream fallback, and ext
    const header=b({alg:'RS256',kid:'test-key'}),payload=b(body),sig=crypto.sign('RSA-SHA256',Buffer.from(header+'.'+payload),pair.privateKey).toString('base64url');return respond({id_token:header+'.'+payload+'.'+sig});
   }
   if(u.includes('googleapis.com/oauth2/v3/certs'))return respond({keys:[pub]});
-  if(u.includes('api.openai.com')){const request=JSON.parse(opt.body);const sys=request.messages[0].content,input=JSON.parse(request.messages[1].content);let content;
+  if(u.includes('api.openai.com')){const request=JSON.parse(opt.body);if(request.model!=='gpt-6.2-astra'||request.reasoning_effort!=='medium')throw Error('Wrong model');const sys=request.messages[0].content,input=JSON.parse(request.messages[1].content);let content;
    if(sys.includes('selecting relevant applications')){if(input.goal.includes('dynamic')){if(!input.selectedApps.some(x=>x.slug==='linear'))throw Error('Selected app missing from discovery');content={apps:['Notion'],actionSearch:[]};}else content={apps:['Gmail','GitHub'],actionSearch:[]};}
-   else if(sys.includes('workflow planner')&&input.goal.includes('dynamic')){if(!input.selectedApps.some(x=>x.slug==='linear'))throw Error('Selected app missing from plan');if(!input.operations.some(x=>x.op==='pd:notion-list-pages')||!input.operations.some(x=>x.op==='pd:linear-create-issue'))throw Error('Missing discovered operations');content={name:'Dynamic cross-app test',interpretation:'Read Notion and create Linear issue with approval',steps:[{op:'pd:notion-list-pages',title:'Read Notion pages',instruction:'Get project details'},{op:'pd:linear-create-issue',title:'Create Linear issue',instruction:'Create from actual prior result'},{op:'astra.compose',title:'Summarize result',instruction:'Summarize actual outcome'}]};}
+   else if(sys.includes('workflow planner')&&input.goal.includes('dynamic')){if(!input.selectedApps.some(x=>x.slug==='linear'))throw Error('Selected app missing from plan');if(!input.operations.some(x=>x.title==='List Pages')||!input.operations.some(x=>x.title==='Create Issue'))throw Error('Missing discovered operations');content={name:'Dynamic cross-app test',interpretation:'Read Notion and create Linear issue with approval',steps:[{op:'pd:notion-list-pages',title:'Read Notion pages',instruction:'Get project details'},{op:'pd:linear-create-issue',title:'Create Linear issue',instruction:'Create from actual prior result'},{op:'astra.compose',title:'Summarize result',instruction:'Summarize actual outcome'}]};}
    else if(sys.includes('preparing exact action parameters')){if(input.action==='List Pages')content={parameters:{limit:2}};else {if(input.previous?.[0]?.output?.data?.result?.[0]?.id!=='page-real-1')throw Error('Earlier data did not reach later step');content={parameters:{title:'Follow up on '+input.previous[0].output.data.result[0].name,description:'Use source '+input.previous[0].output.data.result[0].id,priority:2,tags:['test']}};}}
    else content=sys.includes('workflow planner')?{name:'Workspace verification',interpretation:'Verify two tools, summarize and post only after approval',steps:[{op:'gmail.profile',title:'Check Gmail',instruction:'Verify profile without messages'},{op:'github.profile',title:'Check GitHub',instruction:'Verify account'},{op:'astra.compose',title:'Summarize',instruction:'Combine the checks'},{op:'slack.post',title:'Post as approved',instruction:'Post verification to test channel' }]}:sys.includes('proposed action')?{channel:'C_TEST',text:'Approved test summary'}:{title:'Read result',body:'Verified '+(input.data?.login||input.data?.verified||'summary')};
    return respond({choices:[{message:{content:JSON.stringify(content)}}]})}
@@ -155,7 +155,7 @@ test('Google OIDC, Nango-first multi-tool execution, Pipedream fallback, and ext
   assert.equal(dynamic.status,'completed');assert.equal(dynamic.creditBalance.available,30);assert.equal(dynamic.steps[1].output.verified,true);assert.ok(!JSON.stringify(dynamic.steps[1].output).includes('issue-real-1'));assert.equal(dynamic.steps[1].output.reviewed.kind,'record');assert.ok(JSON.stringify(dynamic.steps[1].output.reviewed).includes('Edited follow-up'));assert.equal(dynamic.steps[2].status,'completed');
   recorded=(await readFile(path.join(data,'dynamic.log'),'utf8')).trim().split('\n').map(JSON.parse);assert.equal(recorded.length,2);assert.equal(recorded[1].configured_props.title,'Edited follow-up');assert.equal(recorded[1].configured_props.linear.authProvisionId,'apn_linear');assert.deepEqual(recorded[1].configured_props.tags,['test','edited']);
   assert.equal((await call('/api/runs/'+dynamic.id+'/approve',{stepId:'2',payload:{}})).status,400);
-  const other=client(base);const founder=await login(other,'user-two','other@example.com','?next=https%3A%2F%2Fevil.example&app=canva');assert.equal(founder.runs.length,0);assert.equal(founder.credits.available,250);assert.equal(founder.credits.founder,true);assert.deepEqual((await other('/api/connections')).data.list,[]);assert.equal((await other('/api/runs/'+r.id)).status,404);assert.equal((await guest('/api/runs/'+r.id)).status,404);
+  const other=client(base);const founder=await login(other,'user-two','other@example.com','?next=https%3A%2F%2Fevil.example&app=canva');assert.equal(founder.runs.length,0);assert.equal(founder.credits.available,null);assert.equal(founder.credits.unlimited,true);assert.equal(founder.credits.founder,true);assert.deepEqual((await other('/api/connections')).data.list,[]);assert.equal((await other('/api/runs/'+r.id)).status,404);assert.equal((await guest('/api/runs/'+r.id)).status,404);
   assert.equal((await call('/api/auth/logout',{})).data.live,false);assert.equal((await call('/api/state')).data.live,false);
   assert.equal((await login(call,'user-one','tester@example.com')).runs.length,2);assert.equal((await call('/api/connections')).data.list.length,6);
  }finally{proc.kill();await wait(100);await rm(data,{recursive:true,force:true})}
@@ -1137,4 +1137,27 @@ test('Artifact recovery checks a unique same-account Canva design, accepts wrapp
  assert.ok(dispatch.includes('await reconcileDispatchedArtifact(s,r,step)'));
  const reconcile=source.slice(source.indexOf('async function reconcileDispatchedArtifact'),source.indexOf('async function dispatchApproved'));
  assert.ok(!reconcile.includes('executeWrite(')&&!reconcile.includes('docCreate('));
+});
+
+test('Founder unrestricted and public queue admission are durable; actual metered public calls remain bounded',async()=>{
+ const {createCreditLedger}=await import('./credits.mjs');const data=await mkdtemp(path.join(os.tmpdir(),'aura-queue-credits-'));
+ try{
+  const opts={file:path.join(data,'ledger.json'),legacyUsageFile:path.join(data,'missing.json'),publicCapacity:3,founderCapacity:1,founderCredits:1,regularCredits:4,queueAdmission:true,founderUnlimited:true};let l=createCreditLedger(opts);
+  const steps=[{op:'read',type:'dynamic',write:false}];
+  for(let i=0;i<60;i++){l.beginPlanning('founder','founder');l.consume({owner:'founder',kind:'founder'});assert.equal(l.reserve({owner:'founder',kind:'founder',runId:'f'+i,steps}).charged,0);l.consume({owner:'founder',kind:'founder',runId:'f'+i,steps});assert.equal(l.reserve({owner:'public'+i,kind:'public',runId:'p'+i,steps}).charged,4)}
+  assert.equal(l.snapshot('founder','founder').unlimited,true);
+  for(let i=0;i<3;i++)l.consume({owner:'public'+i,kind:'public',runId:'p'+i,steps});
+  assert.throws(()=>l.consume({owner:'public3',kind:'public',runId:'p3',steps}),/usage limit/);
+  l=createCreditLedger(opts);assert.equal(l.reserve({owner:'public3',kind:'public',runId:'p3',steps}).charged,4);assert.equal(l.snapshot('public3','public').available,0);
+  assert.equal(l.reserve({owner:'public60',kind:'public',runId:'p60',steps}).charged,4);
+ }finally{await rm(data,{recursive:true,force:true})}
+});
+test('Planner uses short exact choices, rejects unknown IDs, and maps only available actions',async()=>{
+ const {planChoices}=await import('./plan-selection.mjs'),p=planChoices([{op:'cp:123456789abcdef',title:'Read'},{op:'astra.compose',title:'Summarize'}]);
+ assert.equal(p.choices[0].op,'A1');assert.equal(p.resolve([{op:'A1'}])[0].op,'cp:123456789abcdef');assert.equal(p.resolve([{op:'cp:123456789abcde'}]),null);assert.equal(p.resolve([{op:'A9'}]),null);
+});
+test('Canva preview falls back to authentic first-page image export and rejects non-Canva URLs',async()=>{
+ const {canvaPreview}=await import('./canva-preview.mjs'),calls=[],bytes=Buffer.from([137,80,78,71,13,10,26,10,1,2,3]);
+ const result=await canvaPreview({designId:'design123',thumbnail:'https://evil.example/preview',wait:async()=>{},call:async(method,url,body)=>{calls.push({method,url,body});return {job:{id:'job123',status:'success',urls:['https://export-download.canva.com/final.png']}}},download:async url=>{assert.equal(new URL(url).hostname,'export-download.canva.com');return new Response(bytes,{headers:{'Content-Type':'image/png'}})}});
+ assert.equal(result.source,'png_export');assert.deepEqual(result.bytes,bytes);assert.deepEqual(calls[0].body,{design_id:'design123',format:{type:'png',pages:[1]}});
 });

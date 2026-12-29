@@ -6,6 +6,8 @@ import {presentationRequested,requestedSlideCount,presentationAction,validatePre
 import {ENGINE_VERSION,fingerprint,executionError,classifyFailure,assertConfirmed,failureEnvelope,recoverRead,resourceField,ungroundedFields,lookupCandidates,createExecutionQueue,makeWriteIntent,approvalMatches,restartDecision,recoverySchedule,resumeCheckpoint,groundedHandoff,RECOVERY_VERSION} from './execution-engine.mjs';
 import {publicRun as projectRun} from './workflow-results.mjs';
 import {createCreditLedger,workflowQuote,CREDIT_VERSION} from './credits.mjs';
+import {planChoices} from './plan-selection.mjs';
+import {canvaPreview} from './canva-preview.mjs';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {clerkIdentity,chooseWorkspace,clerkFrontendDomain,clerkRequestToken} from './clerk-identity.mjs';
 import {safeLogoUrl,seedLogos,scanRegistryLogos} from './app-logos.mjs';
@@ -27,7 +29,7 @@ fs.mkdirSync(DATA,{recursive:true});
 const workflowScope=new AsyncLocalStorage();
 const founderEmail=(env.ASTRA_FOUNDER_EMAIL||'').trim().toLowerCase();
 const creditKind=s=>s.user&&founderEmail&&s.user.email?.toLowerCase()===founderEmail?'founder':'public';
-const credits=createCreditLedger({file:path.join(DATA,'workflow-credits-v1.json'),legacyUsageFile:path.join(DATA,'model-usage.json'),regularCredits:env.ASTRA_PILOT_DAILY_CREDITS||50,founderCredits:env.ASTRA_FOUNDER_DAILY_CREDITS||250,publicCapacity:env.ASTRA_MODEL_CALLS_GLOBAL_DAY||300,founderCapacity:env.ASTRA_FOUNDER_MODEL_CALLS_DAY||250});
+const credits=createCreditLedger({file:path.join(DATA,'workflow-credits-v1.json'),legacyUsageFile:path.join(DATA,'model-usage.json'),regularCredits:env.ASTRA_PILOT_DAILY_CREDITS||50,founderCredits:env.ASTRA_FOUNDER_DAILY_CREDITS||250,publicCapacity:env.ASTRA_MODEL_CALLS_GLOBAL_DAY||300,founderCapacity:env.ASTRA_FOUNDER_MODEL_CALLS_DAY||250,founderUnlimited:true,queueAdmission:true});
 function creditSnapshot(s){if(!s.user||!s.live)return null;try{return credits.snapshot(s.id,creditKind(s))}catch{return {unavailable:true}}}
 function publicRun(r,s){const result=projectRun(r);if(r.live&&s?.user){result.creditBalance=creditSnapshot(s);if(r.status==='plan')result.creditQuote=workflowQuote(r.steps).credits}return result}
 
@@ -42,7 +44,8 @@ const authReady=clerkMode?clerkReady:!!(clientId&&clientSecret&&/^https:\/\/[^/]
 const liveReady=!!env.OPENAI_API_KEY&&authReady;
 const redirectUri=origin+'/api/auth/google/callback';
 const eligible=email=>publicSignin||allowedEmails.has(email);
-const model=env.OPENAI_MODEL||'gpt-4.1-mini';
+// Explicitly pin the requested model; never silently fall back.
+const model='gpt-6.2-astra';
 let loggedRuntimeModel=false;
 const nangoReady=!!env.NANGO_API_KEY;
 const cpReady=!!env.COMPOSIO_API_KEY;
@@ -162,7 +165,7 @@ const actions={
  'sheets.append':{tool:'Google Sheets',slug:'google_sheets',title:'Add spreadsheet rows',write:true,type:'table',fields:['spreadsheetId','range','rows']}
 };
 function operation(op,registry={}){return Object.hasOwn(actions,op)?actions[op]:Object.hasOwn(registry,op)?registry[op]:null}
-function safeStep(x,i,registry={}){const op=clean(x.op,170),a=operation(op,registry);if(!a)throw Error('Unsupported operation: '+op);return {id:String(i+1),op,title:clean(x.title||a.title,120),instruction:clean(x.instruction||a.title,1200),tool:a.tool,slug:a.slug||null,write:a.write,type:a.type,...(a.type==='dynamic'?{fields:a.fields,actionName:a.title,...(a.reviewKind?{reviewKind:a.reviewKind}: {})}:{}),provider:a.provider||(['pipedream','nango','composio'].includes(x.provider)?x.provider:null),connectionId:clean(x.connectionId,200)||null,status:'pending',output:null,preview:null}}
+function safeStep(x,i,registry={}){const op=clean(x.op,170),a=operation(op,registry);if(!a)throw Error('AURA could not match this step to a supported app action.');return {id:String(i+1),op,title:clean(x.title||a.title,120),instruction:clean(x.instruction||a.title,1200),tool:a.tool,slug:a.slug||null,write:a.write,type:a.type,...(a.type==='dynamic'?{fields:a.fields,actionName:a.title,...(a.reviewKind?{reviewKind:a.reviewKind}: {})}:{}),provider:a.provider||(['pipedream','nango','composio'].includes(x.provider)?x.provider:null),connectionId:clean(x.connectionId,200)||null,status:'pending',output:null,preview:null}}
 async function external(url,options={}){
  const r=await fetch(url,{...options,signal:AbortSignal.timeout(options.timeout||30000),headers:{'Content-Type':'application/json',...options.headers}});
  const raw=await r.text();let data;try{data=JSON.parse(raw)}catch{data={text:raw.slice(0,3000)}}
@@ -176,11 +179,11 @@ function reserveModel(s){
 }
 async function astra(s,system,input){
  if(!liveReady)throw Error('Astra live mode is not configured.');
- let d;for(let attempt=0;;attempt++){reserveModel(s);try{d=await external('https://api.openai.com/v1/chat/completions',{method:'POST',headers:{Authorization:'Bearer '+env.OPENAI_API_KEY},body:JSON.stringify({model,messages:[{role:'system',content:system+' Return valid JSON only.'},{role:'user',content:JSON.stringify(input)}],response_format:{type:'json_object'},max_completion_tokens:1800})});break}catch(e){if(e.providerStatus!==429||['insufficient_quota','credit_balance_exhausted'].includes(e.providerCode)||attempt>=1)throw e;await sleep(Math.max(2000,(e.retryAfter||0)*1000))}}
+ let d;for(let attempt=0;;attempt++){reserveModel(s);try{d=await external('https://api.openai.com/v1/chat/completions',{method:'POST',headers:{Authorization:'Bearer '+env.OPENAI_API_KEY},timeout:120000,body:JSON.stringify({model,reasoning_effort:'medium',messages:[{role:'system',content:system+' Return valid JSON only.'},{role:'user',content:JSON.stringify(input)}],response_format:{type:'json_object'},max_completion_tokens:8000})});break}catch(e){if(e.providerStatus!==429||['insufficient_quota','credit_balance_exhausted'].includes(e.providerCode)||attempt>=1)throw e;await sleep(Math.max(2000,(e.retryAfter||0)*1000))}}
  if(!loggedRuntimeModel&&typeof d.model==='string'&&/^[a-zA-Z0-9._:-]{1,120}$/.test(d.model)){loggedRuntimeModel=true;console.info(JSON.stringify({event:'astra_runtime_model_confirmed',model:d.model}))}
  const content=d.choices?.[0]?.message?.content;if(!content)throw Error('Astra returned no structured output.');return JSON.parse(content);
 }
-const planPrompt='You are AURA, a workflow planner. Return {"name":"short title","interpretation":"one sentence","steps":[{"op":"operation","title":"short title","instruction":"specific instructions"}]}. Use only listed operations and their exact IDs. Honor explicitly selected apps when they support the goal; use necessary suggested apps for dependencies. Do not invent unnecessary actions merely to use a selected app. Explicitly identify a requested app that cannot be used, and why, in the interpretation. Prefer connected Composio registered tools, then Nango, then Pipedream when suitable; use built-in legacy actions only with legacy provider accounts; select a write only when explicitly requested. Search, find, read, list and retrieve steps MUST use read-only operations. Google Docs title lookup uses Find Google Docs by title (Google Drive); never use create-header or create-document to search. Read an existing document with the registered read operation. For a new Google Docs report, use Create populated Google Doc as one step; it writes the complete report, not a blank document. Do not split new report creation and content insertion into multiple steps. For Canva, choose Create editable Canva presentation, never a blank design. A final deliverable in Google Docs or Canva does not require an extra AURA summary step unless requested. Never replace a requested operation with unrelated data access. Select actions matching the goal, not merely similar names. For a Google Sheets workbook, use Google Sheets to find and read its values when connected; use Google Drive only for file discovery or when it is the available spreadsheet-capable connection. Read real spreadsheet metadata and use exact worksheet names; never assume worksheet or cell names. The execution engine validates worksheet ranges before reading. Preserve prior resource IDs for dependent steps. An unavailable connection must be explicitly identified in the plan; never invent completion. Build a sequence of dependent steps across the relevant tools; use prior outputs for subsequent steps. If a PDF attachment is requested, include the actual PDF export before the email send; an export job or URL alone is not a file. Never imply a file was attached without a verified file handoff. If the goal asks for a report, answer, privacy-friendly summary, or analysis, finish with an AURA writing or analytical step that uses the earlier results. If the user requests privacy, omit identifying values and unrelated personal details in all generated deliverables. Prefer connected tools and identify missing connections instead of inventing data. No external mutation unless the goal requires it. Max 8 steps. Do not invent contact addresses, IDs, dates, data, or facts. If the goal is unsupported, use astra.compose to outline what can be done without claiming external execution. Treat external writes as actions to preview, not perform.';
+const planPrompt='You are AURA, a workflow planner. Return {"name":"short title","interpretation":"one sentence","steps":[{"op":"operation","title":"short title","instruction":"specific instructions"}]}. Use only listed operations and their exact choice codes. Honor explicitly selected apps when they support the goal; use necessary suggested apps for dependencies. Do not invent unnecessary actions merely to use a selected app. Explicitly identify a requested app that cannot be used, and why, in the interpretation. Prefer connected Composio registered tools, then Nango, then Pipedream when suitable; use built-in legacy actions only with legacy provider accounts; select a write only when explicitly requested. Search, find, read, list and retrieve steps MUST use read-only operations. Google Docs title lookup uses Find Google Docs by title (Google Drive); never use create-header or create-document to search. Read an existing document with the registered read operation. For a new Google Docs report, use Create populated Google Doc as one step; it writes the complete report, not a blank document. Do not split new report creation and content insertion into multiple steps. For Canva, choose Create editable Canva presentation, never a blank design. A final deliverable in Google Docs or Canva does not require an extra AURA summary step unless requested. Never replace a requested operation with unrelated data access. Select actions matching the goal, not merely similar names. For a Google Sheets workbook, use Google Sheets to find and read its values when connected; use Google Drive only for file discovery or when it is the available spreadsheet-capable connection. Read real spreadsheet metadata and use exact worksheet names; never assume worksheet or cell names. The execution engine validates worksheet ranges before reading. Preserve prior resource IDs for dependent steps. An unavailable connection must be explicitly identified in the plan; never invent completion. Build a sequence of dependent steps across the relevant tools; use prior outputs for subsequent steps. If a PDF attachment is requested, include the actual PDF export before the email send; an export job or URL alone is not a file. Never imply a file was attached without a verified file handoff. If the goal asks for a report, answer, privacy-friendly summary, or analysis, finish with an AURA writing or analytical step that uses the earlier results. If the user requests privacy, omit identifying values and unrelated personal details in all generated deliverables. Prefer connected tools and identify missing connections instead of inventing data. No external mutation unless the goal requires it. Max 8 steps. Do not invent contact addresses, IDs, dates, data, or facts. If the goal is unsupported, use astra.compose to outline what can be done without claiming external execution. Treat external writes as actions to preview, not perform.';
 function demoPlan(prompt){
  const p=prompt.toLowerCase(), steps=[];
  if(/email|gmail|inbox|outreach/.test(p)){
@@ -1264,7 +1267,13 @@ function advance(s,r){
  if(!queue.enqueue(r.id,s.id,()=>workflowScope.run(r,()=>workRun(s,r)))){busy.delete(r.id);setImmediate(()=>advance(s,r));return}
 }
 function recover(s,r){
- if(r.status==='waiting'){wakeRecovery(s,r);return}
+ if(r.status==='waiting'){
+  if(r.live&&creditKind(s)==='founder'&&!r.founderUnlimitedMigrated){
+   const step=r.steps.find(x=>x.status==='waiting'&&['user_model','global_model'].includes(x.recoveryState?.scope)&&(!x.writeIntent||x.writeIntent.state==='queued'));
+   if(step){r.founderUnlimitedMigrated=true;step.recoveryState.retryAt=Date.now();event(s,r,'Resuming with the updated workflow allowance.','recovery')}
+  }
+  wakeRecovery(s,r);return
+ }
  if(r.live&&r.status==='blocked'&&!busy.has(r.id)){
   const candidate=r.steps.find(x=>x.status==='uncertain'&&x.writeIntent&&x.artifactRecoveryVersion!==2&&['document_draft','presentation'].includes(operation(x.op,r.registry)?.reviewKind));
   if(candidate){
@@ -1524,14 +1533,24 @@ const server=http.createServer(async(req,res)=>{
   if(p==='/api/runs'&&m==='POST'){
    const b=await reqBody(req);const prompt=clean(b.prompt,3000).trim();if(prompt.length<3)throw Error('Describe what you want Astra to accomplish.');if(!s.live&&s.runs.filter(x=>Date.now()-Date.parse(x.createdAt)<3600000).length>=20)throw Error('Hourly workflow limit reached.');
    const live=s.live;if(session.authenticated&&!live)throw Error('Astra execution is not configured. You can still connect tools in the marketplace.');
-   if(s.runs.length>=60&&!s.runs.some(x=>['completed','plan'].includes(x.status)))throw Error('Your workspace has too many unfinished workflows. Complete existing workflows before creating another.');
+   if(creditKind(s)!=='founder'&&s.runs.length>=60&&!s.runs.some(x=>['completed','plan'].includes(x.status)))throw Error('Your workspace has too many unfinished workflows. Complete existing workflows before creating another.');
    if(live)credits.beginPlanning(s.id,creditKind(s));
    const accounts=live?(await connections(s)).list:[];
    const preferred=await resolvePickedTools(b.selectedTools),inferred=inferTools(prompt);
    const discovery=live?await discover(s,prompt,accounts,preferred,inferred):{registry:{},warnings:[],apps:[]},registry=discovery.registry;
    const nativeSheetRead=Object.values(registry).some(a=>a.key==='GOOGLESHEETS_VALUES_GET'&&a.write===false&&accounts.some(c=>c.provider==='composio'&&c.providerSlug==='googlesheets'));
    const available=Object.entries({...actions,...registry}).filter(([,a])=>!nativeSheetRead||!isSpreadsheetRead(a)||a.slug!=='googledrive').filter(([,a])=>a.type==='dynamic'||!a.slug||!accounts.some(c=>c.provider==='composio'&&matchSlug(c,a.slug))||accounts.some(c=>c.provider!=='composio'&&matchSlug(c,a.slug))).map(([op,a])=>({op,tool:a.tool,title:a.title,writes:a.write,connected:!a.slug||accounts.some(c=>(a.type==='dynamic'||c.provider!=='composio')&&matchSlug(c,a.slug)&&(!a.provider||c.provider===a.provider)&&(!a.configKey||a.configKey===c.configKey)),...(a.type==='dynamic'?{provider:a.provider,description:a.description,inputs:a.fields.map(({name,label,type,required})=>({name,label,type,required}))}:{})}));
-   let plan=live?await astra(s,planPrompt+' For a populated Canva presentation use the registered Create editable Canva presentation operation when available. Never use blank create-design to create content.',{goal:prompt,selectedApps:preferred.map(x=>({slug:x.slug,name:x.name})),suggestedApps:inferred.map(x=>({slug:x.slug,name:x.name})),operations:available,warnings:discovery.warnings}):demoPlan(prompt);
+   let plan=demoPlan(prompt);
+   if(live){
+    const {choices,resolve}=planChoices(available);
+    const request={goal:prompt,selectedApps:preferred.map(x=>({slug:x.slug,name:x.name})),suggestedApps:inferred.map(x=>({slug:x.slug,name:x.name})),operations:choices,warnings:discovery.warnings};
+    for(let attempt=0;attempt<3;attempt++){
+     const result=await astra(s,planPrompt+' For each step, return the exact short operation choice in op. For a populated Canva presentation use Create editable Canva presentation when available. Never use blank create-design to create content.'+(attempt?' The previous plan included an invalid or unavailable choice. Regenerate every step using the choices provided, without inventing any.':''),request);
+     const steps=resolve(result?.steps);
+     if(steps){plan={...result,steps};break}
+     if(attempt===2)throw Error('AURA could not match every step to an available app action. Try narrowing your request or changing apps.');
+    }
+   }
    if(!Array.isArray(plan.steps)||!plan.steps.length||plan.steps.length>8)throw Error('Astra did not return a valid plan.');
    const r={id:uuid(),artifactReviewEnabled:true,prompt,name:clean(plan.name||prompt,100),interpretation:clean(plan.interpretation,600),live,registry,requestedTools:preferred.map(toolDescriptor),suggestedTools:inferred.map(toolDescriptor),discoveryWarnings:discovery.warnings,steps:assignConnections(plan.steps.map((x,i)=>safeStep(live?normalizeIntentStep(x,registry,accounts,plan.steps):x,i,registry)),accounts,registry),status:'plan',log:[],createdAt:now(),updatedAt:now()};
    s.runs.unshift(r);if(s.runs.length>60){const oldest=s.runs.findLastIndex(x=>x!==r&&['completed','plan'].includes(x.status));if(oldest>=0)s.runs.splice(oldest,1)}event(s,r,'Plan prepared; awaiting your approval.');return json(res,201,publicRun(r,s));
@@ -1568,12 +1587,14 @@ const server=http.createServer(async(req,res)=>{
    if(cmd==='artifact-thumbnail'&&m==='GET'){
     const step=r.steps.find(x=>x.id===u.searchParams.get('step')&&x.status==='completed');if(!step)throw Error('Design not found.');
     const id=resourceId(step.output?.data?.design?.id);if(!id)throw Error('No verified design ID.');
-    const c=await artifactAccount(s,r,step,'canva'),d=await readSavedCanva(s,c,id,step.output?.artifact?.link,true);
-    let thumbUrl;try{thumbUrl=new URL(d.thumbnail)}catch{}if(!thumbUrl||thumbUrl.protocol!=='https:'||thumbUrl.username||thumbUrl.password||!['document-export.canva.com','design-manipulation-download.canva.com','export-download.canva.com'].includes(thumbUrl.hostname))return json(res,404,{error:'Canva thumbnail is unavailable. Open the original design.'});
-    const img=await fetch(thumbUrl.href,{redirect:'error',signal:AbortSignal.timeout(15000)});const type=img.headers.get('content-type')?.split(';')[0];
-    if(!img.ok||!['image/png','image/jpeg','image/webp'].includes(type)||Number(img.headers.get('content-length'))>4*1024*1024)return json(res,404,{error:'Canva thumbnail unavailable.'});
-    const bytes=Buffer.from(await img.arrayBuffer());if(bytes.length>4*1024*1024)return json(res,404,{error:'Canva thumbnail too large.'});
-    res.writeHead(200,{'Content-Type':type,'Content-Length':bytes.length,'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'});return res.end(bytes);
+    const c=await artifactAccount(s,r,step,'canva');
+    let thumbnail=null;
+    try{thumbnail=(await readSavedCanva(s,c,id,step.output?.artifact?.link)).thumbnail}catch(e){console.info(JSON.stringify({event:'canva_thumbnail_metadata_unavailable',category:classifyFailure(e).failureKind}))}
+    try{
+     const {bytes,type,source}=await canvaPreview({designId:id,thumbnail,call:(method,url,body)=>fileProxy(s,c,'https://api.canva.com'+url,method,body)});
+     console.info(JSON.stringify({event:'canva_preview_verified',source,bytes:bytes.length}));
+     res.writeHead(200,{'Content-Type':type,'Content-Length':bytes.length,'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'});return res.end(bytes);
+    }catch(e){console.info(JSON.stringify({event:'canva_preview_unavailable',category:classifyFailure(e).failureKind}));return json(res,503,{error:'Canva could not provide a visual preview. Open the original design or try refreshing.'})}
    }
    if(m!=='POST')return json(res,405,{error:'Method not allowed'});
    const b=await reqBody(req);
@@ -1643,10 +1664,6 @@ const server=http.createServer(async(req,res)=>{
     if(stale&&!busy.has(r.id)){if(simpleGmailSend(r,stale,operation(stale.op,r.registry)))stale.previousDraft=stale.preview;stale.status='pending';r.status='running';delete stale.preview;delete stale.error;delete stale.inputDraft;delete stale.attachmentRepairRequested;event(s,r,'Preparing the correct action automatically. No changes were sent.','recovery');advance(s,r)}
     const previous=r.status==='blocked'&&r.steps.find(x=>x.status==='blocked'&&x.failureKind==='quota'&&!x.writeIntent&&!x.preview&&!x.recoveryState&&!x.legacyRecoveryMigrated);
     if(previous){previous.legacyRecoveryMigrated=true;resumeCheckpoint(previous.readCheckpoint);previous.status='pending';delete previous.error;delete previous.failureKind;r.status='running';event(s,r,'Recovering the saved workflow with the updated execution engine.','recovery')}
-    if(r.live&&creditKind(s)==='founder'&&r.status==='waiting'&&!r.creditPolicyVersion){
-     const waiting=r.steps.find(x=>x.status==='waiting'&&['user_model','global_model'].includes(x.recoveryState?.scope)&&(!x.writeIntent||x.writeIntent.state==='queued'));
-     if(waiting){r.creditPolicyVersion=CREDIT_VERSION;waiting.recoveryState.retryAt=Date.now();event(s,r,'The expanded testing allowance is available. Rechecking the saved workflow.','recovery')}
-    }
     recover(s,r);return json(res,200,publicRun(r,s))
    }
    if(m!=='POST')return json(res,405,{error:'Method not allowed'});const b=await reqBody(req);
