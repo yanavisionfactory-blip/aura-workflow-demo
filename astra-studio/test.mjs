@@ -1304,3 +1304,20 @@ test('Billing recovery checks within one minute, preserves provider cooldown and
  const daily=recoverySchedule(executionError('quota',{scope:'user_model'}),null,now);
  assert.equal(daily.retryAt,now+900000);assert.equal(daily.manualRetryAt,undefined);
 });
+
+test('Canva verifies real ID-bound opaque shortlinks without trusting arbitrary user URLs',async()=>{
+ const {providerCanva,canvaDesignLink}=await import('./artifact-verification.mjs');
+ const {canvaResult}=await import('./presentation-draft.mjs');
+ const id='DA_real',short='https://www.canva.com/d/opaque_token_19',title='AURA pilot',d={id,title,page_count:5,urls:{edit_url:short}};
+ assert.equal(providerCanva({design:d},id).link,short);
+ assert.equal(providerCanva({data:{design:d}},id).pageCount,5);
+ assert.equal(canvaResult({id:'job1',status:'success',result:{designs:[d]}},{title,slides:[]}).artifact.link,short);
+ assert.equal(canvaDesignLink(short,id),null);
+ assert.throws(()=>providerCanva({design:{id,title}},id,short),/usable link/);
+ assert.throws(()=>providerCanva({design:{...d,id:'DA_other'}},id),/usable link/);
+ assert.throws(()=>providerCanva({design:{...d,urls:{edit_url:'https://www.canva.com/design/DA_other/edit'}}},id),/usable link/);
+ assert.equal(canvaDesignLink('https://www.canva.com.evil.test/d/opaque_token_19',id,{provider:true}),null);
+ assert.equal(canvaDesignLink('https://www.canva.com:444/d/opaque_token_19',id,{provider:true}),null);
+ const src=await readFile(new URL('./server.mjs',import.meta.url),'utf8');
+ assert.match(src,/candidate\.artifactRecoveryVersion!==CANVA_IMPORT_VERSION&&candidate\.writeResource\?\.jobStatus==='success'/);
+});

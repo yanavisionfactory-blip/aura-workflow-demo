@@ -2,6 +2,7 @@
 // content; the connector sees binary import parameters, not invented slides.
 import {deflateRawSync} from 'node:zlib';
 import {executionError} from './execution-engine.mjs';
+import {canvaDesignLink,resourceId} from './artifact-verification.mjs';
 export const PPTX_MIME='application/vnd.openxmlformats-officedocument.presentationml.presentation';
 const plain=x=>typeof x==='string'?x.trim():'';
 const bounded=(x,n)=>plain(x).slice(0,n);
@@ -89,7 +90,7 @@ export function importJob(response){
  throw executionError('unconfirmed');
 }
 export function canvaResult(job,draft){
- if(job.status!=='success'||!Array.isArray(job.result?.designs)||job.result.designs.length!==1||typeof job.result.designs[0]?.id!=='string')throw executionError('unconfirmed');
- const d=job.result.designs[0];let link=null;for(const candidate of [d.urls?.edit_url,d.urls?.editUrl,d.edit_url,d.editUrl,d.urls?.view_url,d.urls?.viewUrl]){try{const u=new URL(candidate);if(u.protocol==='https:'&&(u.hostname==='www.canva.com'||u.hostname==='canva.com')&&!u.username&&!u.password&&/^\/(?:design|d)\//.test(u.pathname)&&u.pathname.split('/')[2]===d.id){link=u.href;break}}catch{}}
+ if(job.status!=='success'||!Array.isArray(job.result?.designs)||job.result.designs.length!==1||!resourceId(job.result.designs[0]?.id))throw executionError('unconfirmed');
+ const d=job.result.designs[0],link=[d.urls?.edit_url,d.urls?.editUrl,d.edit_url,d.editUrl,d.urls?.view_url,d.urls?.viewUrl].map(u=>canvaDesignLink(u,d.id,{provider:true})).find(Boolean)||null;
  return {summary:'Canva confirmed the imported presentation.',title:draft.title,verified:true,provider:'nango',action:'create-design-import-job',receipt:d.id,data:{design:{id:d.id,title:draft.title,...(link?{edit_url:link}:{})}},artifact:{kind:'presentation',draft,link}};
 }

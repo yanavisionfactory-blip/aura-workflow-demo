@@ -45,13 +45,23 @@ export function providerDocument(result,id){
  return {documentId:id,title:d.title,content:content.slice(0,limit),link:docURL(id),revisionId:typeof d.revisionId==='string'?d.revisionId:null,editable:!complex&&!clipped&&!!d.revisionId&&Number.isInteger(end)&&end===content.length+1,endIndex:end,clipped,verifiedAt:new Date().toISOString()};
 }
 export async function readDoc(call,id){if(!resourceId(id))throw fail('No real Google document ID was returned.');return providerDocument(await call('GET','https://docs.googleapis.com/v1/documents/'+encodeURIComponent(id)),id)}
-// Accept only a provider-returned URL that identifies this exact resource,
- // across native snake_case and catalog camelCase response shapes.
+// Canva returns opaque /d/ links; the short-link token is NOT the design ID.
+// Trust these only from the provider's exact ID-bound response. A manually
+// supplied link must contain the full matching design ID, never a short token.
+export function canvaDesignLink(url,id,{provider=false}={}){
+ if(!resourceId(id))return null;
+ const link=canvaLink(url);if(!link)return null;
+ const u=new URL(link);if(u.port)return null;
+ const parts=u.pathname.split('/').filter(Boolean);
+ if(parts[0]==='design'&&parts[1]===id)return link;
+ if(provider&&parts[0]==='d'&&parts.length===2&&resourceId(parts[1]))return link;
+ return null;
+}
 export function providerCanva(result,id,confirmedNativeLink=null){
  const d=locate(result,o=>o.id===id&&typeof o.title==='string');
- const providerLink=[d?.urls?.edit_url,d?.urls?.editUrl,d?.edit_url,d?.editUrl,d?.urls?.view_url,d?.urls?.viewUrl,d?.view_url,d?.viewUrl].map(canvaLink).find(u=>u&&new URL(u).pathname.split('/')[2]===id);
- const supplied=canvaLink(confirmedNativeLink);
- const link=providerLink||(supplied&&new URL(supplied).pathname.split('/')[2]===id?supplied:null);
+ const providerLink=[d?.urls?.edit_url,d?.urls?.editUrl,d?.edit_url,d?.editUrl,d?.urls?.view_url,d?.urls?.viewUrl,d?.view_url,d?.viewUrl].map(u=>canvaDesignLink(u,id,{provider:true})).find(Boolean);
+ const supplied=canvaDesignLink(confirmedNativeLink,id);
+ const link=providerLink||supplied;
  if(!d||!link)throw fail('Canva did not return a saved design with a usable link.');
  const count=d.page_count??d.pageCount;
  return {id,title:d.title,link,linkSource:providerLink?'provider':'confirmed_native_link',pageCount:Number.isInteger(count)?count:null,thumbnail:d.thumbnail?.url||null,verifiedAt:new Date().toISOString()};

@@ -1,6 +1,6 @@
 import {PPTX_MIME,importJob,canvaResult,makePresentation,validatePresentation} from './presentation-draft.mjs';
 import {executionError} from './execution-engine.mjs';
-export const CANVA_IMPORT_VERSION=3;
+export const CANVA_IMPORT_VERSION=4;
 const validId=id=>typeof id==='string'&&/^[\w-]{1,160}$/.test(id);
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 // Always use the officially documented binary body. No connector schema has to

@@ -1107,6 +1107,8 @@ async function preflightCanvaCreation(s,r,step,a,c){
 async function reconcileCanvaArtifact(s,r,step,a,c,nativeLink=null){
  const draft=validatePresentation(a,step.preview),resource=step.writeResource||{};
  let id=resourceId(resource.id),link=resource.link||canvaLink(nativeLink),proof=null;
+ // A persisted provider ID is stronger than a title query. Retrieve it directly.
+ if(id){try{const d=await readSavedCanva(s,c,id,link);if(d.title===draft.title&&(d.pageCount===null||d.pageCount===draft.slides.length)){step.writeResource={...resource,kind:'presentation',id,link:d.link};save(s);return canvaOutput(d,draft,c.provider)}}catch(e){console.info(JSON.stringify({event:'canva_recorded_id_readback',category:classifyFailure(e).failureKind,route:c.provider}))}}
  if(!id&&resource.jobId){
   try{const transport=await canvaTransport(c);let job;try{job=await transport.poll(resource.jobId)}catch(e){if(resource.transportVersion===CANVA_IMPORT_VERSION)throw e;const poll=await getNangoCatalogAction(ng,c,'get-design-import-job');job=importJob(await executeNango(ng,poll,{jobId:resource.jobId},c))}
    if(job.id!==resource.jobId)throw executionError('unconfirmed');
@@ -1117,7 +1119,7 @@ async function reconcileCanvaArtifact(s,r,step,a,c,nativeLink=null){
  if(!id||!link){
   // Search an owned design in the original account; require exact title,
   // a unique match and its creation timestamp inside the dispatch window.
-  const candidate=id||resourceId(link&&new URL(link).pathname.split('/')[2]);
+  const candidate=id||resourceId(link&&new URL(link).pathname.startsWith('/design/')&&new URL(link).pathname.split('/')[2]);
   try{const response=await listCanvaOwned(s,c,draft.title);
    const listing=canvaOwnedCandidates(response,{title:draft.title,dispatchedAt:step.writeIntent.dispatchedAt,id:candidate});
    if(!listing.length&&!candidate&&(!resource.jobId||resource.jobStatus==='failed')){
@@ -1133,7 +1135,7 @@ async function reconcileCanvaArtifact(s,r,step,a,c,nativeLink=null){
  let d;try{d=await readSavedCanva(s,c,id,link)}catch(e){if(!proof){
   const response=await listCanvaOwned(s,c,draft.title);proof=ownedCanvaMatch(response,{title:draft.title,dispatchedAt:step.writeIntent.dispatchedAt,id})
  }d=providerCanva(proof,id,link)}
- if(d.title!==draft.title||d.pageCount!==null&&d.pageCount!==draft.slides.length)throw executionError('unconfirmed',{detail:'The saved design does not match the approved title or page count.'});
+ if(d.title!==draft.title||d.pageCount!==null&&d.pageCount!==draft.slides.length){console.info(JSON.stringify({event:'canva_readback_mismatch',titleMatches:d.title===draft.title,expectedPages:draft.slides.length,actualPages:d.pageCount}));throw executionError('unconfirmed',{detail:'The saved design does not match the approved title or page count.'});}
  return canvaOutput(d,draft,c.provider);
 }
 
@@ -1575,7 +1577,7 @@ async function dispatchApproved(s,r,step){
   event(s,r,'Approved action '+(r.live?'confirmed by app':'simulated')+'.','success');
   if(r.live&&r.artifactReviewEnabled&&output.verificationLevel==='readback'&&['document_draft','presentation'].includes(action.reviewKind)&&r.steps.some(x=>x.status==='pending')){r.artifactReviewStepId=step.id;r.status='artifact_review';event(s,r,'Saved artifact verified. Review the actual result before continuing.','approval')}
  }catch(e){
-  const failure=classifyFailure(e);intent.state='uncertain';step.status='uncertain';step.failureKind=failure.failureKind;step.error='The app could not confirm the approved action. It may have completed; verify the result before taking another action.';r.status='blocked';
+  const failure=classifyFailure(e);intent.state='uncertain';step.status='uncertain';step.failureKind=failure.failureKind;step.error=step.writeResource?.kind==='presentation'&&step.writeResource?.jobStatus==='success'?'Canva completed the import. AURA is verifying the original saved design; a new copy will not be created.':'The app could not confirm the approved action. It may have completed; verify the result before taking another action.';r.status='blocked';
   console.info(JSON.stringify({event:'workflow_write_uncertain',engine:ENGINE_VERSION,route:step.provider||'internal',category:failure.failureKind,status:failure.providerStatus||null,hasJob:!!step.writeResource?.jobId,jobStatus:step.writeResource?.jobStatus||null}));
   event(s,r,step.error,'error');
   if(r.live&&(step.adaptiveWrite||['document_draft','presentation'].includes(action?.reviewKind))){
@@ -1644,7 +1646,7 @@ function recover(s,r){
  if(r.live&&r.status==='blocked'&&!busy.has(r.id)){
   const candidate=r.steps.find(x=>x.status==='uncertain'&&x.writeIntent&&(x.artifactRecoveryVersion!==CANVA_IMPORT_VERSION||(canvaRecoveryPending(x)&&Date.now()>=Number(x.artifactRecoveryAfter||0)))&&(x.adaptiveWrite||['document_draft','presentation'].includes(operation(x.op,r.registry)?.reviewKind)));
   if(candidate){
-   candidate.artifactRecoveryVersion=CANVA_IMPORT_VERSION;candidate.artifactRecoveryAttempts=(candidate.artifactRecoveryAttempts||0)+1;candidate.artifactRecoveryAfter=Date.now()+30000;busy.add(r.id);event(s,r,'Checking the original app for the saved artifact. No action will be repeated.','recovery');
+   if(candidate.artifactRecoveryVersion!==CANVA_IMPORT_VERSION&&candidate.writeResource?.jobStatus==='success'){candidate.artifactRecoveryAttempts=0;delete candidate.canvaRetryEligible;candidate.error='Canva completed the import. AURA is verifying the original saved design; a new copy will not be created.';}candidate.artifactRecoveryVersion=CANVA_IMPORT_VERSION;candidate.artifactRecoveryAttempts=(candidate.artifactRecoveryAttempts||0)+1;candidate.artifactRecoveryAfter=Date.now()+30000;busy.add(r.id);event(s,r,'Checking the original app for the saved artifact. No action will be repeated.','recovery');
    void workflowScope.run(r,()=>reconcileDispatchedArtifact(s,r,candidate)).catch(e=>{console.info(JSON.stringify({event:'artifact_recovery_failed',category:classifyFailure(e).failureKind,route:candidate.provider||'internal'}));event(s,r,'The saved result still requires verification.','recovery')}).finally(()=>{busy.delete(r.id);save(s);scheduleArtifactCheck(s,r,candidate);advance(s,r)});
    return;
   }
@@ -2125,7 +2127,7 @@ const server=http.createServer(async(req,res)=>{
    if(!step)throw Error('No step is awaiting a decision.');
    if(cmd==='retry-canva-import'){
     const a=operation(step.op,r.registry);
-    if(!r.live||step.status!=='uncertain'||a?.reviewKind!=='presentation'||!step.canvaRetryEligible||b.stepId!==step.id||busy.has(r.id))throw Error('Check the saved design first.');
+    if(!r.live||step.status!=='uncertain'||a?.reviewKind!=='presentation'||!step.canvaRetryEligible||step.writeResource?.jobStatus==='success'||b.stepId!==step.id||busy.has(r.id))throw Error('Check the saved design first.');
     // This is a NEW explicit review, not automatic replay of an ambiguous write.
     delete step.writeIntent;delete step.writeResource;delete step.canvaRetryEligible;delete step.error;delete step.failureKind;delete step.artifactRecoveryAttempts;delete step.artifactRecoveryAfter;
     step.status='approval';r.status='approval';event(s,r,'Review the approved slide again before creating a new Canva import. No duplicate action was sent.','approval');return json(res,200,publicRun(r,s));
