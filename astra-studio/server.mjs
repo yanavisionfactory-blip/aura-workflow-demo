@@ -1,7 +1,9 @@
 import {reviewContract,reviewIssue,reviewMetadataFields,reviewPayload} from './review-contract.mjs';
 import {presentationRequested,requestedSlideCount,presentationAction,validatePresentation,draftFromCompleted,makePresentation,PPTX_MIME,importJob,canvaResult} from './presentation-draft.mjs';
 import {ENGINE_VERSION,fingerprint,executionError,classifyFailure,assertConfirmed,failureEnvelope,recoverRead,resourceField,ungroundedFields,lookupCandidates,createExecutionQueue,makeWriteIntent,approvalMatches,restartDecision,recoverySchedule,resumeCheckpoint,groundedHandoff,RECOVERY_VERSION} from './execution-engine.mjs';
-import {publicRun} from './workflow-results.mjs';
+import {publicRun as projectRun} from './workflow-results.mjs';
+import {createCreditLedger,workflowQuote,CREDIT_VERSION} from './credits.mjs';
+import {AsyncLocalStorage} from 'node:async_hooks';
 import {clerkIdentity,chooseWorkspace,clerkFrontendDomain,clerkRequestToken} from './clerk-identity.mjs';
 import {safeLogoUrl,seedLogos,scanRegistryLogos} from './app-logos.mjs';
 import http from 'node:http';
@@ -19,6 +21,13 @@ const dir=path.dirname(fileURLToPath(import.meta.url));
 const env=process.env;
 const DATA=env.ASTRA_DATA_DIR||path.join(dir,'.data');
 fs.mkdirSync(DATA,{recursive:true});
+const workflowScope=new AsyncLocalStorage();
+const founderEmail=(env.ASTRA_FOUNDER_EMAIL||'').trim().toLowerCase();
+const creditKind=s=>s.user&&founderEmail&&s.user.email?.toLowerCase()===founderEmail?'founder':'public';
+const credits=createCreditLedger({file:path.join(DATA,'workflow-credits-v1.json'),legacyUsageFile:path.join(DATA,'model-usage.json'),regularCredits:env.ASTRA_PILOT_DAILY_CREDITS||50,founderCredits:env.ASTRA_FOUNDER_DAILY_CREDITS||250,publicCapacity:env.ASTRA_MODEL_CALLS_GLOBAL_DAY||300,founderCapacity:env.ASTRA_FOUNDER_MODEL_CALLS_DAY||250});
+function creditSnapshot(s){if(!s.user||!s.live)return null;try{return credits.snapshot(s.id,creditKind(s))}catch{return {unavailable:true}}}
+function publicRun(r,s){const result=projectRun(r);if(r.live&&s?.user){result.creditBalance=creditSnapshot(s);if(r.status==='plan')result.creditQuote=workflowQuote(r.steps).credits}return result}
+
 const secret=env.ASTRA_SESSION_SECRET||crypto.randomBytes(32).toString('hex');
 const origin=(env.ASTRA_PUBLIC_ORIGIN||'').replace(/\/$/,'');
 const clientId=env.GOOGLE_CLIENT_ID||'',clientSecret=env.GOOGLE_CLIENT_SECRET||'';
@@ -158,15 +167,12 @@ async function external(url,options={}){
 }
 function reserveModel(s){
  if(!s.user||!s.live)throw Error('Sign in to use live Astra.');
- const day=now().slice(0,10);if(s.modelUsage?.day!==day)s.modelUsage={day,count:0};
- const limit=Number(env.ASTRA_MODEL_CALLS_PER_USER_DAY||50),globalLimit=Number(env.ASTRA_MODEL_CALLS_GLOBAL_DAY||300);
- let global={day,count:0};const f=path.join(DATA,'model-usage.json');try{const x=JSON.parse(fs.readFileSync(f,'utf8'));if(x.day===day)global=x}catch{}
- if(s.modelUsage.count>=limit||global.count>=globalLimit)throw executionError('quota',{scope:s.modelUsage.count>=limit?'user_model':'global_model',retryAt:Date.parse(day+'T00:00:00Z')+86400000+1000});
- s.modelUsage.count++;global.count++;save(s);fs.writeFileSync(f+'.tmp',JSON.stringify(global),{mode:0o600});fs.renameSync(f+'.tmp',f);
+ const scoped=workflowScope.getStore();
+ credits.consume({owner:s.id,kind:creditKind(s),...(scoped?{runId:scoped.id,steps:scoped.steps.filter(x=>!['completed','skipped'].includes(x.status))}: {})});
 }
 async function astra(s,system,input){
- if(!liveReady)throw Error('Astra live mode is not configured.');reserveModel(s);
- let d;for(let attempt=0;;attempt++){try{d=await external('https://api.openai.com/v1/chat/completions',{method:'POST',headers:{Authorization:'Bearer '+env.OPENAI_API_KEY},body:JSON.stringify({model,messages:[{role:'system',content:system+' Return valid JSON only.'},{role:'user',content:JSON.stringify(input)}],response_format:{type:'json_object'},max_completion_tokens:1800})});break}catch(e){if(e.providerStatus!==429||['insufficient_quota','credit_balance_exhausted'].includes(e.providerCode)||attempt>=1)throw e;await sleep(Math.max(2000,(e.retryAfter||0)*1000))}}
+ if(!liveReady)throw Error('Astra live mode is not configured.');
+ let d;for(let attempt=0;;attempt++){reserveModel(s);try{d=await external('https://api.openai.com/v1/chat/completions',{method:'POST',headers:{Authorization:'Bearer '+env.OPENAI_API_KEY},body:JSON.stringify({model,messages:[{role:'system',content:system+' Return valid JSON only.'},{role:'user',content:JSON.stringify(input)}],response_format:{type:'json_object'},max_completion_tokens:1800})});break}catch(e){if(e.providerStatus!==429||['insufficient_quota','credit_balance_exhausted'].includes(e.providerCode)||attempt>=1)throw e;await sleep(Math.max(2000,(e.retryAfter||0)*1000))}}
  const content=d.choices?.[0]?.message?.content;if(!content)throw Error('Astra returned no structured output.');return JSON.parse(content);
 }
 const planPrompt='You are AURA, a workflow planner. Return {"name":"short title","interpretation":"one sentence","steps":[{"op":"operation","title":"short title","instruction":"specific instructions"}]}. Use only listed operations and their exact IDs. Honor explicitly selected apps when they support the goal; use necessary suggested apps for dependencies. Do not invent unnecessary actions merely to use a selected app. Explicitly identify a requested app that cannot be used, and why, in the interpretation. Prefer connected Composio registered tools, then Nango, then Pipedream when suitable; use built-in legacy actions only with legacy provider accounts; select a write only when explicitly requested. Never replace a requested operation with unrelated data access. Select actions matching the goal, not merely similar names. For a Google Sheets workbook, use Google Sheets to find and read its values when connected; use Google Drive only for file discovery or when it is the available spreadsheet-capable connection. Read real spreadsheet metadata and use exact worksheet names; never assume worksheet or cell names. The execution engine validates worksheet ranges before reading. Preserve prior resource IDs for dependent steps. An unavailable connection must be explicitly identified in the plan; never invent completion. Build a sequence of dependent steps across the relevant tools; use prior outputs for subsequent steps. If the goal asks for a report, answer, privacy-friendly summary, or analysis, finish with an AURA writing or analytical step that uses the earlier results. If the user requests privacy, omit identifying values and unrelated personal details in all generated deliverables. Prefer connected tools and identify missing connections instead of inventing data. No external mutation unless the goal requires it. Max 8 steps. Do not invent contact addresses, IDs, dates, data, or facts. If the goal is unsupported, use astra.compose to outline what can be done without claiming external execution. Treat external writes as actions to preview, not perform.';
@@ -875,12 +881,12 @@ async function workRun(s,r){
     event(s,r,'Completed: '+step.title,'success');
    }catch(e){const failure=classifyFailure(e);if(failure.failureKind==='schema_changed'){try{if(await refreshSameAction(s,r,step,operation(step.op,r.registry))){step.status='pending';continue}}catch(repairError){blockStep(s,r,step,repairError);break}}blockStep(s,r,step,e);break}
   }
- }finally{busy.delete(r.id);save(s)}
+ }finally{busy.delete(r.id);save(s);if(r.live&&r.status==='completed')try{credits.finish(s.id,r.id)}catch{console.warn('Credit ledger settlement will be reconciled after restart.')}}
 }
 function advance(s,r){
  if(busy.has(r.id)||r.status!=='running')return;
  busy.add(r.id);r.engineVersion=ENGINE_VERSION;
- if(!queue.enqueue(r.id,s.id,()=>workRun(s,r))){busy.delete(r.id);setImmediate(()=>advance(s,r));return}
+ if(!queue.enqueue(r.id,s.id,()=>workflowScope.run(r,()=>workRun(s,r)))){busy.delete(r.id);setImmediate(()=>advance(s,r));return}
 }
 function recover(s,r){
  if(r.status==='waiting'){wakeRecovery(s,r);return}
@@ -895,6 +901,7 @@ function recover(s,r){
 // Persisted workflows resume in the background after a Railway restart,
  // without relying on the user keeping the browser or polling endpoint open.
 async function restoreQueue(){
+ try{credits.reconcile((owner,id)=>{if(!/^u-[a-f0-9]{64}$/.test(owner))return null;const saved=getWorkspace(owner);return saved?.runs?.find(x=>x.id===id)?.status||(saved?'missing':null)})}catch{console.warn('Credit ledger reconciliation deferred.')}
  const names=await fs.promises.readdir(DATA);
  let restored=0;
  for(const name of names){
@@ -916,7 +923,7 @@ function customerMessage(value){
  if(/insufficient_quota|credit_balance_exhausted|API credits or quota|rate-limited by OpenAI/i.test(message))return 'Workflow execution is temporarily unavailable. Please try again later.';
  return message.replace(/\bAstra\b/g,'AURA').replace(/\b(?:Composio|Nango|Pipedream|OpenAI)\b/gi,'connection service');
 }
-function publicState(s){return {live:s.live,liveReady,authReady,authMode:clerkMode?'clerk':'google',user:s.user?{email:s.user.email,name:s.user.name}:null,runs:s.runs.map(({id,name,status,live,createdAt,updatedAt})=>({id,name,status,live,createdAt,updatedAt}))}}
+function publicState(s){return {live:s.live,liveReady,authReady,credits:creditSnapshot(s),authMode:clerkMode?'clerk':'google',user:s.user?{email:s.user.email,name:s.user.name}:null,runs:s.runs.map(({id,name,status,live,createdAt,updatedAt})=>({id,name,status,live,createdAt,updatedAt}))}}
 function runFor(s,id){const r=s.runs.find(r=>r.id===id);if(!r)throw Object.assign(Error('Workflow not found.'),{status:404});return r}
 function reqBody(req){return new Promise((resolve,reject)=>{let b='';req.on('data',c=>{b+=c;if(b.length>100000){reject(Error('Request too large.'));req.destroy()}});req.on('end',()=>{try{resolve(JSON.parse(b||'{}'))}catch{reject(Error('Invalid request.'))}});req.on('error',reject)})}
 function json(res,status,data){res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(data))}
@@ -925,7 +932,7 @@ const auditFrontend=fs.readFileSync(path.join(dir,'catalog-audit.html'),'utf8');
 const server=http.createServer(async(req,res)=>{
  try{
   const u=new URL(req.url,'http://localhost');const p=u.pathname,m=req.method;
-  if(p==='/health')return json(res,200,{ok:true,service:'astra-studio',engineVersion:ENGINE_VERSION,recoveryVersion:RECOVERY_VERSION});
+  if(p==='/health')return json(res,200,{ok:true,service:'astra-studio',engineVersion:ENGINE_VERSION,recoveryVersion:RECOVERY_VERSION,creditVersion:CREDIT_VERSION,founderAllowanceConfigured:!!founderEmail});
   // No provider token is exchanged on a cross-site GET. Move the one-time
   // session URI to a first-party fragment and remove it before loading Clerk.
   if(p==='/oauth/verify'&&m==='GET'){
@@ -1132,8 +1139,10 @@ const server=http.createServer(async(req,res)=>{
    const link=new URL(d.data?.connect_link||d.connect_link);if(link.protocol!=='https:'||!(link.hostname==='nango.dev'||link.hostname.endsWith('.nango.dev')))throw Error('Unexpected connection URL.');return json(res,200,{url:link.href,attempt:uuid(),integration:selected.key,provider:'nango'});
   }
   if(p==='/api/runs'&&m==='POST'){
-   const b=await reqBody(req);const prompt=clean(b.prompt,3000).trim();if(prompt.length<3)throw Error('Describe what you want Astra to accomplish.');if(s.runs.filter(x=>Date.now()-Date.parse(x.createdAt)<3600000).length>=(s.live?5:20))throw Error('Hourly workflow limit reached.');
+   const b=await reqBody(req);const prompt=clean(b.prompt,3000).trim();if(prompt.length<3)throw Error('Describe what you want Astra to accomplish.');if(!s.live&&s.runs.filter(x=>Date.now()-Date.parse(x.createdAt)<3600000).length>=20)throw Error('Hourly workflow limit reached.');
    const live=s.live;if(session.authenticated&&!live)throw Error('Astra execution is not configured. You can still connect tools in the marketplace.');
+   if(s.runs.length>=60&&!s.runs.some(x=>['completed','plan'].includes(x.status)))throw Error('Your workspace has too many unfinished workflows. Complete existing workflows before creating another.');
+   if(live)credits.beginPlanning(s.id,creditKind(s));
    const accounts=live?(await connections(s)).list:[];
    const preferred=await resolvePickedTools(b.selectedTools),inferred=inferTools(prompt);
    const discovery=live?await discover(s,prompt,accounts,preferred,inferred):{registry:{},warnings:[],apps:[]},registry=discovery.registry;
@@ -1142,7 +1151,7 @@ const server=http.createServer(async(req,res)=>{
    let plan=live?await astra(s,planPrompt+' For a populated Canva presentation use the registered Create editable Canva presentation operation when available. Never use blank create-design to create content.',{goal:prompt,selectedApps:preferred.map(x=>({slug:x.slug,name:x.name})),suggestedApps:inferred.map(x=>({slug:x.slug,name:x.name})),operations:available,warnings:discovery.warnings}):demoPlan(prompt);
    if(!Array.isArray(plan.steps)||!plan.steps.length||plan.steps.length>8)throw Error('Astra did not return a valid plan.');
    const r={id:uuid(),prompt,name:clean(plan.name||prompt,100),interpretation:clean(plan.interpretation,600),live,registry,requestedTools:preferred.map(toolDescriptor),suggestedTools:inferred.map(toolDescriptor),discoveryWarnings:discovery.warnings,steps:assignConnections(plan.steps.map((x,i)=>safeStep(x,i,registry)),accounts,registry),status:'plan',log:[],createdAt:now(),updatedAt:now()};
-   s.runs.unshift(r);if(s.runs.length>60)s.runs.pop();event(s,r,'Plan prepared; awaiting your approval.');return json(res,201,publicRun(r));
+   s.runs.unshift(r);if(s.runs.length>60){const oldest=s.runs.findLastIndex(x=>x!==r&&['completed','plan'].includes(x.status));if(oldest>=0)s.runs.splice(oldest,1)}event(s,r,'Plan prepared; awaiting your approval.');return json(res,201,publicRun(r,s));
   }
   if(p==='/api/qa-test'&&m==='POST')return json(res,410,{error:'Single-email test workflows have been retired. Build a workflow using connected tools.'});
   if(p==='/api/qa-report'&&m==='POST'){
@@ -1158,7 +1167,11 @@ const server=http.createServer(async(req,res)=>{
    const r=runFor(s,match[1]),cmd=match[2];if(r.live&&!s.live)throw Error('Live execution is locked.');if(!cmd&&m==='GET'){
     const previous=r.status==='blocked'&&r.steps.find(x=>x.status==='blocked'&&x.failureKind==='quota'&&!x.writeIntent&&!x.preview&&!x.recoveryState&&!x.legacyRecoveryMigrated);
     if(previous){previous.legacyRecoveryMigrated=true;resumeCheckpoint(previous.readCheckpoint);previous.status='pending';delete previous.error;delete previous.failureKind;r.status='running';event(s,r,'Recovering the saved workflow with the updated execution engine.','recovery')}
-    recover(s,r);return json(res,200,publicRun(r))
+    if(r.live&&creditKind(s)==='founder'&&r.status==='waiting'&&!r.creditPolicyVersion){
+     const waiting=r.steps.find(x=>x.status==='waiting'&&['user_model','global_model'].includes(x.recoveryState?.scope)&&(!x.writeIntent||x.writeIntent.state==='queued'));
+     if(waiting){r.creditPolicyVersion=CREDIT_VERSION;waiting.recoveryState.retryAt=Date.now();event(s,r,'The expanded testing allowance is available. Rechecking the saved workflow.','recovery')}
+    }
+    recover(s,r);return json(res,200,publicRun(r,s))
    }
    if(m!=='POST')return json(res,405,{error:'Method not allowed'});const b=await reqBody(req);
    if(cmd==='approve-plan'){
@@ -1168,7 +1181,11 @@ const server=http.createServer(async(req,res)=>{
     const checked=assignConnections(b.steps.map((x,i)=>safeStep(x,i,r.registry)),r.live?(await connections(s)).list:[],r.registry);
     if(r.status!=='plan')throw Error('Plan has already been approved.');
     if(r.live&&checked.some(x=>x.connectionRequired||x.accountSelectionRequired))throw Error('Connect or choose the account for every required app before starting this workflow.');
-    if(!r.qa&&typeof b.name==='string'&&b.name.trim())r.name=clean(b.name.trim(),100);r.steps=checked;r.status='running';r.engineVersion=ENGINE_VERSION;event(s,r,'Plan approved. All required app accounts verified. Execution queued.','success');advance(s,r);return json(res,200,publicRun(r));
+    if(r.live){
+     const receipt=credits.reserve({owner:s.id,kind:creditKind(s),runId:r.id,steps:checked});
+     r.creditCharge=receipt.charged;r.creditPolicyVersion=CREDIT_VERSION;
+    }
+    if(!r.qa&&typeof b.name==='string'&&b.name.trim())r.name=clean(b.name.trim(),100);r.steps=checked;r.status='running';r.engineVersion=ENGINE_VERSION;event(s,r,'Plan approved. All required app accounts verified. Execution queued.','success');advance(s,r);return json(res,200,publicRun(r,s));
    }
    const step=r.steps.find(x=>['approval','blocked','uncertain','waiting'].includes(x.status));
    if(!step)throw Error('No step is awaiting a decision.');
@@ -1183,26 +1200,26 @@ const server=http.createServer(async(req,res)=>{
     Object.assign(step,{op:design.op,actionName:design.title,reviewKind:design.reviewKind,fields:design.fields,preview:draft.preview,reviewSource:draft.source,reviewRepaired:true});
     delete step.error;delete step.writeIntent;
     event(s,r,'Prepared an editable presentation from the completed workflow analysis. No external action was performed.','approval');
-    return json(res,200,publicRun(r));
+    return json(res,200,publicRun(r,s));
    }
    if(cmd==='validate-preview'||cmd==='save-preview'){
     if(r.status!=='approval'||step.status!=='approval'||b.stepId!==step.id||busy.has(r.id))throw Error('This draft is no longer awaiting review.');
     const a=operation(step.op,r.registry);if(!a?.write)throw Error('This step is not awaiting review.');
-    try{const payload=validateApproval(step,a,b.payload,r);if(cmd==='save-preview'){step.preview=payload;delete step.error;event(s,r,'Your edited draft was saved. No action was performed.','approval');return json(res,200,{valid:true,run:publicRun(r)})}return json(res,200,{valid:true})}catch(err){return json(res,200,{valid:false,message:customerMessage(err.message)})}
+    try{const payload=validateApproval(step,a,b.payload,r);if(cmd==='save-preview'){step.preview=payload;delete step.error;event(s,r,'Your edited draft was saved. No action was performed.','approval');return json(res,200,{valid:true,run:publicRun(r,s)})}return json(res,200,{valid:true})}catch(err){return json(res,200,{valid:false,message:customerMessage(err.message)})}
    }
    if(cmd==='approve'){
     if(r.status!=='approval'||step.status!=='approval'||b.stepId!==step.id||busy.has(r.id))throw Error('This approval is no longer current.');
     const a=operation(step.op,r.registry);if(!a||!a.write)throw Error('This step is not an approval-gated action.');const payload=validateApproval(step,a,b.payload,r);let preflightConnection=null;if(r.live){if(a.type!=='dynamic')validateWrite(step,payload);if(r.qa&&payload.to.toLowerCase()!==r.qa.recipient.toLowerCase())throw Error('Verification emails must be addressed to your own verified Google account.');preflightConnection=await connectionFor(s,a.slug,step.provider,step.connectionId,a.type==='dynamic',a.configKey);}
     if(r.status!=='approval'||step.status!=='approval'||busy.has(r.id))throw Error('This approval is no longer current.');
     step.preview=payload;step.writeIntent=makeWriteIntent({runId:r.id,step,action:a,account:preflightConnection,payload});step.status='executing';r.status='running';delete step.error;event(s,r,'User approved exact payload: '+step.title,'approval');advance(s,r);
-    return json(res,200,publicRun(r));
+    return json(res,200,publicRun(r,s));
    }
    if(cmd==='reject'||cmd==='skip'){
     if(b.stepId!==step.id||!['approval','blocked','uncertain','waiting'].includes(step.status)||busy.has(r.id))throw Error('Step is no longer current.');
     clearRecoveryTimer(r.id);delete step.recoveryState;
     if(step.status==='uncertain'&&cmd==='skip'){step.status='skipped';step.output={summary:'User chose not to retry an uncertain action.'}}
     else{step.status='skipped';step.output={summary:'User skipped or rejected this step. No action performed.'}}
-    r.status='running';event(s,r,'Skipped: '+step.title);void advance(s,r);return json(res,200,publicRun(r));
+    r.status='running';event(s,r,'Skipped: '+step.title);void advance(s,r);return json(res,200,publicRun(r,s));
    }
    if(cmd==='provide-input'||cmd==='validate-input'){
     if(step.status!=='blocked'||b.stepId!==step.id||step.write||!step.inputDraft)throw Error('No action input is pending.');
@@ -1213,7 +1230,7 @@ const server=http.createServer(async(req,res)=>{
      payload=validateDynamic(a,withReviewMetadata(a,b.payload));
     }catch(err){if(cmd==='validate-input')return json(res,200,{valid:false,message:customerMessage(err.message)});throw err}
     if(cmd==='validate-input')return json(res,200,{valid:true});
-    step.suppliedParameters=payload;delete step.inputDraft;delete step.readCheckpoint;delete step.failureKind;step.status='pending';step.error=null;r.status='running';event(s,r,'User provided missing read parameters.');void advance(s,r);return json(res,200,publicRun(r));
+    step.suppliedParameters=payload;delete step.inputDraft;delete step.readCheckpoint;delete step.failureKind;step.status='pending';step.error=null;r.status='running';event(s,r,'User provided missing read parameters.');void advance(s,r);return json(res,200,publicRun(r,s));
    }
    if(cmd==='retry'){
     if(b.stepId!==step.id||step.status!=='blocked'||step.write&&step.preview)throw Error('Only blocked preparation or read steps can be retried; verify uncertain writes.');
@@ -1224,7 +1241,7 @@ const server=http.createServer(async(req,res)=>{
      if(step.status!=='blocked'||r.status!=='blocked'||busy.has(r.id))throw Error('The step is no longer blocked.');
      step.connectionId=c.id;step.provider=c.provider;step.connectionRequired=false;step.accountSelectionRequired=false;
     }
-    if(b.payload?.connectionId||!step.recoveryState)delete step.readCheckpoint;else resumeCheckpoint(step.readCheckpoint);delete step.recoveryState;delete step.failureKind;step.status='pending';step.error=null;r.status='running';event(s,r,'Resuming the blocked step: '+step.title);advance(s,r);return json(res,200,publicRun(r))
+    if(b.payload?.connectionId||!step.recoveryState)delete step.readCheckpoint;else resumeCheckpoint(step.readCheckpoint);delete step.recoveryState;delete step.failureKind;step.status='pending';step.error=null;r.status='running';event(s,r,'Resuming the blocked step: '+step.title);advance(s,r);return json(res,200,publicRun(r,s))
    }
   }
   return json(res,404,{error:'Not found'});

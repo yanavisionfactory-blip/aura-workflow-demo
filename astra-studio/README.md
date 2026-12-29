@@ -95,3 +95,12 @@ based solely on the model's text.
 - The same input editor also handles blocked read steps, with server-side validation before continuing. For direct actions, both Save Draft and Approve reject opaque binary/encoded or unsupported structured inputs, invalid types and unknown fields. Actual provider execution still requires the exact account, current schema and an explicit approval. Unsupported formats need a dedicated artifact adapter; the app does not fabricate a visual preview.
 - Monitor includes expandable completed-step results. Confirmed writes expose a safe, clearly labeled record of the exact approved draft, not raw provider logs or unconfirmed results. Privacy-requested workflows omit that approved-content record. Artifact imports retain their specific verified result cards.
 - Regression coverage includes 30 representative action types across three connector schemas (90 fixtures), exact nested edits, typed inputs, guardrails, and the existing real-server mocked-provider integration cases. Provider OAuth availability and every external action are not implied by those tests.
+
+
+### Workflow credit pilot
+
+Signed-in customers receive 50 free workflow credits per UTC day (configurable with `ASTRA_PILOT_DAILY_CREDITS`). A plan is quoted at 2 credits plus 2 per step plus 1 per approval-gated write. The quoted charge is recorded once at plan approval, and automatic recovery is included. No payment or subscription is processed. Workflows approved before migration are not charged retroactively.
+
+The server reserves conservative model-request capacity for the selected plan before entering execution. Active leases protect that capacity from other workflows and planning calls; unused capacity is released at completion. Capacity beyond the estimate is acquired from unreserved capacity when possible, otherwise the workflow uses persisted recovery. Dormant reservations expire after 48 hours, but previously approved workflows never pay a second credit charge.
+
+The founder testing pool uses only the exact verified email configured by `ASTRA_FOUNDER_EMAIL`, a separate daily credit grant (`ASTRA_FOUNDER_DAILY_CREDITS`) and a separate bounded request allowance (`ASTRA_FOUNDER_MODEL_CALLS_DAY`). The existing global daily model-call allowance remains the public pool. These are not equivalent to monetary API credits or a guaranteed provider budget. The single-replica atomic ledger lives on the existing persistent volume; use a transactional shared store before scaling to multiple replicas.

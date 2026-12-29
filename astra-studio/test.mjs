@@ -76,13 +76,13 @@ test('Google OIDC, Nango-first multi-tool execution, Pipedream fallback, and ext
   return original(url,opt);
  };
  `);
- const {proc,base}=await start(data,18974,{GOOGLE_CLIENT_ID:'google-test',GOOGLE_CLIENT_SECRET:'google-secret',ASTRA_PUBLIC_ORIGIN:'https://astra.example.com',ASTRA_ALLOW_PUBLIC_SIGNIN:'true',OPENAI_API_KEY:'mock-openai',PIPEDREAM_CLIENT_ID:'pd-id',PIPEDREAM_CLIENT_SECRET:'pd-secret',PIPEDREAM_PROJECT_ID:'pd-prj',NANGO_API_KEY:'ng-key'},['--import',stub]);
+ const {proc,base}=await start(data,18974,{GOOGLE_CLIENT_ID:'google-test',GOOGLE_CLIENT_SECRET:'google-secret',ASTRA_PUBLIC_ORIGIN:'https://astra.example.com',ASTRA_ALLOW_PUBLIC_SIGNIN:'true',OPENAI_API_KEY:'mock-openai',ASTRA_FOUNDER_EMAIL:'other@example.com',ASTRA_MODEL_CALLS_PER_USER_DAY:'1',PIPEDREAM_CLIENT_ID:'pd-id',PIPEDREAM_CLIENT_SECRET:'pd-secret',PIPEDREAM_PROJECT_ID:'pd-prj',NANGO_API_KEY:'ng-key'},['--import',stub]);
  try{
   const call=client(base);let state=(await call('/api/state')).data;assert.equal(state.liveReady,true);assert.equal(state.live,false);
   const start=await call('/api/auth/google/start');assert.equal(start.status,303);let u=new URL(start.location);assert.equal(u.hostname,'accounts.google.com');assert.equal(u.searchParams.get('code_challenge_method'),'S256');assert.ok(u.searchParams.get('nonce'));assert.equal(u.searchParams.get('scope'),'openid email profile');
   assert.match((await call('/api/auth/google/callback?state=bad&code=bad')).location,/auth_error/);assert.equal((await call('/api/state')).data.live,false);
   async function login(c,user,email,params='',expected='/'){const init=await c('/api/auth/google/start'+params),q=new URL(init.location).searchParams;const code=Buffer.from(JSON.stringify({nonce:q.get('nonce'),user,email})).toString('base64url');const cb=await c('/api/auth/google/callback?'+new URLSearchParams({state:q.get('state'),code}));assert.equal(cb.location,expected);return (await c('/api/state')).data}
-  state=await login(call,'user-one','tester@example.com','?next=market&app=canva','/?view=market&app=canva');assert.equal(state.live,true);assert.equal(state.user.email,'tester@example.com');assert.ok(!Object.hasOwn(state,'model'));assert.ok(!Object.hasOwn(state,'providers'));
+  state=await login(call,'user-one','tester@example.com','?next=market&app=canva','/?view=market&app=canva');assert.equal(state.live,true);assert.equal(state.user.email,'tester@example.com');assert.equal(state.credits.available,50);assert.equal(state.credits.founder,false);assert.ok(!Object.hasOwn(state,'model'));assert.ok(!Object.hasOwn(state,'providers'));
   const accounts=(await call('/api/connections')).data.list;assert.equal(accounts.length,6);assert.equal(accounts[0].provider,'nango');assert.ok(accounts.some(x=>x.slug==='gmail'&&x.configKey==='google-mail'));assert.ok(!accounts.some(x=>x.id==='unowned'));
   const guest=client(base);const publicSearch=(await guest('/api/catalog?q=Rare%20App')).data;assert.equal(publicSearch.dynamic,true);assert.equal(publicSearch.entries[0].slug,'rare_app');assert.equal((await guest('/api/connect',{provider:'pipedream',slug:'rare_app'})).status,401);assert.deepEqual((await guest('/api/connections')).data.list,[]);
   const search=(await call('/api/catalog?q=Rare%20App')).data;assert.equal(search.entries[0].slug,'rare_app');assert.equal(search.total,1);
@@ -115,19 +115,19 @@ test('Google OIDC, Nango-first multi-tool execution, Pipedream fallback, and ext
 
   assert.equal((await call('/api/qa-test',{provider:'nango'})).status,410);
   let r=(await call('/api/runs',{prompt:'Check Gmail and GitHub, summarize, then post to Slack after approval'})).data;
-  assert.equal(r.status,'plan');assert.equal(r.steps[0].provider,'nango');assert.equal(r.steps[1].provider,'pipedream');assert.equal(r.steps[3].provider,'nango');assert.ok(r.steps.every(x=>x.preview===null));
+  assert.equal(r.status,'plan');assert.equal(r.creditQuote,11);assert.equal(r.creditBalance.available,50);assert.equal(r.steps[0].provider,'nango');assert.equal(r.steps[1].provider,'pipedream');assert.equal(r.steps[3].provider,'nango');assert.ok(r.steps.every(x=>x.preview===null));
   assert.equal((await call('/api/runs/'+r.id+'/approve',{stepId:'4',payload:{}})).status,400);
-  r=(await call('/api/runs/'+r.id+'/approve-plan',{steps:r.steps})).data;assert.equal(r.status,'running');r=await poll(call,r,'approval');assert.equal(r.status,'approval');
+  r=(await call('/api/runs/'+r.id+'/approve-plan',{steps:r.steps})).data;assert.equal(r.status,'running');assert.equal(r.creditCharge,11);assert.equal(r.creditBalance.available,39);r=await poll(call,r,'approval');assert.equal(r.status,'approval');
   assert.deepEqual(r.steps.map(x=>x.status),['completed','completed','completed','approval']);assert.equal(r.steps[0].output.verified,true);assert.equal(r.steps[1].output.verified,true);assert.ok(!Object.hasOwn(r.steps[0].output,'data'));assert.equal(r.steps[3].preview.channel,'C_TEST');
   await assert.rejects(readFile(path.join(data,'writes.log'),'utf8'));
   r=(await call('/api/runs/'+r.id+'/approve',{stepId:'4',payload:{channel:'C_TEST',text:'Edited approved report'}})).data;r=await poll(call,r,'completed');assert.equal(r.steps[3].output.verified,true);assert.ok(!Object.hasOwn(r.steps[3].output,'receipt'));
   assert.equal((await call('/api/runs/'+r.id+'/approve',{stepId:'4',payload:{}})).status,400);
   const writes=(await readFile(path.join(data,'writes.log'),'utf8')).trim().split('\n').map(JSON.parse);assert.equal(writes.length,1);assert.equal(writes[0].provider,'nango');assert.equal(writes[0].payload.text,'Edited approved report');
   let dynamic=(await call('/api/runs',{prompt:'dynamic workflow: read Notion project and create an issue in the selected app, then summarize',selectedTools:['linear']})).data;
-  assert.equal(dynamic.status,'plan');assert.deepEqual(dynamic.requestedTools.map(x=>x.slug),['linear']);assert.equal(dynamic.steps[0].op,'pd:notion-list-pages');assert.equal(dynamic.steps[1].provider,'pipedream');assert.equal(dynamic.steps[1].write,true);
+  assert.equal(dynamic.status,'plan');assert.equal(dynamic.creditQuote,9);assert.equal(dynamic.creditBalance.available,39);assert.deepEqual(dynamic.requestedTools.map(x=>x.slug),['linear']);assert.equal(dynamic.steps[0].op,'pd:notion-list-pages');assert.equal(dynamic.steps[1].provider,'pipedream');assert.equal(dynamic.steps[1].write,true);
   const tampered=dynamic.steps.map(x=>({...x}));tampered[0].op='pd:fake-action';assert.equal((await call('/api/runs/'+dynamic.id+'/approve-plan',{steps:tampered})).status,400);
   const wrongAccount=dynamic.steps.map(x=>({...x}));wrongAccount[1].connectionId='apn_notion';assert.equal((await call('/api/runs/'+dynamic.id+'/approve-plan',{steps:wrongAccount})).status,400);
-  dynamic=(await call('/api/runs/'+dynamic.id+'/approve-plan',{steps:dynamic.steps})).data;assert.equal(dynamic.status,'running');
+  dynamic=(await call('/api/runs/'+dynamic.id+'/approve-plan',{steps:dynamic.steps})).data;assert.equal(dynamic.status,'running');assert.equal(dynamic.creditCharge,9);assert.equal(dynamic.creditBalance.available,30);
   dynamic=await poll(call,dynamic,'approval');assert.equal(dynamic.status,'approval');assert.equal(dynamic.steps[0].status,'completed');assert.equal(dynamic.steps[0].output.verified,true);assert.ok(!JSON.stringify(dynamic.steps[0].output).includes('page-real-1'));assert.ok(!Object.hasOwn(dynamic.steps[0].output,'data'));assert.ok(!JSON.stringify(dynamic).includes('MUST_NOT_LEAK'));assert.deepEqual(dynamic.steps[1].preview.tags,['test']);assert.equal(dynamic.steps[1].preview.title,'Follow up on Project Apollo');
   let recorded=(await readFile(path.join(data,'dynamic.log'),'utf8')).trim().split('\n').map(JSON.parse);assert.equal(recorded.length,1);assert.equal(recorded[0].id,'notion-list-pages');
   assert.equal((await call('/api/runs/'+dynamic.id+'/approve',{stepId:'2',payload:{...dynamic.steps[1].preview,linear:{authProvisionId:'unauthorized'}}})).status,400);
@@ -138,10 +138,10 @@ test('Google OIDC, Nango-first multi-tool execution, Pipedream fallback, and ext
   let saved=(await call('/api/runs/'+dynamic.id+'/save-preview',{stepId:'2',payload:edited})).data;assert.equal(saved.valid,true);assert.equal(saved.run.status,'approval');assert.deepEqual(saved.run.steps[1].preview,edited);
   assert.equal((await readFile(path.join(data,'dynamic.log'),'utf8')).trim().split('\n').length,1);
   dynamic=(await call('/api/runs/'+dynamic.id+'/approve',{stepId:'2',payload:edited})).data;dynamic=await poll(call,dynamic,'completed');
-  assert.equal(dynamic.status,'completed');assert.equal(dynamic.steps[1].output.verified,true);assert.ok(!JSON.stringify(dynamic.steps[1].output).includes('issue-real-1'));assert.equal(dynamic.steps[1].output.reviewed.kind,'record');assert.ok(JSON.stringify(dynamic.steps[1].output.reviewed).includes('Edited follow-up'));assert.equal(dynamic.steps[2].status,'completed');
+  assert.equal(dynamic.status,'completed');assert.equal(dynamic.creditBalance.available,30);assert.equal(dynamic.steps[1].output.verified,true);assert.ok(!JSON.stringify(dynamic.steps[1].output).includes('issue-real-1'));assert.equal(dynamic.steps[1].output.reviewed.kind,'record');assert.ok(JSON.stringify(dynamic.steps[1].output.reviewed).includes('Edited follow-up'));assert.equal(dynamic.steps[2].status,'completed');
   recorded=(await readFile(path.join(data,'dynamic.log'),'utf8')).trim().split('\n').map(JSON.parse);assert.equal(recorded.length,2);assert.equal(recorded[1].configured_props.title,'Edited follow-up');assert.equal(recorded[1].configured_props.linear.authProvisionId,'apn_linear');assert.deepEqual(recorded[1].configured_props.tags,['test','edited']);
   assert.equal((await call('/api/runs/'+dynamic.id+'/approve',{stepId:'2',payload:{}})).status,400);
-  const other=client(base);assert.equal((await login(other,'user-two','other@example.com','?next=https%3A%2F%2Fevil.example&app=canva')).runs.length,0);assert.deepEqual((await other('/api/connections')).data.list,[]);assert.equal((await other('/api/runs/'+r.id)).status,404);assert.equal((await guest('/api/runs/'+r.id)).status,404);
+  const other=client(base);const founder=await login(other,'user-two','other@example.com','?next=https%3A%2F%2Fevil.example&app=canva');assert.equal(founder.runs.length,0);assert.equal(founder.credits.available,250);assert.equal(founder.credits.founder,true);assert.deepEqual((await other('/api/connections')).data.list,[]);assert.equal((await other('/api/runs/'+r.id)).status,404);assert.equal((await guest('/api/runs/'+r.id)).status,404);
   assert.equal((await call('/api/auth/logout',{})).data.live,false);assert.equal((await call('/api/state')).data.live,false);
   assert.equal((await login(call,'user-one','tester@example.com')).runs.length,2);assert.equal((await call('/api/connections')).data.list.length,6);
  }finally{proc.kill();await wait(100);await rm(data,{recursive:true,force:true})}
@@ -809,4 +809,81 @@ test('Durable scheduled workflow resumes after service restart without browser p
   assert.equal(result.steps[2].status,'approval');assert.equal(result.steps[2].writeIntent,undefined);assert.equal(result.steps[2].output,undefined);
   assert.ok(result.log.some(x=>x.detail.includes('Automatically resuming')));assert.equal(result.log.filter(x=>x.detail==='Started: Already completed').length,0);
  }finally{proc.kill();await wait(100);await rm(data,{recursive:true,force:true})}
+});
+
+test('Workflow credits: isolate founder/public allowances, reserve shared capacity before starting, protect active runs and charge exactly once',async()=>{
+ const {createCreditLedger,workflowQuote}=await import('./credits.mjs');
+ const data=await mkdtemp(path.join(os.tmpdir(),'aura-credits-'));let time=Date.UTC(2026,11,28,23,55);
+ const opts={file:path.join(data,'ledger.json'),legacyUsageFile:path.join(data,'legacy.json'),regularCredits:50,founderCredits:250,publicCapacity:40,founderCapacity:250,clock:()=>time};
+ const steps=[{op:'dynamic.read',type:'dynamic',slug:'example',write:false,title:'Read',instruction:'Read data'}];
+ const publicUser='public-user',other='other-user',founder='founder-user';
+ try{
+  let l=createCreditLedger(opts);assert.deepEqual(workflowQuote(steps),{credits:4,capacity:18});
+  assert.equal(l.snapshot(publicUser,'public').available,50);assert.equal(l.snapshot(founder,'founder').available,250);
+  const reserve=(owner,kind,runId)=>l.reserve({owner,kind,runId,steps});
+  assert.equal(reserve(publicUser,'public','r1').charged,4);assert.equal(l.snapshot(publicUser,'public').available,46);
+  assert.equal(reserve(publicUser,'public','r1').charged,4);assert.equal(l.snapshot(publicUser,'public').available,46);
+  assert.throws(()=>reserve(other,'public','r1'),/ownership/);
+  assert.equal(reserve(other,'public','r2').charged,4);
+  assert.throws(()=>reserve(other,'public','r3'),/capacity/);assert.equal(l.snapshot(other,'public').available,46);
+  // Planning cannot consume the 36 slots reserved to accepted workflows.
+  for(let i=0;i<4;i++)l.consume({owner:other,kind:'public'});
+  assert.throws(()=>l.consume({owner:other,kind:'public'}),/usage limit/);
+  // Founder has a separate capacity pool, even after public reaches its limit.
+  assert.equal(reserve(founder,'founder','rf').charged,4);
+  assert.equal(l.snapshot(founder,'founder').available,246);
+  // Reserve + consume are persisted across service restarts; no extra
+  // customer debit on recovery, and both admitted users retain their slots.
+  l=createCreditLedger(opts);
+  for(let i=0;i<18;i++)l.consume({owner:publicUser,kind:'public',runId:'r1',steps});
+  for(let i=0;i<18;i++)l.consume({owner:other,kind:'public',runId:'r2',steps});
+  assert.equal(l.snapshot(publicUser,'public').available,46);assert.equal(l.snapshot(other,'public').available,46);
+  assert.throws(()=>l.consume({owner:other,kind:'public',runId:'r2',steps}),/usage limit/);
+  l.finish(publicUser,'r1');
+  time+=10*60000;assert.equal(l.snapshot(other,'public').available,50);
+  l.consume({owner:other,kind:'public',runId:'r2',steps}); // recovery after reset: no extra charge
+  l.finish(other,'r2');assert.equal(l.snapshot(other,'public').available,50);
+  assert.equal(l.snapshot(founder,'founder').available,250);
+ }finally{await rm(data,{recursive:true,force:true})}
+});
+test('Credit ledger migrates prior public usage without blocking founder, reconciles a crash before plan commit and safely grandfathers prior runs',async()=>{
+ const {createCreditLedger}=await import('./credits.mjs');const data=await mkdtemp(path.join(os.tmpdir(),'aura-credit-migrate-'));let time=Date.UTC(2026,11,29,2);
+ const file=path.join(data,'ledger.json'),legacyUsageFile=path.join(data,'legacy-model.json');
+ const steps=[{op:'astra.analyze',type:'document',write:false,title:'Analyze'}];
+ try{
+  await writeFile(legacyUsageFile,JSON.stringify({day:'2026-12-29',count:30}));
+  let l=createCreditLedger({file,legacyUsageFile,publicCapacity:30,founderCapacity:250,clock:()=>time});
+  assert.throws(()=>l.beginPlanning('regular','public'),/capacity/);
+  l.beginPlanning('owner','founder');l.consume({owner:'owner',kind:'founder'});
+  l.reserve({owner:'owner',kind:'founder',runId:'interrupted',steps});assert.equal(l.snapshot('owner','founder').available,246);
+  l=createCreditLedger({file,legacyUsageFile,publicCapacity:30,founderCapacity:250,clock:()=>time});
+  l.reconcile((_owner,id)=>id==='interrupted'?'plan':null);
+  assert.equal(l.snapshot('owner','founder').available,250);
+  l.consume({owner:'owner',kind:'founder',runId:'old-approved',steps});
+  assert.equal(l.snapshot('owner','founder').available,250); // old plan not charged retroactively
+  l.finish('owner','old-approved');
+  assert.equal(JSON.parse(await readFile(file,'utf8')).runs['old-approved'].remaining,0);
+ }finally{await rm(data,{recursive:true,force:true})}
+});
+
+test('Pilot capacity admission under 60 account requests is bounded: no credits charged for rejected starts; release unused reservations',async()=>{
+ const {createCreditLedger}=await import('./credits.mjs');const data=await mkdtemp(path.join(os.tmpdir(),'aura-credit-load-'));
+ const file=path.join(data,'ledger.json'),steps=[{op:'dynamic.read',type:'dynamic',write:false,slug:'app'}];
+ try{
+  const l=createCreditLedger({file,legacyUsageFile:path.join(data,'missing.json'),regularCredits:4,publicCapacity:300});
+  const accepted=[],deferred=[];
+  for(let i=0;i<60;i++){
+   const owner='u'+i,runId='r'+i;
+   try{l.reserve({owner,kind:'public',runId,steps});accepted.push({owner,runId});assert.equal(l.snapshot(owner,'public').available,0)}
+   catch(e){assert.equal(e.status,429);deferred.push({owner,runId});assert.equal(l.snapshot(owner,'public').available,4)}
+  }
+  assert.equal(accepted.length,16);assert.equal(deferred.length,44);
+  // New runs for a credit-exhausted account may not start while the accepted
+  // run still completes using its reserved quota; the founder remains independent.
+  const first=accepted[0];assert.throws(()=>l.reserve({owner:first.owner,kind:'public',runId:'unfunded',steps}),/credits/);
+  l.consume({...first,kind:'public',steps});l.finish(first.owner,first.runId);
+  l.reserve({...deferred[0],kind:'public',steps});assert.equal(l.snapshot(deferred[0].owner,'public').available,0);
+  for(const admitted of accepted.slice(1))l.consume({...admitted,kind:'public',steps});
+  assert.equal(JSON.parse(await readFile(file,'utf8')).daily.public,16);
+ }finally{await rm(data,{recursive:true,force:true})}
 });
