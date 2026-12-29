@@ -7,6 +7,7 @@ import {ENGINE_VERSION,fingerprint,executionError,classifyFailure,assertConfirme
 import {publicRun as projectRun} from './workflow-results.mjs';
 import {createCreditLedger,workflowQuote,CREDIT_VERSION} from './credits.mjs';
 import {planChoices} from './plan-selection.mjs';
+import {AI_TOOLS,createAIConnections} from './managed-ai.mjs';
 import {composioCanvaEditorClient} from './canva-composio-editor.mjs';
 import {canvaPreview} from './canva-preview.mjs';
 import {createCanvaEditorClient,readCanvaEditable,saveCanvaEditable,validatedTextEdits} from './canva-native-editor.mjs';
@@ -36,6 +37,10 @@ function creditSnapshot(s){if(!s.user||!s.live)return null;try{return credits.sn
 function publicRun(r,s){const result=projectRun(r);if(r.live&&s?.user){result.creditBalance=creditSnapshot(s);if(r.status==='plan')result.creditQuote=workflowQuote(r.steps).credits}return result}
 
 const secret=env.ASTRA_SESSION_SECRET||crypto.randomBytes(32).toString('hex');
+const ai=createAIConnections({directory:DATA,env,secret:env.ASTRA_SESSION_SECRET});
+const aiAction=slug=>({op:'ai:'+slug+':generate',provider:'aura_ai',slug,tool:AI_TOOLS[slug].name,title:'Generate or analyze with '+AI_TOOLS[slug].name,description:'Generate the requested text with the selected AI billing account; no external file, message, or publication is created.',write:false,type:'document'});
+const aiActions=()=>Object.keys(AI_TOOLS).map(aiAction);
+const defaultAI=accounts=>accounts.length===1?accounts[0]:accounts.find(c=>c.provider==='aura_ai'&&c.preferred);
 const origin=(env.ASTRA_PUBLIC_ORIGIN||'').replace(/\/$/,'');
 const clientId=env.GOOGLE_CLIENT_ID||'',clientSecret=env.GOOGLE_CLIENT_SECRET||'';
 const publicSignin=env.ASTRA_ALLOW_PUBLIC_SIGNIN==='true';
@@ -226,6 +231,7 @@ const appMatches=(a,q)=>!q||nameKey([a.name,a.slug,a.key,a.provider,a.descriptio
 async function connections(s){
  if(!s.user)return {list:[],errors:[]};
  const list=[],errors=[];
+ try{list.push(...ai.accounts(s.id,creditKind(s)))}catch{errors.push('AI account status is temporarily unavailable.')}
  await Promise.all([
   (async()=>{if(!cpReady)return;try{for(const a of await composioAccounts(cp,enduser(s)))list.push({...a,slug:canonicalSlug(a.slug),name:cpToolkits.get(a.providerSlug)?.name||a.name})}catch(e){errors.push(e.message)}})(),
   (async()=>{if(!nangoReady)return;try{const d=await ng('/connections?'+new URLSearchParams({'tags[end_user_id]':enduser(s),limit:'100'}));for(const a of d.connections||[]){if(a.tags?.end_user_id!==enduser(s)&&a.end_user?.id!==enduser(s)&&a.endUser?.id!==enduser(s))continue;const key=a.provider_config_key||a.providerConfigKey;const slug=canonicalSlug(a.provider||key);const id=a.connection_id||a.connectionId;if(!key||!id)continue;list.push({provider:'nango',slug,providerSlug:a.provider||key,name:catalog.find(x=>x.slug===slug)?.name||key,id,configKey:key})}}catch(e){errors.push(e.message)}})(),
@@ -234,7 +240,7 @@ async function connections(s){
 }
 function pickConnection(list,slug,provider,connectionId,exact=false,configKey=null){let a=list.filter(c=>(exact||c.provider!=='composio')&&(!configKey||c.configKey===configKey)&&(exact&&['composio','pipedream'].includes(c.provider)?c.providerSlug===slug:matchSlug(c,slug))&&(!provider||c.provider===provider)&&(!connectionId||c.id===connectionId));if(!provider&&!connectionId&&a.some(c=>c.provider==='nango'))a=a.filter(c=>c.provider==='nango');return a}
 async function connectionFor(s,slug,provider,connectionId,exact=false,configKey=null){const {list,errors}=await connections(s);const a=pickConnection(list,slug,provider,connectionId,exact,configKey);if(!a.length)throw executionError('connection_required');if(a.length>1)throw executionError('account_selection');return a[0]}
-function assignConnections(steps,list,registry={}){for(const step of steps){const a=operation(step.op,registry);if(!a?.slug)continue;const c=pickConnection(list,a.slug,a.provider||step.provider,step.connectionId,a.type==='dynamic',a.configKey);if(c.length===1){step.provider=c[0].provider;step.connectionId=c[0].id;step.connectionRequired=false;step.accountSelectionRequired=false}else{if(step.connectionId)throw Error('The selected account is not authorized for this operation.');step.connectionRequired=c.length===0;step.accountSelectionRequired=c.length>1}}return steps}
+function assignConnections(steps,list,registry={}){for(const step of steps){const a=operation(step.op,registry);if(!a?.slug)continue;const c=pickConnection(list,a.slug,a.provider||step.provider,step.connectionId,a.type==='dynamic',a.configKey);const preferred=a.provider==='aura_ai'&&!step.connectionId?defaultAI(c):null;if(c.length===1||preferred){const selected=preferred||c[0];step.provider=selected.provider;step.connectionId=selected.id;step.connectionRequired=false;step.accountSelectionRequired=false}else{if(step.connectionId)throw Error('The selected account is not authorized for this operation.');step.connectionRequired=c.length===0;step.accountSelectionRequired=c.length>1}}return steps}
 // Registry searches are independent of Astra billing, cached and bounded.
 // Never accept a URL or an action definition from the browser/model.
 const PD_APPS='https://api.pipedream.com/v1/connect/apps',registryCache=new Map();
@@ -383,7 +389,7 @@ async function pdActions(app,q=''){
 // set of task-specific aliases. Suggestions do not create connections, use
 // model quota, or access account contents.
 const toolWords=v=>String(v||'').normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
-const toolNames={openai:'OpenAI (ChatGPT)',anthropic:'Anthropic (Claude)',gmail:'Gmail',google_sheets:'Google Sheets',google_drive:'Google Drive',google_docs:'Google Docs',google_calendar:'Google Calendar',canva:'Canva',pinterest:'Pinterest',facebook_ads:'Meta Ads',google_ads:'Google Ads',google_analytics:'Google Analytics',slack:'Slack',github:'GitHub',hubspot:'HubSpot',jira:'Jira',notion:'Notion',figma:'Figma',linkedin:'LinkedIn',instagram_business:'Instagram',microsoft_outlook:'Outlook',microsoft_excel:'Microsoft Excel',microsoft_teams:'Microsoft Teams',google_slides:'Google Slides',webflow:'Webflow',shopify:'Shopify',airtable:'Airtable',linear:'Linear',dropbox:'Dropbox',stripe:'Stripe'};
+const toolNames={openai:'ChatGPT',anthropic:'Claude',gmail:'Gmail',google_sheets:'Google Sheets',google_drive:'Google Drive',google_docs:'Google Docs',google_calendar:'Google Calendar',canva:'Canva',pinterest:'Pinterest',facebook_ads:'Meta Ads',google_ads:'Google Ads',google_analytics:'Google Analytics',slack:'Slack',github:'GitHub',hubspot:'HubSpot',jira:'Jira',notion:'Notion',figma:'Figma',linkedin:'LinkedIn',instagram_business:'Instagram',microsoft_outlook:'Outlook',microsoft_excel:'Microsoft Excel',microsoft_teams:'Microsoft Teams',google_slides:'Google Slides',webflow:'Webflow',shopify:'Shopify',airtable:'Airtable',linear:'Linear',dropbox:'Dropbox',stripe:'Stripe'};
 const productAliases={openai:['openai','open ai','chatgpt'],anthropic:['anthropic','claude'],gmail:['gmail','google mail'],google_sheets:['google sheets','gsheets','g sheets'],google_drive:['google drive','gdrive'],google_docs:['google docs','gdocs'],google_slides:['google slides'],google_calendar:['google calendar','gcal'],facebook_ads:['meta ads','facebook ads','meta advertising','facebook advertising','meta marketing api'],google_analytics:['google analytics','ga4'],microsoft_outlook:['microsoft outlook','outlook'],microsoft_excel:['microsoft excel','excel'],microsoft_teams:['microsoft teams','ms teams'],instagram_business:['instagram'],linkedin:['linkedin'],jira:['jira'],canva:['canva'],pinterest:['pinterest']};
 const genericNames=new Set(['a','ai','x','box','make','work','linear','square','close','send','mail','email','channel','message','calendar','meeting','drive','sheet','sheets','docs','document','report','data','search','chat','forms','tasks','issue','team','teams','notes','agent','api','token','pay','wise','zoom','front','segment','buffer','base','code','openai','anthropic','google','facebook','meta','microsoft','twitter','notion ai']);
 function toolCatalog(){
@@ -544,7 +550,8 @@ function rankActions(items,goal,limit=28){
  return [...items].sort((a,b)=>score(b)-score(a)).slice(0,limit);
 }
 async function discover(s,goal,accounts,preferred=[],inferred=[]){
- if(!pdReady&&!nangoReady&&!cpReady)return {registry:{},warnings:[],apps:[]};
+ const nativeAI=Object.fromEntries(aiActions().filter(a=>[...preferred,...inferred].some(x=>canonicalSlug(x.slug)===a.slug)||accounts.some(c=>c.provider==='aura_ai'&&c.slug===a.slug)).map(a=>[a.op,a]));
+ if(!pdReady&&!nangoReady&&!cpReady)return {registry:nativeAI,warnings:[],apps:[]};
  const pdAccounts=accounts.filter(a=>a.provider==='pipedream'),known=[...new Map(pdAccounts.map(a=>[a.providerSlug||a.slug,{slug:a.providerSlug||a.slug,name:a.name}])).values()];
  let requested=[],warnings=[];
  // The first model turns the goal into application names only. It never
@@ -565,7 +572,7 @@ async function discover(s,goal,accounts,preferred=[],inferred=[]){
   try{const search=await pdApps(x,'','',true);const match=search.entries.find(a=>a.name.toLowerCase()===x.toLowerCase()||a.slug.toLowerCase()===x.toLowerCase())||search.entries.find(a=>entry&&canonicalSlug(a.slug)===canonicalSlug(entry.slug));if(match)selected.set(match.slug,match);else warnings.push('No Pipedream application found for '+x+'.')}catch(e){warnings.push('Pipedream search unavailable for '+x+'.')}
  }
  for(const a of known)if(!requested.length||wantedAccount({...a,providerSlug:a.slug}))selected.set(a.slug,a);
- const registry={};
+ const registry={...nativeAI};
  const cpAccounts=[...new Map(accounts.filter(a=>a.provider==='composio').map(a=>[a.providerSlug,a])).values()];
  // Managed app operation schemas are public metadata, even before the user connects.
  for(const x of wanted){const t=cpRoutes.get(x.slug);if(t?.managed&&!cpAccounts.some(a=>a.providerSlug===t.slug))cpAccounts.push({provider:'composio',providerSlug:t.slug,slug:t.slug,name:t.name});}
@@ -598,6 +605,7 @@ async function discover(s,goal,accounts,preferred=[],inferred=[]){
   const op='native-canva:find:'+fingerprint([c.provider,c.configKey]).slice(0,24);
   registry[op]={op,key:'CANVA_FIND_EXISTING_DESIGN',nativeKind:'canva_find',slug:'canva',configKey:c.configKey,provider:c.provider,tool:'Canva',title:'Find existing Canva design by title',description:'Read-only exact title lookup and verified edit link; no new design or modification.',write:false,type:'dynamic',fields:[{name:'title',label:'Design title',type:'string',required:true}],schema:{type:'object',properties:{title:{type:'string'}},required:['title']}};
  }
+ for(const x of wanted){if(Object.hasOwn(AI_TOOLS,x.slug)){const a=aiAction(x.slug);registry[a.op]=a}}
  registerDocumentRoutes(registry,accounts);return {registry,warnings,apps:[...selected.values()]};
 }
 async function runPDAction(s,a,params,account){
@@ -1069,6 +1077,11 @@ async function verifySavedArtifacts(s,r,stepId){
 async function prepare(s,r,step){
  const context=contextFor(r);
  let action=operation(step.op,r.registry);if(!action)throw Error('Action is not registered.');let c=null;if(r.live&&action.slug){c=await connectionFor(s,action.slug,step.provider,step.connectionId,action.type==='dynamic',action.configKey);step.provider=c.provider;step.connectionId=c.id;step.connectionRequired=false;step.accountSelectionRequired=false;event(s,r,'Verified connection for '+action.tool);}
+ if(r.live&&c&&action.provider==='aura_ai'){
+  reserveModel(s);
+  const strip=(value,depth=0)=>{if(depth>10)return null;if(Array.isArray(value))return value.map(v=>strip(v,depth+1));if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([k])=>!/api.?key|password|secret|authorization|cookie|(?:access|refresh|session).?token|credential/i.test(k)).map(([k,v])=>[k,strip(v,depth+1)]));return value};
+  return ai.generate({owner:s.id,kind:creditKind(s),slug:action.slug,id:c.id,input:strip({goal:r.prompt,instruction:step.instruction,previous:context.map(x=>({title:x.title,output:x.output&&{title:x.output.title,body:x.output.body,summary:x.output.summary,data:x.output.verified?x.output.data:undefined}}))})});
+ }
  if(r.live&&c&&action.nativeKind==='canva_find'){
   let title=step.suppliedParameters?.title;
   if(!title){const x=await astra(s,'Extract the exact existing Canva design title explicitly stated in the request. Return {"title":"exact title"} or an empty title. Never invent one.',{goal:r.prompt,step:step.instruction});title=typeof x.title==='string'?x.title.trim():'';if(!title||title.length>150||!(r.prompt+' '+step.instruction).toLowerCase().includes(title.toLowerCase()))throw executionError('grounding_required',{detail:'Enter the exact Canva design title.'})}
@@ -1459,6 +1472,8 @@ const server=http.createServer(async(req,res)=>{
    if(cpReady&&cpAudit?.complete){for(const x of entries){const t=cpRoutes.get(x.slug);if(t){x.composioToolkit=t.slug;x.composioAuthMode='managed_oauth';x.preferredProvider='composio';x.hasActions=t.tools>0||x.hasActions;}}}
    for(const x of entries)if(!x.composioToolkit&&x.pipedream&&(x.authClass==='credentials_required'||credentialAuth(x.authType))&&(!['documented_dcr','managed_oauth'].includes(x.nangoAuthMode)||aiCredentialSlugs.has(x.slug))){x.preferredProvider='pipedream';x.connectionMode='api_credentials';if(aiCredentialSlugs.has(x.slug))x.name=toolNames[x.slug];}
 
+   if(!auth&&!after&&!category&&q){const term=q.toLowerCase().replace(/[^a-z0-9]/g,'');for(const slug of Object.keys(AI_TOOLS))if([slug,AI_TOOLS[slug].name.toLowerCase()].includes(term)&&!entries.some(x=>x.slug===slug))entries.unshift({slug,name:AI_TOOLS[slug].name,description:'Generate text and analyze information in workflows.',category:'Artificial Intelligence (AI)',execution:true,registry:false});}
+   entries=entries.map(x=>Object.hasOwn(AI_TOOLS,x.slug)?{...x,name:AI_TOOLS[x.slug].name,description:'Generate text and analyze information in your workflows. Uses AURA credits or your own API key.',aiNative:true,aiManaged:!!s.user&&ai.allowed(x.slug,creditKind(s)),connectionMode:'ai_billing',hasActions:true}:x);
    return json(res,200,{entries:entries.map(x=>({...x,logo:logoFor(x)})),dynamic,next,total,remoteError,oauth});
   }
   if(p==='/api/composio-tools'&&m==='GET'){
@@ -1479,6 +1494,7 @@ const server=http.createServer(async(req,res)=>{
   }
   if(p==='/api/tools'&&m==='GET'){
    if(!session.authenticated)throw Error('Sign in with Google to inspect registered actions.');
+   const slug=clean(u.searchParams.get('slug'),160);if(Object.hasOwn(AI_TOOLS,slug))return json(res,200,{actions:[aiAction(slug)]});
    const app=await pdApp(clean(u.searchParams.get('slug'),160));
    const list=await pdActions(app,clean(u.searchParams.get('q'),100));
    return json(res,200,{app,actions:list.map(({op,title,description,write,fields})=>({op,title,description,write,fields}))});
@@ -1487,6 +1503,14 @@ const server=http.createServer(async(req,res)=>{
   if(p==='/api/nango-integrations'&&m==='GET'){
    if(!session.authenticated)throw Error('Sign in with Google to connect accounts.');
    return json(res,200,{integrations:await nangoIntegrations()});
+  }
+  if(p==='/api/ai-account'&&m==='POST'){
+   if(!session.authenticated)return json(res,401,{error:'Sign in to your AURA account first.'});
+   const b=await reqBody(req),slug=clean(b.slug,160);if(!Object.hasOwn(AI_TOOLS,slug))throw Error('Unknown AI app.');
+   // Explicit mode only; public clients cannot set global keys or change billing policy.
+   if(b.action==='disconnect')return json(res,200,ai.disconnect(s.id,slug));
+   if(b.action!=='connect')throw Error('Choose a valid AI account action.');reserveConnect(enduser(s));
+   return json(res,200,await ai.connect(s.id,slug,b.apiKey));
   }
   if(p==='/api/connect/complete'&&m==='POST'){
    if(!session.authenticated)return json(res,401,{error:'Sign in to the same AURA account to finish the connection.'});
@@ -1513,6 +1537,7 @@ const server=http.createServer(async(req,res)=>{
    if(!session.authenticated)return json(res,401,{error:'Sign in to your AURA account before connecting an application.'});
    const b=await reqBody(req),slug=clean(b.slug,160);
    if(!validSlug(slug))throw Error('Invalid application.');
+   if(Object.hasOwn(AI_TOOLS,slug))throw Error('Choose AURA credits or connect your personal key in the AI account settings.');
    if(b.integration||b.provider&&b.provider!=='auto')throw Error('AURA selects the connection method automatically.');
    reserveConnect(enduser(s));
    // A single server-owned route: verified managed OAuth first, then the
@@ -1576,7 +1601,7 @@ const server=http.createServer(async(req,res)=>{
     const {choices,resolve}=planChoices(available);
     const request={goal:prompt,selectedApps:preferred.map(x=>({slug:x.slug,name:x.name})),suggestedApps:inferred.map(x=>({slug:x.slug,name:x.name})),operations:choices,warnings:discovery.warnings};
     for(let attempt=0;attempt<3;attempt++){
-     const result=await astra(s,planPrompt+' For each step, return the exact short operation choice in op. For a populated Canva presentation use Create editable Canva presentation when available. Never use blank create-design to create content.'+(attempt?' The previous plan included an invalid or unavailable choice. Regenerate every step using the choices provided, without inventing any.':''),request);
+     const result=await astra(s,planPrompt+' For each step, return the exact short operation choice in op. Only use explicit ChatGPT or Claude operations when the user requested that app. Prefer its native Generate or analyze operation; never replace the AURA planning and execution model. If the user requests a specific AI app, include that operation even if it needs a connection. Never claim a personal chat conversation or saved chat was accessed. For a populated Canva presentation use Create editable Canva presentation when available. Never use blank create-design to create content.'+(attempt?' The previous plan included an invalid or unavailable choice. Regenerate every step using the choices provided, without inventing any.':''),request);
      const steps=resolve(result?.steps);
      if(steps){plan={...result,steps};break}
      if(attempt===2)throw Error('AURA could not match every step to an available app action. Try narrowing your request or changing apps.');
@@ -1750,8 +1775,8 @@ const server=http.createServer(async(req,res)=>{
      const exact=a.type==='dynamic',route=a.provider||step.provider;
      // Same eligibility and provider precedence as approve-plan; never return accounts outside this workspace.
      const candidates=pickConnection(list,a.slug,route,null,exact,a.configKey).sort((a,b)=>String(a.id).localeCompare(String(b.id)));
-     const selected=step.connectionId?candidates.find(c=>c.id===step.connectionId&&(!step.provider||c.provider===step.provider)):candidates.length===1?candidates[0]:null;
-     return {status:selected?'ready':candidates.length?'choose':errors.length?'unknown':'connect',accounts:candidates.map((c,n)=>({id:c.id,provider:c.provider,label:step.tool+(candidates.length>1?' · Account '+(n+1):'' )})),selected:selected?{id:selected.id,provider:selected.provider}:null};
+     const selected=step.connectionId?candidates.find(c=>c.id===step.connectionId&&(!step.provider||c.provider===step.provider)):a.provider==='aura_ai'?defaultAI(candidates):candidates.length===1?candidates[0]:null;
+     return {status:selected?'ready':candidates.length?'choose':errors.length?'unknown':'connect',accounts:candidates.map((c,n)=>({id:c.id,provider:c.provider,label:c.provider==='aura_ai'?step.tool+' · '+(c.aiBilling==='managed'?'AURA credits':'Personal API key'):step.tool+(candidates.length>1?' · Account '+(n+1):'' )})),selected:selected?{id:selected.id,provider:selected.provider}:null};
     });
     return json(res,200,{steps,partial:!!errors.length})
    }

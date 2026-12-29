@@ -710,18 +710,20 @@ function appAccount(c,x){if(c.marketplaceSlug&&canon(c.marketplaceSlug)===canon(
 function connectedTo(x){return connected.some(c=>appAccount(c,x))}
 function keylessNango(x){return x?.preferredProvider==='nango'&&!!x.preferredNangoIntegration&&['documented_dcr','managed_oauth'].includes(x.nangoAuthMode)}
 function keylessComposio(x){return x?.preferredProvider==='composio'&&!!x.composioToolkit&&x.composioAuthMode==='managed_oauth'}
+const nativeAI=x=>['openai','anthropic'].includes(x?.slug);
 function connectMarketplace(x){
  if(!x||!canConnect(x))return;if(!state.user)return rememberSignIn(x);
+ if(nativeAI(x))return connectDialog(x);
  if(connectedTo(x)||credentialSetup(x))return connectDialog(x);
  return startConnection(x);
 }
 function connectButtonLabel(x){
  if(!canConnect(x))return x.noAuth?'No connection needed':'Unavailable';
  if(!state.user)return 'Sign in to connect';
- return connectedTo(x)?'Manage':credentialSetup(x)?'Set up':'Connect';
+ return nativeAI(x)?(connectedTo(x)?'Manage':'Set up'):connectedTo(x)?'Manage':credentialSetup(x)?'Set up':'Connect';
 }
-function toolBadges(x){const accounts=connected.filter(c=>appAccount(c,x));return accounts.length?badge('Connected','green'):''}
-function credentialSetup(x){return x.connectionMode==='api_credentials'||!keylessComposio(x)&&!keylessNango(x)&&(x.nangoAuthMode==='user_credentials'||x.authClass==='credentials_required'||/key/i.test(x.authType||''))}
+function toolBadges(x){const accounts=connected.filter(c=>appAccount(c,x));if(nativeAI(x)){const personal=accounts.some(c=>c.aiBilling==='personal'),managed=accounts.some(c=>c.aiBilling==='managed');return personal?badge('Personal key connected','green'):managed?badge('AURA credits','green'):accounts.length?badge('Connected','green'):''}return accounts.length?badge('Connected','green'):''}
+function credentialSetup(x){return nativeAI(x)&&!x.aiManaged||x.connectionMode==='api_credentials'||!keylessComposio(x)&&!keylessNango(x)&&(x.nangoAuthMode==='user_credentials'||x.authClass==='credentials_required'||/key/i.test(x.authType||''))}
 function appLogo(name,url,small=false){
  const label=String(name||'App').trim(),parts=label.split(/\s+/),initials=(parts.length>1?parts[0][0]+parts[1][0]:label.slice(0,2)).toUpperCase();
  let src='';try{const u=new URL(url);if(u.protocol==='https:'&&['assets.pipedream.net','logos.composio.dev'].includes(u.hostname)&&!u.username&&!u.password)src=u.href}catch{}
@@ -731,13 +733,13 @@ function appCard(x){
  const isConnected=connectedTo(x),actions=x.registry||x.preferredProvider||x.hasActions,chosen=pickerOpen&&toolSelected(x);
  const controls=pickerOpen?
   '<button class="picker-add" data-pick-app="'+e(x.slug)+'" aria-label="Add '+e(x.name)+' to workflow" '+(chosen?'disabled':'')+'>'+(chosen?'✓ Added':'+ Add to workflow')+'</button>'+
-  (!isConnected&&canConnect(x)?'<button class="app-connect" data-connect="'+e(x.slug)+'" aria-label="Connect and add '+e(x.name)+'">'+(state.user?'Connect &amp; add':'Sign in to connect')+'</button>':''):
+  (!isConnected&&canConnect(x)?'<button class="app-connect" data-connect="'+e(x.slug)+'" aria-label="Connect and add '+e(x.name)+'">'+(state.user?(nativeAI(x)?'Set up &amp; add':'Connect &amp; add'):'Sign in to connect')+'</button>':''):
   (actions?'<button class="quiet" data-actions="'+e(x.slug)+'">Actions</button>':'')+'<button class="app-connect" data-connect="'+e(x.slug)+'" '+(!canConnect(x)?'disabled':'')+'>'+e(connectButtonLabel(x))+'</button>';
  return '<article class="app-card'+(chosen?' selected-card':'')+'"><div class="app-row">'+appLogo(x.name,x.logo)+'<div class="app-label"><h3>'+e(x.name)+'</h3><div class="app-category">'+e(x.category)+'</div></div></div><p class="app-description">'+e(x.description)+'</p><footer><div class="app-status">'+(isConnected?toolBadges(x):credentialSetup(x)?'<span class="subtle">'+(['openai','anthropic'].includes(x.slug)||/key/i.test(x.authType||'')?'API key required':'Credentials required')+'</span>':pickerOpen?'<span class="subtle">'+(canConnect(x)?'Not connected':'Connection unavailable')+'</span>':'')+'</div><div class="app-actions">'+controls+'</div></footer></article>';
 }
 function connectedApps(){return [...new Map(connected.map(c=>[selectionKey(c),compactTool(c)])).values()]}
 function pickerHeader(){return '<section class="picker-bar"><div class="picker-heading"><div><button class="quiet" id="back-builder">← Back to workflow</button><h2>Choose tools for your workflow</h2></div><button class="primary" id="done-tools">Done · '+selectedTools.size+' selected '+icon('check',14)+'</button></div><div class="picker-list">'+([...selectedTools.values()].map(x=>'<span class="picker-chip">'+appLogo(x.name,x.logo,true)+e(x.name)+(connectedTo(x)?'<span class="tool-connection-dot" title="Connected"></span>':'<span class="tool-connection-needed">Not connected</span>')+'<button data-tool-remove="'+e(selectionKey(x))+'" aria-label="Remove '+e(x.name)+' from workflow">×</button></span>').join('')||'<span class="subtle">Add a connected app or search the marketplace.</span>')+'</div></section>'}
-function canConnect(x){return !!(x.composioToolkit||x.pipedream||x.nangoIntegrations?.length)}
+function canConnect(x){return !!(nativeAI(x)||x.composioToolkit||x.pipedream||x.nangoIntegrations?.length)}
 function market(){
  const cats=['All tools',...marketCategories].slice(0,20);const list=catalog;
  app.innerHTML=(pickerOpen?pickerHeader():'')+(run?.status==='plan'&&!pickerOpen?'<div class="plan-connection-back"><button class="secondary" id="back-plan-top">← Back to workflow plan</button><span class="subtle">Your plan is saved while you connect apps.</span></div>':'')+'<div class="market-header"><div><h2>Tool marketplace</h2><p class="subtle">'+(pickerOpen?'Search and add apps to your workflow. Connect any app that needs authorization.':'Find and connect the apps you use.')+'</p></div>'+button('refresh-connections','↻ Refresh connections','secondary')+'</div>'+
@@ -766,13 +768,14 @@ function rememberSignIn(x){
  accountIntent={view:'market',search:search||x?.name||'',slug:x?.slug||null,name:x?.name||null,builder:pickerOpen};saveBuilder();
  try{sessionStorage.setItem('astraMarketIntent',JSON.stringify(accountIntent))}catch{}accountError='';closeModal();navigate('account');
 }
-async function showActions(x){if(!state.user)return rememberSignIn(x);modal(x.name+' actions','<p class="subtle">Loading available actions…</p>');try{const result=await api((keylessComposio(x)?'/composio-tools':x.preferredProvider==='nango'||connected.some(c=>c.provider==='nango'&&appAccount(c,x))?'/nango-tools':'/tools')+'?slug='+encodeURIComponent(x.slug));if(!overlay.firstChild)return;modal(x.name+' actions','<p class="subtle">AURA can use compatible actions as part of a workflow. External or unclassified actions require approval.</p><div style="max-height:52vh;overflow:auto">'+result.actions.map(a=>'<div class="result-item"><strong>'+e(a.title)+'</strong> '+badge(a.write?'Review required':'Read only',a.write?'yellow':'green')+'<p class="subtle">'+e(a.description)+'</p></div>').join('')+(result.actions.length?'':'<p class="subtle">No compatible actions were returned for this integration.</p>')+'</div>'+button('connect-action-app','Connect '+e(x.name),'primary'));handle('connect-action-app',()=>{closeModal();connectMarketplace(x)})}catch(err){error(err);closeModal()}}
+async function showActions(x){if(!state.user)return rememberSignIn(x);modal(x.name+' actions','<p class="subtle">Loading available actions…</p>');try{const result=await api((nativeAI(x)?'/tools':keylessComposio(x)?'/composio-tools':x.preferredProvider==='nango'||connected.some(c=>c.provider==='nango'&&appAccount(c,x))?'/nango-tools':'/tools')+'?slug='+encodeURIComponent(x.slug));if(!overlay.firstChild)return;modal(x.name+' actions','<p class="subtle">AURA can use compatible actions as part of a workflow. External or unclassified actions require approval.</p><div style="max-height:52vh;overflow:auto">'+result.actions.map(a=>'<div class="result-item"><strong>'+e(a.title)+'</strong> '+badge(a.write?'Review required':'Read only',a.write?'yellow':'green')+'<p class="subtle">'+e(a.description)+'</p></div>').join('')+(result.actions.length?'':'<p class="subtle">No compatible actions were returned for this integration.</p>')+'</div>'+button('connect-action-app','Connect '+e(x.name),'primary'));handle('connect-action-app',()=>{closeModal();connectMarketplace(x)})}catch(err){error(err);closeModal()}}
 function recordPending(p){pendingConnection=p;try{if(p)sessionStorage.setItem('astraPendingConnection',JSON.stringify(p));else sessionStorage.removeItem('astraPendingConnection')}catch{}}
 function stopConnectionCheck(){clearTimeout(connectionTimer);connectionTimer=null}
 function connectionStatus(message){connectionMessage=message;if(view==='market')render();else{if(view==='home')renderBuilderTools();notify(message)}}
 function connectDialog(x){
  if(!x)return;if(!state.user)return rememberSignIn(x);
  const current=connected.filter(c=>appAccount(c,x));
+ if(nativeAI(x))return aiAccountDialog(x,current);
  modal(current.length?x.name+' accounts':'Connect '+x.name,
  '<p class="subtle">'+(current.length?'Your connected accounts are ready to use in workflows.':credentialSetup(x)?'This app requires credentials rather than account sign-in. Enter them only in the secure authorization window.':'Sign in to your app and authorize access.')+'</p>'+
  (current.length?'<div class="field">'+current.map((c,i)=>'<div class="result-item"><strong>'+e(x.name+(current.length>1?' · Account '+(i+1):''))+'</strong> '+badge('Connected','green')+'</div>').join('')+'</div>':'')+
@@ -780,7 +783,16 @@ function connectDialog(x){
  (canConnect(x)?button('connect-auto',current.length?'Connect another account':'Connect '+e(x.name)+' ↗','primary'):'<p class="subtle">Account authorization is not available for this app right now.</p>'));
  handle('connect-auto',()=>startConnection(x));
 }
+function aiAccountDialog(x,current){
+ const managed=current.some(c=>c.aiBilling==='managed'),personal=current.some(c=>c.aiBilling==='personal');
+ const name=x.slug==='openai'?'ChatGPT':'Claude';
+ modal('Use '+name,'<div class="result-item"><strong>AURA credits</strong> '+(managed?badge('Available','green'):badge('Not available','yellow'))+'<p class="subtle">'+(managed?'Use '+name+' in a workflow with your AURA allowance. No personal API key needed.':'AURA-funded access is not enabled for this workspace yet.')+'</p>'+(managed&&pickerOpen?button('ai-use-credits','Add '+name+' to workflow','primary'):'')+'</div><div class="result-item"><strong>Personal API key</strong> '+(personal?badge('Verified','green'):'')+'<p class="subtle">Use your own developer account and pay for its API usage directly. Your chat subscription is separate.</p><label for="ai-key">'+(personal?'Replace API key':'API key')+'</label><input id="ai-key" type="password" autocomplete="off" spellcheck="false" placeholder="Enter your API key"><p class="subtle"><a href="'+(x.slug==='openai'?'https://platform.openai.com/api-keys':'https://platform.claude.com/settings/keys')+'" target="_blank" rel="noopener noreferrer">Get an API key</a> · AURA verifies it with one small API request.</p>'+button('ai-verify-key',personal?'Verify replacement key':'Verify & connect','primary')+(personal?button('ai-remove-key','Remove key','quiet'):'')+'</div><div id="ai-key-status" role="status" class="subtle"></div>');
+ handle('ai-use-credits',()=>{addWorkflowTool(x);closeModal()});
+ handle('ai-verify-key',async()=>{const input=$('#ai-key');let apiKey=input.value.trim();if(!apiKey){$('#ai-key-status').textContent='Enter your developer API key.';return}input.value='';const btn=$('#ai-verify-key');btn.disabled=true;$('#ai-key-status').textContent='Verifying with '+name+'…';try{await api('/ai-account',{slug:x.slug,action:'connect',apiKey});apiKey='';const res=await api('/connections');connected=res.list||[];if(pickerOpen)addWorkflowTool(x);invalidatePlanCheck();closeModal();connectionStatus(name+' API key verified. You can choose your billing account in the workflow plan.')}catch(err){apiKey='';if($('#ai-key-status'))$('#ai-key-status').textContent=err.message;if(btn.isConnected)btn.disabled=false}});
+ handle('ai-remove-key',()=>{modal('Remove '+name+' API key?','<p class="subtle">Future workflows using your personal key will need a new connection. Your developer account and AURA credits are unchanged.</p>'+button('ai-confirm-remove','Remove saved key','primary'));handle('ai-confirm-remove',async()=>{try{await api('/ai-account',{slug:x.slug,action:'disconnect'});const res=await api('/connections');connected=res.list||[];invalidatePlanCheck();closeModal();connectionStatus('Personal API key removed.')}catch(err){error(err)}})});
+}
 async function startConnection(x){
+ if(nativeAI(x))return connectDialog(x);
  if(connectionStarting||!x||!canConnect(x))return;if(!state.user)return rememberSignIn(x);connectionStarting=true;
  stopConnectionCheck();
  const btns=[...overlay.querySelectorAll('button'),...document.querySelectorAll('[data-connect]')];btns.forEach(b=>b.disabled=true);
