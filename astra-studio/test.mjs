@@ -949,7 +949,8 @@ test('server workflow: export verified PDF, review actual download and edit emai
  const exportAction={op:'ng:export',key:'create-design-export-job',provider:'nango',slug:'canva',configKey:'canva',tool:'Canva',title:'Export design',write:false,type:'dynamic',fields:[],schema:{type:'object',properties:{}}};
  const mailAction={op:'cp:send',key:'GMAIL_SEND_EMAIL',provider:'composio',slug:'gmail',configKey:'gmail',tool:'Gmail',title:'Send email',write:true,type:'dynamic',fields:[],schema:{type:'object',properties:{}}};
  const run={id:'pdf-run',name:'PDF handoff',prompt:'Export the Canva slide as PDF and send me an email with the PDF attached',live:true,status:'running',registry:{[exportAction.op]:exportAction,[mailAction.op]:mailAction},steps:[{id:'1',op:'ng:import',title:'Create presentation',tool:'Canva',slug:'canva',provider:'nango',connectionId:'ng_canva',status:'completed',write:true,output:{verified:true,data:{design:{id:'DA_verified',title:'Report'}},artifact:{kind:'presentation',draft:{title:'Report',slides:[]}}}},{id:'2',op:exportAction.op,title:'Export Canva PDF',instruction:'Export as PDF',tool:'Canva',slug:'canva',provider:'nango',connectionId:'ng_canva',write:false,type:'dynamic',status:'pending'},{id:'3',op:mailAction.op,title:'Send email with PDF attachment',instruction:'Send to me',tool:'Gmail',slug:'gmail',provider:'composio',connectionId:'ca_gmail',write:true,type:'dynamic',status:'pending'}],createdAt:at,updatedAt:at,log:[]};
- await writeFile(path.join(data,owner+'.json'),JSON.stringify({id:owner,live:true,user:{email:'qa@example.test',name:'QA',sub:'qa'},createdAt:at,runs:[run]}));
+ const old=structuredClone(run);old.id='old-pdf-run';old.status='completed';old.steps[1].status='completed';old.steps[1].output={verified:true,data:{job:{id:'old_job'}}};old.steps[2].status='completed';old.steps[2].output={verified:true,receipt:'old_message'};
+ await writeFile(path.join(data,owner+'.json'),JSON.stringify({id:owner,live:true,user:{email:'qa@example.test',name:'QA',sub:'qa'},createdAt:at,runs:[run,old]}));
  await writeFile(path.join(data,'auth-'+session+'.json'),JSON.stringify({workspaceId:owner,email:'qa@example.test',expiresAt:Date.now()+3600000}));
  await writeFile(stub,`
  import fs from 'node:fs';import assert from 'node:assert/strict';
@@ -989,5 +990,10 @@ test('server workflow: export verified PDF, review actual download and edit emai
  for(let i=0;i<100;i++){r=(await api('')).data;if(['completed','blocked'].includes(r.status))break;await wait(100)}
  assert.equal(r.status,'completed',JSON.stringify(r.steps.map(x=>({status:x.status,error:x.error}))));
  assert.match(r.steps[2].output.summary,/exact PDF attachment/);assert.equal((await readFile(path.join(data,'trace'),'utf8')).trim(),'export\nsend');
+ const historical=await fetch(base+'/api/runs/old-pdf-run',{headers:{cookie}}).then(r=>r.json());assert.equal(historical.steps[1].output.recoverPdf,true);assert.match(historical.steps[2].output.summary,/no verified attachment/);
+ const recover=()=>fetch(base+'/api/runs/old-pdf-run/recover-pdf',{method:'POST',headers:{cookie,'Content-Type':'application/json'},body:JSON.stringify({stepId:'2'})}).then(r=>r.json());
+ const recovered=await recover();assert.equal(recovered.steps[1].output.artifact.file.name,'Report.pdf');assert.match(recovered.steps[1].output.summary,/No email was resent/);
+ assert.equal((await recover()).steps[1].output.artifact.kind,'pdf');assert.equal((await readFile(path.join(data,'trace'),'utf8')).trim(),'export\nsend\nexport');
+
  }finally{proc?.kill();await wait(100);await rm(data,{recursive:true,force:true})}
 });

@@ -88,6 +88,6 @@ export function importJob(response){
 }
 export function canvaResult(job,draft){
  if(job.status!=='success'||!Array.isArray(job.result?.designs)||job.result.designs.length!==1||typeof job.result.designs[0]?.id!=='string')throw executionError('unconfirmed');
- const d=job.result.designs[0];let link=null;try{const u=new URL(d.urls?.edit_url);if(u.protocol==='https:'&&(u.hostname==='www.canva.com'||u.hostname==='canva.com')&&!u.username&&!u.password&&/^\/design\//.test(u.pathname))link=u.href}catch{}
+ const d=job.result.designs[0];let link=null;try{const u=new URL(d.urls?.edit_url);if(u.protocol==='https:'&&(u.hostname==='www.canva.com'||u.hostname==='canva.com')&&!u.username&&!u.password&&/^\/(?:design|d)\//.test(u.pathname))link=u.href}catch{}
  return {summary:'Canva confirmed the imported presentation.',title:draft.title,verified:true,provider:'nango',action:'create-design-import-job',receipt:d.id,data:{design:{id:d.id,title:draft.title,...(link?{edit_url:link}:{})}},artifact:{kind:'presentation',draft,link}};
 }

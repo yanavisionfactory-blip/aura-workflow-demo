@@ -1,4 +1,4 @@
-import {emailSend,attachmentRequested} from './file-handoff.mjs';
+import {emailSend,attachmentRequested,pdfExport} from './file-handoff.mjs';
 import {reviewContract,reviewPayload,reviewedResult} from './review-contract.mjs';
 import {presentationRequested} from './presentation-draft.mjs';
 // Execution data belongs to the server-side workflow context, never to the
@@ -64,7 +64,10 @@ export function publicRun(run){
   if(!output)return displayed;
   if(run.live&&external(s)){
    displayed.output=receipt(s);
-   if(!privacy&&output.verified===true&&output.artifact?.kind==='pdf'){const {name,mime,size}=output.artifact.file;displayed.output.artifact={kind:'pdf',file:download({name,mime,size},0)};displayed.output.summary='PDF downloaded and verified.'}
+   if(!privacy&&run.live&&run.status==='completed'&&s.status==='completed'&&pdfExport(spec,s,run.prompt)&&output.artifact?.kind!=='pdf'){displayed.output.recoverPdf=true;displayed.output.summary='The previous export did not record a verified PDF. Recover the original presentation file without resending any email.'}
+   if(!privacy&&output.verified===true&&output.artifact?.kind==='canva_link'){displayed.output.artifact={kind:'canva_link',link:output.artifact.link};displayed.output.summary='Existing presentation link verified.'}
+   if(!privacy&&output.verified===true&&output.artifact?.kind==='pdf'){const {name,mime,size}=output.artifact.file;displayed.output.artifact={kind:'pdf',file:download({name,mime,size},0)};displayed.output.summary=output.recoveredAfterCompletion?'Original PDF recovered. No email was resent.':'PDF downloaded and verified.'}
+   if(!privacy&&s.status==='completed'&&emailSend(spec||s,s)&&attachmentRequested(run.prompt+' '+s.title)&&!output.attachments?.length)displayed.output.summary='The original email action was confirmed, but no verified attachment was recorded.';
    if(!privacy&&output.verified===true&&output.attachments?.length){displayed.output.attachments=output.attachments.map(download);displayed.output.summary=output.attachmentConfirmed===true?'Gmail confirmed the message and the exact PDF attachment.':'Gmail accepted the message with the reviewed PDF; attachment readback was unavailable.'}
    // If the final operation itself fulfills a normal read request, show its
    // bounded generated answer (not the raw response). Privacy-explicit

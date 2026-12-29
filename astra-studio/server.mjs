@@ -666,8 +666,9 @@ function guardDelivery(r,step,a,p){
  if(!r.live||!emailSend(a,step))return;
  if((attachmentGoal(r,step)||emailClaims(p))&&(a.reviewKind!=='attached_email'||!step.attachmentFiles?.length))throw executionError('invalid_input',{detail:'The requested attachment is not available as a verified file. Export the file before sending this email.'});
 }
+const canvaLinkStep=step=>/\b(?:get|find|retrieve|obtain|fetch|look up)\b[^.!?]{0,100}\blink\b/i.test(step.title||'');
 function verifiedDesign(r,step){
- const designs=r.steps.slice(0,r.steps.indexOf(step)).filter(x=>x.status==='completed'&&x.output?.verified&&x.output?.artifact?.kind==='presentation'&&x.output?.data?.design?.id);
+ const designs=r.steps.slice(0,r.steps.indexOf(step)).filter(x=>x.status==='completed'&&x.output?.verified&&x.output?.artifact?.kind==='presentation'&&x.output?.data?.design?.id&&!canvaLinkStep(x));
  if(designs.length!==1)throw executionError('grounding_required',{detail:'AURA needs one verified Canva presentation from an earlier step before exporting its PDF.'});
  return {step:designs[0],id:designs[0].output.data.design.id,title:designs[0].output.data.design.title||'Presentation'};
 }
@@ -796,6 +797,17 @@ async function executeWrite(s,step,p,preflightConnection,registry={},files=[]){
 async function prepare(s,r,step){
  const context=contextFor(r);
  let action=operation(step.op,r.registry);if(!action)throw Error('Action is not registered.');let c=null;if(r.live&&action.slug){c=await connectionFor(s,action.slug,step.provider,step.connectionId,action.type==='dynamic',action.configKey);step.provider=c.provider;step.connectionId=c.id;step.connectionRequired=false;step.accountSelectionRequired=false;event(s,r,'Verified connection for '+action.tool);}
+ if(r.live&&c&&action.slug==='canva'&&canvaLinkStep(step)){
+  const design=verifiedDesign(r,step);step.write=false;
+  let link=design.step.output.artifact.link;
+  if(!link){const response=await fileProxy(s,c,'https://api.canva.com/rest/v1/designs/'+encodeURIComponent(design.id),'GET'),d=response.design??response.data?.design;
+   if(d?.id!==design.id)throw executionError('unconfirmed');
+   link=d.urls?.edit_url||d.urls?.view_url;
+  }
+  let u;try{u=new URL(link)}catch{}
+  if(!u||u.protocol!=='https:'||!['www.canva.com','canva.com'].includes(u.hostname)||u.username||u.password||!/^\/(?:design|d)\//.test(u.pathname))throw executionError('not_found',{detail:'Canva did not return an existing presentation link. The verified presentation and PDF are preserved.'});
+  return {summary:'Retrieved the existing presentation link.',body:u.href,verified:true,provider:c.provider,data:{design:{id:design.id,edit_url:u.href}},artifact:{kind:'canva_link',link:u.href}};
+ }
  if(r.live&&c&&pdfExport(action,step,r.prompt)){
   const design=verifiedDesign(r,step);step.write=false;
   const ref=await materializeCanva(s,r,step,c,design);
@@ -1235,6 +1247,22 @@ const server=http.createServer(async(req,res)=>{
   }
   const reportMatch=p.match(/^\/api\/qa-report\/([A-Za-z0-9_-]{43})$/);
   if(reportMatch&&m==='GET'){try{const report=JSON.parse(fs.readFileSync(path.join(DATA,'qa-report-'+hashValue(reportMatch[1])+'.json'),'utf8'));if(report.expiresAt<Date.now())return json(res,404,{error:'Report expired.'});return json(res,200,report)}catch{return json(res,404,{error:'Report not found.'})}}
+  const recoveryMatch=p.match(/^\/api\/runs\/([\w-]+)\/recover-pdf$/);
+  if(recoveryMatch&&m==='POST'){
+   if(!session.authenticated||!s.live)return json(res,401,{error:'Sign in to your workspace.'});
+   const r=runFor(s,recoveryMatch[1]),b=await reqBody(req),step=r.steps.find(x=>x.id===b.stepId),a=step&&operation(step.op,r.registry);
+   if(!r.live||r.status!=='completed'||step?.status!=='completed'||!pdfExport(a,step,r.prompt))throw Error('This workflow has no completed PDF export to recover.');
+   if(step.output?.artifact?.kind==='pdf')return json(res,200,publicRun(r,s));
+   if(busy.has(r.id))throw Error('The PDF is already being recovered.');
+   busy.add(r.id);
+   try{
+    const design=verifiedDesign(r,step),c=await connectionFor(s,'canva',step.provider,step.connectionId,true,a.configKey);
+    const file=await materializeCanva(s,r,step,c,design);
+    step.output={title:file.name,body:'Downloaded and verified the PDF after the original workflow completed. No email was resent.',verified:true,provider:c.provider,artifact:{kind:'pdf',file},recoveredAfterCompletion:true};
+    event(s,r,'Recovered the original presentation PDF. No prior email was resent.','success');
+    return json(res,200,publicRun(r,s));
+   }finally{busy.delete(r.id);save(s)}
+  }
   const fileMatch=p.match(/^\/api\/runs\/([\w-]+)\/files\/([\w-]+)\/(\d+)$/);
   if(fileMatch&&m==='GET'){
    if(!session.authenticated||!s.live)return json(res,401,{error:'Sign in to your workspace.'});
