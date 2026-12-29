@@ -7,12 +7,12 @@ const docURL=id=>'https://docs.google.com/document/d/'+encodeURIComponent(id)+'/
 function locate(o,p,depth=0){
  if(depth>8||!o||typeof o!=='object')return null;
  if(p(o))return o;
- for(const k of ['data','result','document','design','response','output','exports','job','designs'])if(o[k]){const v=locate(o[k],p,depth+1);if(v)return v}
+ for(const k of ['data','result','document','design','response','output','exports','job','designs','items','body','structuredContent','content'])if(o[k]){const v=locate(o[k],p,depth+1);if(v)return v}
  if(Array.isArray(o))for(const x of o.slice(0,30)){const v=locate(x,p,depth+1);if(v)return v}
  return null;
 }
 export function googleDocId(data){return resourceId(locate(data,o=>resourceId(o.documentId||o.document_id))?.documentId||locate(data,o=>resourceId(o.documentId||o.document_id))?.document_id)}
-export function canvaId(data){const d=locate(data,o=>resourceId(o.id)&&typeof o.title==='string'&&(o.urls||o.edit_url||o.thumbnail||o.page_count!==undefined));return resourceId(d?.id)}
+export function canvaId(data){const d=locate(data,o=>resourceId(o.id)&&typeof o.title==='string'&&(o.urls||o.edit_url||o.editUrl||o.thumbnail||o.page_count!==undefined||o.pageCount!==undefined));return resourceId(d?.id)}
 export function canvaLink(url){
  try{const u=new URL(url);return u.protocol==='https:'&&['canva.com','www.canva.com'].includes(u.hostname)&&!u.username&&!u.password&&/^\/(?:design|d)\/[\w-]+(?:\/|$)/.test(u.pathname)?u.href:null}catch{return null}
 }
@@ -33,13 +33,19 @@ export function providerDocument(result,id){
  return {documentId:id,title:d.title,content:content.slice(0,100000),link:docURL(id),revisionId:typeof d.revisionId==='string'?d.revisionId:null,editable:!complex&&!clipped&&!!d.revisionId&&Number.isInteger(end)&&end===content.length+1,endIndex:end,clipped,verifiedAt:new Date().toISOString()};
 }
 export async function readDoc(call,id){if(!resourceId(id))throw fail('No real Google document ID was returned.');return providerDocument(await call('GET','https://docs.googleapis.com/v1/documents/'+encodeURIComponent(id)),id)}
+// Accept only a provider-returned URL that identifies this exact resource,
+ // across native snake_case and catalog camelCase response shapes.
+export function providerCanva(result,id){
+ const d=locate(result,o=>o.id===id&&typeof o.title==='string');
+ const link=[d?.urls?.edit_url,d?.urls?.editUrl,d?.edit_url,d?.editUrl,d?.urls?.view_url,d?.urls?.viewUrl,d?.view_url,d?.viewUrl].map(canvaLink).find(u=>u&&new URL(u).pathname.split('/')[2]===id);
+ if(!d||!link)throw fail('Canva did not return a saved design with a usable link.');
+ const count=d.page_count??d.pageCount;
+ return {id,title:d.title,link,pageCount:Number.isInteger(count)?count:null,thumbnail:d.thumbnail?.url||null,verifiedAt:new Date().toISOString()};
+}
 export async function readCanva(call,id){
  if(!resourceId(id))throw fail('No real Canva design ID was returned.');
  const result=await call('GET','https://api.canva.com/rest/v1/designs/'+encodeURIComponent(id));
- const d=locate(result,o=>o.id===id&&typeof o.title==='string'&&o.urls);
- const link=canvaLink(d?.urls?.edit_url)||canvaLink(d?.urls?.view_url);
- if(!d||!link)throw fail('Canva did not return a saved design with a usable link.');
- return {id,title:d.title,link,pageCount:Number.isInteger(d.page_count)?d.page_count:null,thumbnail:d.thumbnail?.url||null,verifiedAt:new Date().toISOString()};
+ return providerCanva(result,id);
 }
 export function validateDocumentDraft(p){
  if(!p||typeof p!=='object'||Array.isArray(p)||Object.keys(p).some(k=>!['title','body'].includes(k))||typeof p.title!=='string'||!p.title.trim()||p.title.length>150||typeof p.body!=='string'||!p.body.trim()||p.body.length>30000||/[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(p.body))throw Error('Enter a document title and actual content (up to 30,000 characters).');

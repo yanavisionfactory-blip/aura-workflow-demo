@@ -1,4 +1,4 @@
-import {googleDocId,canvaId,resourceId,readDoc,readCanva,docOutput,canvaOutput,validateDocumentDraft,matchesContent,createVerifiedDoc,editVerifiedDoc} from './artifact-verification.mjs';
+import {googleDocId,canvaId,resourceId,readDoc,readCanva,providerCanva,docOutput,canvaOutput,validateDocumentDraft,matchesContent,createVerifiedDoc,editVerifiedDoc} from './artifact-verification.mjs';
 import {simpleGmailSend,selfEmailRequested,readIntent,documentIntent,internalTransport,unsafeReadWrite,matchingRead,needsDraftRepair,attachmentGoal,emailClaims,documentTitleHint,driveQuery} from './workflow-intent.mjs';
 import {attachmentRequested,emailSend,pdfExport,storePdf,loadPdf,exportCanvaPdf,gmailMime,confirmedMessage,verifyGmailFiles} from './file-handoff.mjs';
 import {reviewContract,reviewIssue,reviewMetadataFields,reviewPayload} from './review-contract.mjs';
@@ -1594,6 +1594,7 @@ const server=http.createServer(async(req,res)=>{
       if(job.id!==step.writeResource.jobId)throw executionError('unconfirmed');
       id=canvaResult(job,draft).data.design.id;
      }
+     let listingProof=null;
      if(!id){
       const response=await proxy(s,c,'https://api.canva.com/rest/v1/designs?'+new URLSearchParams({query:draft.title,ownership:'owned'}),'GET');
       function find(v,n=0){if(!v||typeof v!=='object'||n>6)return null;if(Array.isArray(v.items))return v;for(const x of Object.values(v)){const h=find(x,n+1);if(h)return h}return null}
@@ -1601,10 +1602,24 @@ const server=http.createServer(async(req,res)=>{
       const earliest=(step.writeIntent.dispatchedAt||0)/1000-120;
       const matches=listing.items.filter(x=>x.title===draft.title&&Number(x.created_at)>=earliest&&resourceId(x.id));
       if(matches.length!==1)throw executionError('unconfirmed',{detail:matches.length?'More than one matching design exists. Open Canva to identify the correct design.':'No matching saved design was confirmed. AURA will not create duplicate designs.'});
-      id=matches[0].id;
+      id=matches[0].id;listingProof=matches[0];
      }
      step.writeResource={kind:'presentation',id};save(s);
-     const d=await readCanva(call,id);
+     let d;
+     try{d=await readCanva(call,id)}catch(err){
+      // A successful matched listing is read-back evidence, too. If a direct
+      // GET adapter omitted the URL, look up the exact resource again in the
+      // original connected account; never call a new import.
+      if(!listingProof){
+       const response=await proxy(s,c,'https://api.canva.com/rest/v1/designs?'+new URLSearchParams({query:draft.title,ownership:'owned'}),'GET');
+       function find(v,n=0){if(!v||typeof v!=='object'||n>6)return null;if(Array.isArray(v.items))return v;for(const x of Object.values(v)){const h=find(x,n+1);if(h)return h}return null}
+       const listing=find(response),earliest=(step.writeIntent.dispatchedAt||0)/1000-120;
+       const matches=listing?.items.filter(x=>x.id===id&&x.title===draft.title&&Number(x.created_at)>=earliest)||[];
+       if(!listing||listing.continuation||matches.length!==1)throw err;
+       listingProof=matches[0];
+      }
+      d=providerCanva(listingProof,id);
+     }
      if(d.title!==draft.title||d.pageCount!==null&&d.pageCount!==draft.slides.length)throw executionError('unconfirmed',{detail:'The saved design does not match the approved title or page count.'});
      step.output=canvaOutput(d,draft,c.provider);step.status='completed';step.writeIntent.state='confirmed';step.writeIntent.confirmedAt=Date.now();delete step.error;delete step.failureKind;
      r.status=r.artifactReviewEnabled&&r.steps.some(x=>x.status==='pending')?'artifact_review':'running';if(r.status==='artifact_review')r.artifactReviewStepId=step.id;
