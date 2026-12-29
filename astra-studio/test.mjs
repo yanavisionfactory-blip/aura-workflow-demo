@@ -224,10 +224,10 @@ test('Nango catalog fallback resolves local references and calls only a named to
 
 test('Composio catalog chooses only managed OAuth, preserves Nango/other routes, adds distinct apps',async()=>{
  const {scanComposio,reconcileComposio}=await import('./composio.mjs');
- const rows=[{slug:'gmail',name:'Gmail',type:'native',composio_managed_auth_schemes:['OAUTH2'],meta:{tools_count:10}},{slug:'canva',name:'Canva',type:'native',composio_managed_auth_schemes:[],auth_schemes:['OAUTH2']},{slug:'sketch',name:'Sketch',type:'native',composio_managed_auth_schemes:['API_KEY']},{slug:'new_app',name:'New App',type:'native',composio_managed_auth_schemes:['OAuth2']}];
- const scan=await scanComposio(async()=>({items:rows,total_items:rows.length}));assert.equal(scan.total,4);
- const result=reconcileComposio([{slug:'gmail',name:'Gmail'},{slug:'canva',name:'Canva'},{slug:'sketch',name:'Sketch'}],scan);
- assert.equal(result.managedCount,2);assert.equal(result.matched.get('gmail').slug,'gmail');assert.ok(!result.matched.has('canva'));assert.ok(!result.matched.has('sketch'));assert.equal(result.extras[0].slug,'composio_new_app');
+ const rows=[{slug:'gmail',name:'Gmail',type:'native',composio_managed_auth_schemes:['OAUTH2'],meta:{tools_count:10}},{slug:'canva',name:'Canva',type:'native',composio_managed_auth_schemes:[],auth_schemes:['OAUTH2']},{slug:'sketch',name:'Sketch',type:'native',composio_managed_auth_schemes:['API_KEY']},{slug:'new_app',name:'New App',type:'native',composio_managed_auth_schemes:['OAuth2']},{slug:'higgsfield_mcp',name:'Higgsfield MCP',type:'native',composio_managed_auth_schemes:['CIMD_OAUTH']},{slug:'dcr_app',name:'DCR App',type:'native',composio_managed_auth_schemes:['DCR_OAUTH']},{slug:'service_only',name:'Service only',type:'native',composio_managed_auth_schemes:['S2S_OAUTH2']}];
+ const scan=await scanComposio(async()=>({items:rows,total_items:rows.length}));assert.equal(scan.total,7);
+ const result=reconcileComposio([{slug:'gmail',name:'Gmail'},{slug:'canva',name:'Canva'},{slug:'sketch',name:'Sketch'},{slug:'higgsfield_mcp',name:'Higgsfield MCP',valid:false,app:null}],scan);
+ assert.equal(result.managedCount,4);assert.equal(result.matched.get('gmail').slug,'gmail');assert.ok(!result.matched.has('canva'));assert.ok(!result.matched.has('sketch'));assert.equal(result.extras[0].slug,'composio_new_app');assert.ok(result.matched.has('composio_higgsfield_mcp'));assert.ok(result.matched.has('composio_dcr_app'));assert.ok(!result.matched.has('service_only'));
 });
 
 test('Composio exact managed link and approved tool execution are pinned to the user and account',async()=>{
@@ -245,7 +245,7 @@ test('Composio exact managed link and approved tool execution are pinned to the 
  };
  const accounts=await composioAccounts(cp,owner);assert.equal(accounts.length,1);const a=accounts[0];
  await assert.rejects(()=>openComposio(cp,owner,{slug:'canva',managed:false},'https://example.com/'));
- const link=await openComposio(cp,owner,{slug:'gmail',managed:true},'https://example.com/');assert.equal(link.accountId,'ca_new');assert.match(link.url,/connect.composio.dev/);assert.equal(link.authConfigId,'ac_managed');assert.deepEqual(await completeComposio(cp,owner,{accountId:'ca_new',toolkit:'gmail'},'one-time-test'),{accountId:'ca_new',toolkit:'gmail'});await assert.rejects(()=>completeComposio(cp,owner,{accountId:'ca_wrong',toolkit:'gmail'},'one-time-test'));
+ const link=await openComposio(cp,owner,{slug:'gmail',managed:true},'https://example.com/');assert.equal(link.accountId,'ca_new');assert.match(link.url,/connect.composio.dev/);assert.equal(link.authConfigId,'ac_managed');assert.deepEqual(await completeComposio(cp,owner,{accountId:'ca_new',toolkit:'gmail'},'one-time-test'),{accountId:'ca_new',toolkit:'gmail'});await assert.rejects(()=>completeComposio(cp,owner,{accountId:'ca_wrong',toolkit:'gmail'},'one-time-test'));assert.deepEqual(await completeComposio(cp,owner,[{accountId:'ca_wrong',toolkit:'gmail'},{accountId:'ca_new',toolkit:'gmail'}],'one-time-test'),{accountId:'ca_new',toolkit:'gmail'});
  const raw={slug:'GMAIL_CREATE_LABEL',toolkit:{slug:'gmail'},input_parameters:{type:'object',properties:{name:{type:'string'}},required:['name']},tags:['writeHint']};
  const tool=normalizeComposioTool(raw,a);assert.ok(tool.write);assert.equal(tool.provider,'composio');
  assert.equal(normalizeComposioTool({...raw,slug:'GMAIL_LIST_LABELS',tags:['readOnlyHint']},a).write,false);
@@ -300,12 +300,20 @@ test('marketplace OAuth filters split routes without duplication and preserve se
   const complete=body=>fetch(base+'/api/connect/complete',{method:'POST',headers:{cookie,'Content-Type':'application/json'},body:JSON.stringify(body)});
   assert.equal((await complete({attempt:'a'.repeat(36),sessionUri:'test-callback-token'})).status,409);
   assert.equal((await fetch(base+'/api/connect/complete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({attempt:linked.attempt,sessionUri:'test-callback-token'})})).status,401);
-  const verified=await complete({attempt:linked.attempt,sessionUri:'test-callback-token'});assert.equal(verified.status,200);assert.deepEqual(await verified.json(),{verified:true,accountId:'ca_test'});
-  assert.equal((await complete({attempt:linked.attempt,sessionUri:'test-callback-token'})).status,409);
+  // Cross-tab recovery does not require untrusted browser attempt metadata.
+  const verified=await complete({sessionUri:'test-callback-token'});assert.equal(verified.status,200);const receipt=await verified.json();assert.equal(receipt.verified,true);assert.equal(receipt.accountId,'ca_test');assert.equal(receipt.attempt,linked.attempt);assert.equal(receipt.toolkit,'gmail');
+  assert.equal((await complete({attempt:linked.attempt,sessionUri:'test-callback-token'})).status,409);assert.equal((await complete({sessionUri:'test-callback-token'})).status,409);
   assert.equal((await post({slug:'gmail',provider:'nango'})).status,400);
   assert.equal((await post({slug:'gmail',integration:'other'})).status,400);
   const state=await (await fetch(base+'/api/state',{headers:{cookie}})).json();assert.equal(state.user.email,email);assert.ok(!Object.hasOwn(state,'model'));assert.ok(!Object.hasOwn(state,'providers'));
  }finally{proc.kill();await wait(100);await rm(data,{recursive:true,force:true})}
+});
+
+test('managed catalog stays searchable without a completed Pipedream registry',async()=>{
+ const data=await mkdtemp(path.join(os.tmpdir(),'astra-composio-only-'));
+ await writeFile(path.join(data,'composio-catalog-v1.json'),JSON.stringify({complete:true,rows:[{slug:'pinterest',name:'Pinterest',managed:true,tools:1,managedAuthSchemes:['OAUTH2']},{slug:'pinterest_ads',name:'Pinterest Ads',managed:true,tools:1},{slug:'higgsfield_mcp',name:'Higgsfield MCP',managed:true,tools:1}]}));
+ const {proc,base}=await start(data,18977,{COMPOSIO_API_KEY:'test'});
+ try{const call=client(base);const p=(await call('/api/catalog?q=Pinterest')).data;assert.ok(p.entries.some(x=>x.preferredProvider==='composio'&&x.composioToolkit==='pinterest'));assert.ok(p.entries.some(x=>x.composioToolkit==='pinterest_ads'));const h=(await call('/api/catalog?q=Higgsfield')).data;assert.equal(h.entries[0].preferredProvider,'composio');assert.equal(h.entries[0].composioToolkit,'higgsfield_mcp');const all=(await call('/api/catalog?auth=composio')).data;assert.equal(all.total,3);}finally{proc.kill();await wait(100);await rm(data,{recursive:true,force:true})}
 });
 
 test('marketplace logos use trusted public asset metadata, paginate, and keep labels and routing intact',async()=>{
@@ -384,6 +392,20 @@ test('Clerk account bootstrap recovers from missing cookie and transient token f
  assert.equal(vm.runInContext('demoEnabled',context),false);
 });
 
+test('OAuth return removes the one-time fragment and restores the account screen instead of freezing',async()=>{
+ const vm=await import('node:vm');const html=await readFile(new URL('index.html',import.meta.url),'utf8'),js=html.split('<script>').at(-1).split('</script>')[0];
+ const nodes=new Map(),node=()=>({hidden:false,dataset:{},classList:{toggle(){},add(){},remove(){}},value:'',style:{},innerHTML:'',focus(){},remove(){}}),get=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id)};
+ let scrubbed=false;
+ const context={document:{querySelector:get,getElementById:get,createElement(){return {...node(),setAttribute(){}}},head:{appendChild(script){queueMicrotask(script.onload)}},querySelectorAll(){return []}},history:{replaceState(_data,_title,url){assert.equal(url,'/');scrubbed=true}},Clerk:{load:async()=>{},mountSignIn(){},unmountSignIn(){}},__internal_ClerkUICtor:{},location:{origin:'https://studio.example.com',search:'',hash:'#aura_connection=qa-inert-token',replace(){throw Error('Unexpected fallback redirect')}},sessionStorage:{getItem(){return null},setItem(){},removeItem(){}},setTimeout,clearTimeout,setInterval,clearInterval,URLSearchParams,console,fetch:async(p)=>{
+ if(p==='/api/auth/config')return {ok:true,json:async()=>({mode:'clerk',ready:true,publishableKey:'pk_live_mock',frontendDomain:'clerk.studio.example.com'})};
+ assert.equal(p,'/api/state');return {ok:true,json:async()=>({authMode:'clerk',authReady:true,live:false,user:null,runs:[]})};
+ }};
+ context.window=context;vm.createContext(context);vm.runInContext(js,context);
+ for(let attempt=0;attempt<50&&!(get('#app').innerHTML||'').includes('Sign in to your AURA account');attempt++)await wait(10);
+ assert.ok(scrubbed);assert.match(get('#app').innerHTML,/Sign in to your AURA account, then start the app authorization again/);
+ assert.equal(vm.runInContext('returnedConnection',context),null);
+ assert.equal(vm.runInContext('typeof window.history.replaceState',context),'function');
+});
 test('Clerk production refuses missing or invalid credentials for an expected signed-in workspace',async()=>{
  const data=await mkdtemp(path.join(os.tmpdir(),'astra-clerk-guard-'));
  const key='pk_live_'+Buffer.from('clerk.studio.example.com$').toString('base64');

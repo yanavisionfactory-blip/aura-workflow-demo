@@ -14,12 +14,12 @@ const norm=s=>String(s||'').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]/g
 const aliases={googlemail:'gmail',googlecalendar:'googlecalendar',googlesheets:'googlesheets',googledrive:'googledrive',googlemailoauth:'gmail',slackv2:'slack',githuboauth:'github',jiraoauth:'jira'};
 const canon=x=>aliases[norm(x)]||norm(x);
 const mcpBase=x=>String(x||'').replace(/\s*\(MCP(?: OAuth| EU| US)?\)\s*$/i,'').replace(/[-_ ]mcp(?:[-_ ](?:oauth|eu|us))?$/i,'');
-const oauth=x=>/^oauth[12]$/i.test(String(x||'').replace(/[^a-z0-9]/gi,''));
+const oauth=x=>/^(?:oauth[12]|dcroauth|cimdoauth)$/i.test(String(x||'').replace(/[^a-z0-9]/gi,''));
 export function normalizeToolkit(t){
  const slug=str(t?.slug),name=str(t?.name||t?.app);
  if(!id.test(slug)||!name||t.is_local_toolkit||t.type&&t.type!=='native'||t.no_auth===true||['composio','http','code','shell'].includes(slug))return null;
  const managed=(Array.isArray(t.composio_managed_auth_schemes)?t.composio_managed_auth_schemes:[]).filter(oauth);
- return {slug,name,logo:safeLogoUrl(t.meta?.logo),managed:managed.length>0,auth:Array.isArray(t.auth_schemes)?t.auth_schemes.map(String):[],category:str(t.meta?.categories?.[0]?.name||'Marketplace',80),description:str(t.meta?.description,190),tools:Number(t.meta?.tools_count)||0};
+ return {slug,name,logo:safeLogoUrl(t.meta?.logo),managed:managed.length>0,managedAuthSchemes:managed,auth:Array.isArray(t.auth_schemes)?t.auth_schemes.map(String):[],category:str(t.meta?.categories?.[0]?.name||'Marketplace',80),description:str(t.meta?.description,190),tools:Number(t.meta?.tools_count)||0};
 }
 export async function scanComposio(cp){
  const rows=new Map(),seen=new Set();let cursor='',expected=null,rawCount=0;
@@ -39,6 +39,8 @@ export function reconcileComposio(baseRows,scan){
  const byKey=new Map(),managed=scan.rows.filter(t=>t.managed),matched=new Map(),represented=new Set();
  for(const t of managed)for(const k of new Set([canon(t.slug),canon(t.name)])){if(!k)continue;const list=byKey.get(k)||[];list.push(t);byKey.set(k,list)}
  for(const r of baseRows){
+  // Invalid registry records must never suppress a valid managed listing.
+  if(r.valid===false||Object.hasOwn(r,'app')&&!r.app)continue;
   const keys=[canon(r.slug),canon(r.name),canon(mcpBase(r.name))];
   // Explicit slug wins over name, but ambiguous names never auto-select.
   const exact=managed.find(t=>t.slug===r.slug),opts=[...new Map(keys.flatMap(k=>byKey.get(k)||[]).map(t=>[t.slug,t])).values()];
@@ -92,11 +94,13 @@ export async function openComposio(cp,user,toolkit,callback){
  return {url:link.href,toolkit:slug,authConfigId,accountId:x.connected_account_id};
 }
 export async function completeComposio(cp,user,attempt,sessionUri){
- if(!id.test(attempt?.accountId||'')||!id.test(attempt?.toolkit||'')||typeof sessionUri!=='string'||sessionUri.length<8||sessionUri.length>4096||/[\x00-\x20\x7f]/.test(sessionUri))throw Error('Invalid or expired app authorization.');
- // The provider, not the callback URL, verifies the exact project's user and
- // consumes the one-time URI. No credentials ever enter AURA's client.
+ const candidates=(Array.isArray(attempt)?attempt:[attempt]).filter(a=>id.test(a?.accountId||'')&&id.test(a?.toolkit||''));
+ if(!candidates.length||typeof sessionUri!=='string'||sessionUri.length<8||sessionUri.length>4096||/[\x00-\x20\x7f]/.test(sessionUri))throw Error('Invalid or expired app authorization.');
+ // The provider verifies the signed-in project's user and consumes the
+ // one-time URI. The exact returned account must match a recent server-owned
+ // attempt, regardless of which browser tab received the redirect.
  const d=await cp('/connected_accounts/complete_auth',{method:'POST',body:JSON.stringify({user_id:user,session_uri:sessionUri})});
- if(d.connected_account_id!==attempt.accountId||d.toolkit_slug!==attempt.toolkit)throw Error('The returned authorization does not match this connection attempt.');
+ if(!candidates.some(a=>d.connected_account_id===a.accountId&&d.toolkit_slug===a.toolkit))throw Error('The returned authorization does not match a current connection attempt.');
  return {accountId:d.connected_account_id,toolkit:d.toolkit_slug};
 }
 // Normalize the actual provider schema. Freeform or complex/unknown schemas

@@ -32,7 +32,7 @@ const cpReady=!!env.COMPOSIO_API_KEY;
 const pdReady=!!(env.PIPEDREAM_CLIENT_ID&&env.PIPEDREAM_CLIENT_SECRET&&env.PIPEDREAM_PROJECT_ID);
 const uuid=()=>crypto.randomUUID(), now=()=>new Date().toISOString(), sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const clean=(s,n=3000)=>String(s??'').slice(0,n);
-const files=new Map(), busy=new Set(), attempts=new Map();
+const files=new Map(), busy=new Set(), attempts=new Map(), connectionFinishing=new Set();
 const hash=s=>crypto.createHmac('sha256',secret).update(s).digest('base64url');
 const timing=(a,b)=>{let x=Buffer.from(a),y=Buffer.from(b);return x.length===y.length&&crypto.timingSafeEqual(x,y)};
 function newSession(){return {id:uuid(),live:false,runs:[],createdAt:now()}}
@@ -225,8 +225,8 @@ async function refreshCatalogAudit(){
    auditProgress={phase:'checking search',collected:report.rows.length};
    report.searchCoverage=await verifySearchCoverage(report,index);
    // Keep a complete previous full index if a later scan is interrupted; report the attempted scan honestly.
-   catalogAudit=report;
-   if(index){rebuildMarketplaceIndex();fs.writeFileSync(auditFile+'.tmp',JSON.stringify(report),{mode:0o600});fs.renameSync(auditFile+'.tmp',auditFile)}
+   if(index){catalogAudit=report;rebuildMarketplaceIndex();fs.writeFileSync(auditFile+'.tmp',JSON.stringify(report),{mode:0o600});fs.renameSync(auditFile+'.tmp',auditFile)}
+   else if(!catalogAudit?.coverage?.all?.complete){catalogAudit=report;rebuildMarketplaceIndex()}
    auditProgress={phase:report.complete?'ready':'incomplete',collected:report.rows.length};
   }catch(err){auditProgress={phase:'failed',error:clean(err.message,200),collected:catalogAudit?.rows?.length||0}}
   finally{auditScan=null}
@@ -260,15 +260,20 @@ async function refreshLogos(){
 const nangoAuditFile=path.join(DATA,'nango-audit-v3.json');
 let nangoAudit=null,nangoScan=null,nangoProgress={phase:'waiting'},nangoRows=new Map();
 function rebuildMarketplaceIndex(){
- if(!catalogAudit?.coverage?.all?.complete)return;
- const used=new Set(catalogAudit.rows.map(r=>r.slug));
+ const full=!!catalogAudit?.coverage?.all?.complete;
+ // The managed catalog is independently authoritative. Keep it discoverable
+ // during registry outages instead of silently falling through to other providers.
+ if(!full&&!(cpReady&&cpAudit?.complete))return;
+ const baseRows=full?catalogAudit.rows:catalog.map(x=>({slug:x.slug,name:x.name,valid:true,featuredWeight:0,hasActions:x.execution,app:{...x,pipedream:false,registry:false,nangoIntegrations:[]}}));
+ const used=new Set(baseRows.map(r=>r.slug));
  const extra=(nangoAudit?.additionalRows||[]).filter(r=>!used.has(r.slug)).map(r=>({slug:r.slug,valid:true,featuredWeight:0,hasActions:null,app:{slug:r.slug,name:r.name,icon:r.name.slice(0,2),description:'Sign in to connect your account',category:r.category||'Marketplace',pipedream:false,registry:false,nangoIntegrations:[],authType:'oauth',authClass:'oauth_client_listed',execution:null}}));
- let rows=[...catalogAudit.rows,...extra];
+ let rows=[...baseRows,...extra];
  if(cpReady&&cpAudit?.complete){const merged=reconcileComposio(rows,cpAudit);cpRoutes=merged.matched;rows=[...rows,...merged.extras]}
- auditIndex=buildSearchIndex({...catalogAudit,rows});
+ const report=full?catalogAudit:{coverage:{all:{complete:true}}};
+ auditIndex=buildSearchIndex({...report,rows});
  const composio=rows.filter(r=>cpReady&&cpAudit?.complete&&cpRoutes.has(r.slug));
  const nango=rows.filter(r=>nangoReady&&nangoAudit?.complete&&['documented_dcr','managed_oauth'].includes(nangoRows.get(r.slug)?.preferred?.mode)&&!cpRoutes.has(r.slug));
- const subset=rows=>buildSearchIndex({...catalogAudit,rows});
+ const subset=rows=>buildSearchIndex({...report,rows});
  oauthIndexes={composio:subset(composio),nango:subset(nango),easy:subset([...composio,...nango])};
 }
 function setNangoReport(report){nangoAudit=report;nangoRows=new Map([...report.rows,...(report.additionalRows||[])].map(r=>[r.slug,r]));rebuildMarketplaceIndex()}
@@ -306,7 +311,8 @@ function marketplaceFromIndex(q,after,category,auth=''){
  const index=auth?oauthIndexes[auth]:auditIndex;
  if(!index||after&&!/^catalog:\d{1,6}$/.test(after))return null;
  const offset=after?Number(after.slice(8)):0;
- return index.search(searchQuery(q),category,offset,36);
+ // Exact product names must win over old provider-specific aliases.
+ const direct=index.search(q,category,offset,36);return direct.total||searchQuery(q)===q?direct:index.search(searchQuery(q),category,offset,36);
 }
 function auditSummary(){
  if(!catalogAudit)return {progress:auditProgress,running:!!auditScan,report:null};
@@ -632,7 +638,7 @@ const server=http.createServer(async(req,res)=>{
     const result=marketplaceFromIndex(q,after,category,auth);
     entries=result?.entries||[];next=result?.next||null;total=result?.total??null;dynamic=true;
     if(!result)remoteError='The managed OAuth catalog is still loading. Please refresh.';
-   }else if(pdReady){try{const result=marketplaceFromIndex(q,after,category)||await pdApps(q,after,category,false,!s.user);entries=result.entries;next=result.next;total=result.total;dynamic=true;}catch(e){remoteError=e.message}}
+   }else if(auditIndex||pdReady){try{const indexed=marketplaceFromIndex(q,after,category);const result=(indexed&&(catalogAudit?.coverage?.all?.complete||!pdReady||indexed.total||/^catalog:/.test(after)))?indexed:await pdApps(q,after,category,false,!s.user);entries=result.entries;next=result.next;total=result.total;dynamic=true;}catch(e){remoteError=e.message}}
    if(!dynamic){if(after)entries=[];else entries=entries.filter(x=>appMatches(x,searchQuery(q))&&(!category||x.category===category))}
    if(s.user&&nangoReady){try{for(const a of await nangoIntegrations()){
     const slug=canonicalSlug(a.provider||a.key);let x=entries.find(x=>integrationMatches(a,x));
@@ -683,11 +689,23 @@ const server=http.createServer(async(req,res)=>{
   if(p==='/api/connect/complete'&&m==='POST'){
    if(!session.authenticated)return json(res,401,{error:'Sign in to the same AURA account to finish the connection.'});
    if(!cpReady)return json(res,503,{error:'App authorization is temporarily unavailable.'});
-   const b=await reqBody(req),key=typeof b.attempt==='string'?b.attempt:'',a=/^[a-f0-9-]{36}$/.test(key)?s.connectionAttempts?.[key]:null;
-   if(!a||a.created<Date.now()-900000||a.status!=='pending')return json(res,409,{error:'This connection attempt is missing, expired, or already used. Start again from Marketplace.'});
-   a.status='verifying';save(s);
-   try{const result=await completeComposio(cp,enduser(s),a,b.sessionUri);a.status='verified';save(s);return json(res,200,{verified:true,accountId:result.accountId});}
-   catch{a.status='failed';save(s);return json(res,409,{error:'The app could not verify this authorization. Retry from Marketplace with the same account, and check any permissions requested by the app.'});}
+   const b=await reqBody(req),key=typeof b.attempt==='string'?b.attempt:'',recent=Object.entries(s.connectionAttempts||{}).filter(([k,a])=>/^[a-f0-9-]{36}$/.test(k)&&a.created>Date.now()-900000&&a.status==='pending');
+   // A browser tab can lose its sessionStorage when an OAuth provider opens
+   // a new tab. Only recent attempts in this authenticated workspace qualify.
+   if(!recent.length||key&&(!/^[a-f0-9-]{36}$/.test(key)||!recent.some(([id])=>id===key)))return json(res,409,{error:'This connection attempt is missing, expired, or already used. Start again from Marketplace.'});
+   if(connectionFinishing.has(s.id))return json(res,409,{error:'An app authorization is already being verified. Please check connections again.'});
+   connectionFinishing.add(s.id);
+   try{
+    const result=await completeComposio(cp,enduser(s),recent.map(([,a])=>a),b.sessionUri);
+    const [attempt,a]=recent.find(([,a])=>a.accountId===result.accountId&&a.toolkit===result.toolkit);
+    a.status='verified';save(s);
+    return json(res,200,{verified:true,accountId:result.accountId,attempt,toolkit:a.toolkit,slug:a.slug||a.toolkit,name:a.name||cpToolkits.get(a.toolkit)?.name||a.toolkit,created:a.created});
+   }catch(e){
+    // Do not mark other concurrent attempts failed, or log session URIs,
+    // provider tokens, or detailed third-party error bodies.
+    console.warn('App authorization completion failed: '+(Number(e.providerStatus)||'invalid-response'));
+    return json(res,409,{error:'The app could not verify this authorization. Retry from Marketplace with the same account, and check any permissions requested by the app.'});
+   }finally{connectionFinishing.delete(s.id)}
   }
   if(p==='/api/connect'&&m==='POST'){
    if(!session.authenticated)return json(res,401,{error:'Sign in to your AURA account before connecting an application.'});
@@ -703,7 +721,7 @@ const server=http.createServer(async(req,res)=>{
     const attempt=uuid(),callback=origin+'/?connect_return=success&connect_attempt='+attempt;
     const result=await openComposio(cp,enduser(s),toolkit,callback);
     s.connectionAttempts=Object.fromEntries(Object.entries(s.connectionAttempts||{}).filter(([,a])=>a.created>Date.now()-900000));
-    s.connectionAttempts[attempt]={accountId:result.accountId,toolkit:toolkit.slug,authConfigId:result.authConfigId,created:Date.now(),status:'pending'};save(s);
+    s.connectionAttempts[attempt]={accountId:result.accountId,toolkit:toolkit.slug,slug,name:toolkit.name,authConfigId:result.authConfigId,created:Date.now(),status:'pending'};save(s);
     return json(res,200,{url:result.url,attempt,provider:'composio',integration:toolkit.slug,accountId:result.accountId});
    }
    const options=nangoReady?eligibleNangoOptions(slug):[],preferred=nangoRows.get(slug)?.preferred;
@@ -809,6 +827,6 @@ if(nangoReady&&pdReady&&env.ASTRA_DISABLE_CATALOG_AUDIT!=='true'){
  setTimeout(next,2500).unref();setInterval(next,60000).unref();
 }
 
-if(cpReady&&env.ASTRA_DISABLE_CATALOG_AUDIT!=='true'){const next=()=>{if(!cpAudit?.complete||cpAudit.rows.some(x=>!Object.hasOwn(x,'logo'))||Date.now()-Date.parse(cpAudit.generatedAt)>86400000)void refreshComposio();};setTimeout(next,100).unref();setInterval(next,60000).unref();}
+if(cpReady&&env.ASTRA_DISABLE_CATALOG_AUDIT!=='true'){const next=()=>{if(!cpAudit?.complete||cpAudit.rows.some(x=>!Object.hasOwn(x,'logo')||!Array.isArray(x.managedAuthSchemes))||Date.now()-Date.parse(cpAudit.generatedAt)>86400000)void refreshComposio();};setTimeout(next,100).unref();setInterval(next,60000).unref();}
 
 if(pdReady&&env.ASTRA_DISABLE_CATALOG_AUDIT!=='true'){const next=()=>{if(Date.now()-logosUpdated>86400000)void refreshLogos()};setTimeout(next,500).unref();setInterval(next,3600000).unref();}

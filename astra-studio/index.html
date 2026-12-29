@@ -103,7 +103,7 @@ const MIN_MONITOR_MS=1800;
 let returnedConnection=null;
 if(String(location.hash||'').startsWith('#aura_connection=')){
  try{returnedConnection=decodeURIComponent(location.hash.slice('#aura_connection='.length));}catch{}
- window.history.replaceState(null,'','/');
+ try{window.history.replaceState(null,'','/')}catch{location.replace('/?connect_error=expired');}
 }
 
 let clerkClient=null,clerkConfig=null,clerkMounted=null,accountBootStage='config';let accountIntent=null,accountError='',demoEnabled=false;try{demoEnabled=sessionStorage.getItem('auraDemo')==='1';accountIntent=JSON.parse(sessionStorage.getItem('astraMarketIntent')||'null')}catch{}
@@ -112,6 +112,7 @@ const e=t=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt
 // getToken() is refreshing the browser session. Do not downgrade a signed-in
 // request to demo: the server rejects required-account requests without a
 // valid signed credential. Retry only the read-only bootstrap, never a write.
+function withDeadline(work,ms,message){let timer;return Promise.race([work,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(message)),ms)})]).finally(()=>clearTimeout(timer))}
 async function api(path,body,options={}){
  const headers={Accept:'application/json'};if(body!==undefined)headers['Content-Type']='application/json';
  const expectAccount=path!=='/auth/config'&&!!(clerkClient?.user||clerkClient?.session||state.user)&&clerkConfig?.mode==='clerk';
@@ -119,8 +120,8 @@ async function api(path,body,options={}){
  if(expectAccount&&clerkClient?.session&&!options.cookieFirst){
   let timer;try{const token=await Promise.race([clerkClient.session.getToken(options.fresh?{skipCache:true}:{}),new Promise(resolve=>{timer=setTimeout(()=>resolve(null),6000)})]);if(token)headers.Authorization='Bearer '+token}catch{}finally{clearTimeout(timer)}
  }
- const r=await fetch('/api'+path,{credentials:'same-origin',headers,...(body===undefined?{}:{method:'POST',body:JSON.stringify(body)})});
- const d=await r.json();if(!r.ok)throw Object.assign(Error(d.error||'Request failed'),{status:r.status});return d;
+ const read=async()=>{const r=await fetch('/api'+path,{credentials:'same-origin',headers,...(body===undefined?{}:{method:'POST',body:JSON.stringify(body)})});return {r,d:await r.json()}};
+ const {r,d}=body===undefined?await withDeadline(read(),12000,'The request took too long. Please retry.'):await read();if(!r.ok)throw Object.assign(Error(d.error||'Request failed'),{status:r.status});return d;
 }
 async function restoreAccount(){
  accountBootStage='session';let failure;
@@ -138,16 +139,16 @@ async function initializeAuth(){
  const host=clerkConfig.frontendDomain,key=clerkConfig.publishableKey;
  if(!/^[a-zA-Z0-9.-]+$/.test(host)||!key.startsWith('pk_live_'))throw Error('Invalid authentication configuration.');
  const load=(src,attrs={})=>new Promise((resolve,reject)=>{const script=document.createElement('script');script.crossOrigin='anonymous';script.src=src;for(const [k,v] of Object.entries(attrs))script.setAttribute(k,v);script.onload=resolve;script.onerror=()=>reject(Error('Could not load sign-in. Refresh to try again.'));document.head.appendChild(script)});
- await load('https://'+host+'/npm/@clerk/ui@1/dist/ui.browser.js');
- await load('https://'+host+'/npm/@clerk/clerk-js@6/dist/clerk.browser.js',{'data-clerk-publishable-key':key});
- clerkClient=window.Clerk;await clerkClient.load({ui:{ClerkUI:window.__internal_ClerkUICtor}});
+ await withDeadline(load('https://'+host+'/npm/@clerk/ui@1/dist/ui.browser.js'),10000,'Sign-in could not load. Please retry.');
+ await withDeadline(load('https://'+host+'/npm/@clerk/clerk-js@6/dist/clerk.browser.js',{'data-clerk-publishable-key':key}),10000,'Sign-in could not load. Please retry.');
+ clerkClient=window.Clerk;await withDeadline(clerkClient.load({ui:{ClerkUI:window.__internal_ClerkUICtor}}),12000,'The sign-in session took too long. Please retry.');
 }
 function unmountClerk(){if(clerkMounted){try{clerkClient?.unmountSignIn(clerkMounted)}catch{}clerkMounted=null}}
 function clerkAccountScreen(){
  app.innerHTML='<section class="clerk-onboarding"><div class="clerk-welcome"><div class="clerk-wordmark"><span class="brand-logo">✦</span>AURA</div><h1>Work across your apps.<br>Stay in control.</h1><p>Connect the tools you use and turn a single prompt into a workflow.</p><div id="clerk-sign-in" class="clerk-auth-mount"></div>'+(accountIntent?.name?'<p class="hint">Sign in first to connect '+e(accountIntent.name)+' securely.</p>':'')+(accountError&&!clerkClient?.user&&!clerkClient?.session?'<div class="error" role="alert">'+e(accountError)+'</div>':'')+'<button id="explore-demo" class="quiet account-demo">Explore demo without an account</button></div></section>';
- clerkMounted=$('#clerk-sign-in');if(!clerkClient){clerkMounted.textContent='Sign-in is temporarily unavailable. Please refresh.'}
+ clerkMounted=$('#clerk-sign-in');if(!clerkClient){clerkMounted.innerHTML='<p>Sign-in is temporarily unavailable.</p><button class="primary" id="clerk-retry">Retry sign-in</button>';handle('clerk-retry',()=>location.reload())}
  else if(clerkClient.user||clerkClient.session){clerkMounted.innerHTML='<div class="clerk-recovery"><div class="error">'+e(accountError||'Your account is signed in, but the workspace is still syncing.')+'</div><div class="recovery-actions"><button class="primary" id="clerk-retry">Retry workspace</button><button class="secondary" id="clerk-reset">Sign out</button></div></div>';handle('clerk-retry',()=>{location.reload()});handle('clerk-reset',()=>clerkClient.signOut({redirectUrl:location.origin+'/'}))}
- else clerkClient.mountSignIn(clerkMounted,{routing:'hash',forceRedirectUrl:location.origin+'/',signUpForceRedirectUrl:location.origin+'/',appearance:{variables:{colorPrimary:'#8b73ee',borderRadius:'0.8rem'},elements:{rootBox:{width:'100%'},cardBox:{width:'100%',boxShadow:'0 18px 60px #05071138'}}}});
+ else try{clerkClient.mountSignIn(clerkMounted,{routing:'hash',forceRedirectUrl:location.origin+'/',signUpForceRedirectUrl:location.origin+'/',appearance:{variables:{colorPrimary:'#8b73ee',borderRadius:'0.8rem'},elements:{rootBox:{width:'100%'},cardBox:{width:'100%',boxShadow:'0 18px 60px #05071138'}}}})}catch{clerkMounted.innerHTML='<p>Sign-in is temporarily unavailable.</p><button class="primary" id="clerk-retry">Retry sign-in</button>';handle('clerk-retry',()=>location.reload())}
  handle('explore-demo',enterDemo);
 }
 function enterDemo(){if(clerkConfig?.mode==='clerk'&&(clerkClient?.user||clerkClient?.session)&&!state.user){notify('Sign out of your account before entering the demo.');return}demoEnabled=true;try{sessionStorage.setItem('auraDemo','1');sessionStorage.removeItem('astraMarketIntent')}catch{}const wasMarket=accountIntent?.view==='market';search=accountIntent?.search||'';accountIntent=null;accountError='';navigate(wasMarket?'market':'home')}
@@ -170,7 +171,7 @@ function awaitingReview(r=run){return r?.status==='approval'?r.steps.find(x=>x.s
 function monitorFirst(){tab='monitor';lastApproval='';monitorSince=Date.now()}
 function openExecution(){monitorFirst();navigate('execution')}
 function navigate(v){if(!state.user&&!demoEnabled&&v!=='account')v='account';stopPoll();view=v;updateNav();render();if(v==='market')loadCatalog();if(v==='history')refreshState().then(render).catch(error);if(v==='execution')startPoll()}
-function render(){unmountClerk();app.dataset.view=view;updateNav();if(view==='account')accountScreen();else if(view==='home')home();else if(view==='confirm')confirmGoal();else if(view==='plan')plan();else if(view==='execution')execution();else if(view==='market')market();else if(view==='history')history()}
+function render(){unmountClerk();app.dataset.view=view;updateNav();if(view==='account')accountScreen();else if(view==='home')home();else if(view==='confirm')confirmGoal();else if(view==='plan')plan();else if(view==='execution')execution();else if(view==='market')market();else if(view==='history')workflowHistory()}
 const examples=[["Check your connected workspace", "Verify two connected tools and get a readiness summary", "Verify read-only access to the connected Gmail and GitHub accounts without reading inbox contents or sending messages. Use Gmail profile and GitHub profile, then summarize their readiness."], ["Weekly campaign report", "Summarize last week's campaign results", "Build this week's campaign report from Meta Ads and email a campaign-by-campaign breakdown to the marketing team"], ["Prepare customer follow-ups", "Draft check-ins for customers you haven't reached", "Find customers I haven't followed up with this week and draft a personalized check-in email for each one"], ["Turn research into Jira tasks", "Create a Jira task for every action item", "Turn the action items from my research notes into Jira tasks, one task per item, assigned to the right person"], ["Update CRM from meeting notes", "Sync owners and action items into your CRM", "Update HubSpot with the action items and owners captured in my meeting notes"], ["Update a promotion", "Revise copy across screen and social channels", "A client just changed a promotion's offer and end date — prepare revised ad copy and a design brief, review the affected screen and social versions, get client approval, and hand off the approved assets for launch"], ["Coordinate ad & page", "Align a campaign revision and its landing page", "A client requested a new offer — prepare matching ad-copy and landing-page changes, check that the ad and the page stay on message, get approval, and produce an implementation checklist"], ["Monthly client review", "Assemble Mark's performance review", "Prepare Mark's monthly client review — pull the approved channel reports and aggregate appointment figures, draft a performance explanation, flag any missing or conflicting numbers for Mark to review, and produce the approved client update and next actions"], ["Review AI recommendation", "Gather context before acting on PPC AI", "An AI tool made a PPC recommendation — gather the inventory, listing health, competitive context, and unit economics for it, have a specialist approve, reject, or request more information, record the reason, and hand off only the approved changes to the team"], ["Sync product content", "Keep Amazon and Shopify listings aligned", "Approved product facts just changed — prepare matching Amazon and Shopify listing drafts, compare the specifications and claims across both versions, get reviewer approval, and create channel-specific implementation tasks"], ["Website update brief", "Turn client feedback into a clear handoff", "A client sent a schedule and content change for their festival site — identify the affected pages, prepare revised copy and developer instructions, get client and creative approval, and produce a staging-review checklist"], ["First Choice HVAC SEO", "Run the full agency SEO workflow for a Dallas client", "Run the First Choice agency workflow for the fictional AURA Demo HVAC Dallas client — intake, keyword research, three location articles, on-page review, image checks, and a handoff report — using only my existing connected tools"], ["Send an email", "Draft and approve a Gmail message", "Send an email to alex@example.com about the project timeline, then summarize the outcome."]];
 const icons={sparkles:'<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063L2 12l6.5-2.063A2 2 0 0 0 9.937 8.5L12 2l2.063 6.5A2 2 0 0 0 15.5 9.937L22 12l-6.5 2.063a2 2 0 0 0-1.437 1.437L12 22z"/><path d="M5 3v4M3 5h4M19 17v4m-2-2h4"/>',arrow:'<path d="M5 12h14m-7-7 7 7-7 7"/>',mail:'<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/>',report:'<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6M8 17v-3m4 3v-6m4 6v-4"/>',list:'<path d="m3 6 2 2 4-4m-6 12 2 2 4-4M11 6h10m-10 10h10"/>',refresh:'<path d="M20 11a8 8 0 0 0-14-5L3 9m0-6v6h6m-5 4a8 8 0 0 0 14 5l3-3m0 6v-6h-6"/>',left:'<path d="m15 18-6-6 6-6"/>',right:'<path d="m9 18 6-6-6-6"/>',brain:'<path d="M12 5a3 3 0 0 0-5-2 4 4 0 0 0-3 6 4 4 0 0 0 1 7 4 4 0 0 0 7 3V5Zm0 0a3 3 0 0 1 5-2 4 4 0 0 1 3 6 4 4 0 0 1-1 7 4 4 0 0 1-7 3M8 10c2 0 4 2 4 4m4-4c-2 0-4 2-4 4"/>',grip:'<circle cx="9" cy="5" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="19" r="1"/>',edit:'<path d="m14 5 5 5M4 20l5-1 12-12a2 2 0 0 0-4-4L5 15z"/>',shield:'<path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11z"/><path d="M12 8v5m0 3h.01"/>',eye:'<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',activity:'<path d="M2 12h5l3-8 4 16 3-8h5"/>',clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',check:'<path d="m5 12 4 4L19 6"/>',plus:'<path d="M12 5v14M5 12h14"/>',history:'<path d="M3 12a9 9 0 1 0 2.5-6.2L3 8m0-5v5h5m4-2v6l4 2"/>',plug:'<path d="M12 22v-5m-5-5v-5h10v5a5 5 0 0 1-5 5 5 5 0 0 1-5-5ZM9 7V2m6 5V2M5 7h14"/>'};
 function icon(n,size=16){return '<svg class="svgicon" width="'+size+'" height="'+size+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+(icons[n]||icons.sparkles)+'</svg>'}
@@ -352,8 +353,9 @@ async function startConnection(x){
  const popup=(x.preferredProvider==='nango'||(!x.composioToolkit&&!x.pipedream&&x.nangoIntegrations?.length))?window.open('about:blank','aura-oauth','popup,width=630,height=760'):null;
  connectionStatus('Starting '+x.name+' authorization…');
  try{
-  const before=await api('/connections');if(before.errors?.length&&!before.list?.length)throw Error('Could not check existing connections. Retry before connecting.');
-  connected=before.list||[];
+  // Managed OAuth returns the exact new account ID. Avoid blocking these
+  // authorizations on unrelated fallback-provider outages or slow listings.
+  if(!keylessComposio(x)){const before=await api('/connections');if(before.errors?.length&&!before.list?.length)throw Error('Could not check existing connections. Retry before connecting.');connected=before.list||[];}
   const result=await api('/connect',{slug:x.slug});
   const provider=result.provider,integration=result.integration;
   if(provider==='composio'&&integration)x={...x,composioToolkit:integration};
@@ -383,7 +385,7 @@ async function checkConnection(manual=false){
  finally{connectionChecking=false}
 }
 async function resumeConnection(q){
- let p;try{p=JSON.parse(sessionStorage.getItem('astraPendingConnection')||'null')}catch{}
+ let p=pendingConnection;try{p=p||JSON.parse(sessionStorage.getItem('astraPendingConnection')||'null')}catch{}
  if(!state.user||!p||Date.now()-p.created>900000){recordPending(null);return false}
  const returned=q.get('connect_return'),attempt=q.get('connect_attempt');
  if(attempt===p.attempt&&['success','error'].includes(returned)){p.returned=returned;p.returnedAt=Date.now()}
@@ -397,19 +399,19 @@ function accountScreen(){
  const target=accountIntent?.name;
  app.innerHTML='<section class="account-shell"><div class="account-card"><div class="account-brand"><span class="brand-logo">✦</span>AURA</div><h1>Your workflow workspace</h1><p class="account-lead">Create an account or sign in to connect your apps, build workflows and pick up where you left off.</p>'+
  (target?'<div class="account-target"><span>'+icon('plug',18)+'</span><div><strong>Connect '+e(target)+'</strong><p>First sign in to your AURA account. You’ll authorize '+e(target)+' separately.</p></div></div>':'')+
- (accountError?'<div class="error" role="alert">'+e(accountError)+'</div>':'')+
+ (accountError?'<div class="error" role="alert">'+e(accountError)+'</div><button id="account-retry" class="secondary">Retry sign-in</button>':'')+
  '<button id="google-login" class="account-google" '+(!state.authReady?'disabled':'')+'><span class="google-mark" aria-hidden="true">G</span> Continue with Google</button>'+
  '<p class="account-privacy">'+icon('shield',15)+' Your apps and workflows are private to your account.</p>'+
  (!state.authReady?'<p class="error" role="status">Sign-in is temporarily unavailable. You can still explore the demo.</p>':'')+
  '<div class="account-divider"></div><button id="explore-demo" class="quiet account-demo">'+(target?'Back to marketplace demo':'Explore demo without an account')+'</button><p class="hint">The demo uses simulated actions and cannot connect accounts.</p></div></section>';
- handle('google-login',()=>{const button=$('#google-login');button.disabled=true;button.textContent='Opening secure sign-in…';const q=new URLSearchParams();if(accountIntent?.view==='market'){q.set('next','market');if(accountIntent.slug)q.set('app',accountIntent.slug)}window.location.assign('/api/auth/google/start'+(q.size?'?'+q:''))});
+ handle('account-retry',()=>location.reload());handle('google-login',()=>{const button=$('#google-login');button.disabled=true;button.textContent='Opening secure sign-in…';const q=new URLSearchParams();if(accountIntent?.view==='market'){q.set('next','market');if(accountIntent.slug)q.set('app',accountIntent.slug)}window.location.assign('/api/auth/google/start'+(q.size?'?'+q:''))});
  handle('explore-demo',enterDemo);
 }
 function unlock(){
  if(state.user){modal('My account','<div class="account-menu"><div class="account-avatar">'+e((state.user.name||state.user.email||'A').trim()[0].toUpperCase())+'</div><div><strong>'+e(state.user.name||'Your account')+'</strong><p class="subtle">'+e(state.user.email)+'</p></div></div><p class="subtle">Your connections and workflows are saved in your private workspace.</p><button class="secondary" id="sign-out">Sign out</button>');handle('sign-out',async()=>{try{state=await api('/auth/logout',{});closeModal();stopConnectionCheck();recordPending(null);marketEpoch++;clearTimeout(marketTimer);marketLoading=false;marketNext=null;marketTotal=null;connectionMessage='';run=null;draftPlan=[];connected=[];catalog=[];search='';retainedPrompt='';accountIntent=null;accountError='';demoEnabled=false;approvalDrafts.clear();try{sessionStorage.removeItem('auraDemo');sessionStorage.removeItem('astraMarketIntent')}catch{}if(clerkClient?.session){await clerkClient.signOut({redirectUrl:location.origin+'/'});clerkClient=null;window.location.replace('/');return}navigate('account')}catch(err){error(err)}});return}
  accountIntent=null;accountError='';try{sessionStorage.removeItem('astraMarketIntent')}catch{}closeModal();navigate('account');
 }
-function history(){app.innerHTML='<div class="section-title"><div><h2>My workflows</h2><p>Resume, review and monitor the workflows in this workspace.</p></div>'+button('new-workflow','＋ New workflow','primary')+'</div><div class="history-list">'+(state.runs||[]).map(r=>'<button class="history-card" data-run="'+e(r.id)+'"><div><strong>'+e(r.name)+'</strong><div class="subtle">'+new Date(r.updatedAt).toLocaleString()+' · '+(r.live?'Live':'Demo')+'</div></div>'+statusBadge(r.status)+'</button>').join('')+'</div>'+(!(state.runs||[]).length?'<div class="empty">No workflows yet. Build one from a goal.</div>':'');handle('new-workflow',()=>{retainedPrompt='';navigate('home')});document.querySelectorAll('[data-run]').forEach(b=>b.onclick=async()=>{try{run=await api('/runs/'+b.dataset.run);if(run.status==='plan'){draftPlan=run.steps.map(x=>({...x}));navigate('plan')}else{openExecution()}}catch(err){error(err)}})}
+function workflowHistory(){app.innerHTML='<div class="section-title"><div><h2>My workflows</h2><p>Resume, review and monitor the workflows in this workspace.</p></div>'+button('new-workflow','＋ New workflow','primary')+'</div><div class="history-list">'+(state.runs||[]).map(r=>'<button class="history-card" data-run="'+e(r.id)+'"><div><strong>'+e(r.name)+'</strong><div class="subtle">'+new Date(r.updatedAt).toLocaleString()+' · '+(r.live?'Live':'Demo')+'</div></div>'+statusBadge(r.status)+'</button>').join('')+'</div>'+(!(state.runs||[]).length?'<div class="empty">No workflows yet. Build one from a goal.</div>':'');handle('new-workflow',()=>{retainedPrompt='';navigate('home')});document.querySelectorAll('[data-run]').forEach(b=>b.onclick=async()=>{try{run=await api('/runs/'+b.dataset.run);if(run.status==='plan'){draftPlan=run.steps.map(x=>({...x}));navigate('plan')}else{openExecution()}}catch(err){error(err)}})}
 handle('brand',()=>navigate('home'));$('#brand').onkeydown=ev=>{if(ev.key==='Enter')navigate('home')};handle('nav-build',()=>navigate('home'));handle('nav-market',()=>navigate('market'));handle('nav-history',()=>navigate('history'));handle('mode',unlock);
 initializeAuth().catch(err=>{if(!clerkClient?.user&&!clerkClient?.session)throw err}).then(restoreAccount).then(async()=>{
  accountBootStage='workspace';
@@ -420,11 +422,23 @@ initializeAuth().catch(err=>{if(!clerkClient?.user&&!clerkClient?.session)throw 
  if(returnedConnection){
   let p;try{p=JSON.parse(sessionStorage.getItem('astraPendingConnection')||'null')}catch{}
   const token=returnedConnection;returnedConnection=null;
-  if(p?.provider==='composio'&&Date.now()-p.created<900000){
-   try{const result=await api('/connect/complete',{attempt:p.attempt,sessionUri:token},{fresh:true});if(result.verified&&result.accountId===p.expectedAccountId){q.set('connect_return','success');q.set('connect_attempt',p.attempt)}else throw Error('Authorization did not match.');}
-   catch(err){q.set('connect_return','error');q.set('connect_attempt',p.attempt)}
-  }else{search='';view='market';connectionStatus('This connection attempt could not be restored. Start a new connection from Marketplace.');render();await loadCatalog();return;}
+  search=p?.app?.name||'';category='All tools';view='market';connectionMessage='Verifying your app authorization…';render();
+  try{
+   // The signed-in workspace, not sessionStorage, supplies the authoritative
+   // pending connection. This also handles OAuth opening a different tab.
+   const result=await api('/connect/complete',{sessionUri:token},{fresh:true});
+   if(!result.verified||!result.attempt||!result.accountId||!result.toolkit)throw Error('Authorization did not match.');
+   const same=p?.attempt===result.attempt;
+   const resumed={...(same?p:{}),app:same?p.app:{slug:result.slug,name:result.name,composioToolkit:result.toolkit,preferredProvider:'composio',composioAuthMode:'managed_oauth'},provider:'composio',integration:result.toolkit,expectedAccountId:result.accountId,attempt:result.attempt,oldIds:same?p.oldIds||[]:[],search:same?p.search:result.name,created:result.created,returned:'success',returnedAt:Date.now()};
+   if(resumed.runId)try{run=await api('/runs/'+encodeURIComponent(resumed.runId));draftPlan=run.status==='plan'&&Array.isArray(resumed.draft)?resumed.draft:run.steps.map(x=>({...x}))}catch{}
+   connected=[...new Map([...connected,{provider:'composio',providerSlug:result.toolkit,configKey:result.toolkit,slug:result.toolkit,name:result.name,id:result.accountId}].map(c=>[c.provider+':'+c.id,c])).values()];
+   recordPending(null);search=result.name;connectionMessage=result.name+' is connected.';navigate('market');return;
+  }catch(err){
+   if(p?.provider==='composio'&&Date.now()-p.created<900000){q.set('connect_return','error');q.set('connect_attempt',p.attempt)}
+   else{recordPending(null);connectionMessage='App authorization could not be verified. Try connecting again from Marketplace.';render();await loadCatalog();return;}
+  }
  }
+ if(q.get('connect_error')==='expired'){connectionMessage='The app authorization has expired or is incomplete. Please start a new connection.';view='market';render();await loadCatalog();window.history.replaceState(null,'','/');return;}
  if(await resumeConnection(q))return;
  const intent=accountIntent||((q.get('view')==='market')?{view:'market',slug:q.get('app'),search:q.get('app')||''}:null);
  accountIntent=null;try{sessionStorage.removeItem('astraMarketIntent')}catch{}
