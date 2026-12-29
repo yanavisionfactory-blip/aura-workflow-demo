@@ -1012,6 +1012,10 @@ test('Search intent automatically replaces incorrect header mutation, never asks
  globalThis.fetch=async(url,opt={})=>{const u=new URL(String(url)),b=opt.body?JSON.parse(opt.body):{};
  if(u.hostname==='backend.composio.dev'){
   if(u.pathname.endsWith('/connected_accounts'))return reply({items:['googledrive','googledocs'].map((slug,i)=>({user_id:owner,id:i?'ca_docs':'ca_drive',status:'ACTIVE',toolkit:{slug},auth_config:{id:'ac_'+slug}}))});
+  if(u.pathname.endsWith('/tools')&&u.searchParams.get('search')==='GOOGLEDOCS_GET_DOCUMENT_BY_ID')return reply({items:[{slug:'GOOGLEDOCS_GET_DOCUMENT_BY_ID',toolkit:{slug:'googledocs'},input_parameters:{type:'object',properties:{documentId:{type:'string'}},required:['documentId']}}]});
+  if(u.pathname.endsWith('/tool_router/session')){assert.equal(b.connected_accounts.googledocs[0],'ca_docs');return reply({session_id:'session_docs'})}
+  if(u.pathname.endsWith('/tool_router/session/session_docs/execute')){assert.equal(b.account,'ca_docs');assert.equal(b.arguments.documentId,'verified_doc_12345');fs.appendFileSync(dir+'/trace','read\\n');return reply({result_type:'completed',data:{documentId:'verified_doc_12345',title:'Financial Report',body:{content:[{paragraph:{elements:[{textRun:{content:'Revenue 100, costs 40.'}}]}}]}}})}
+  if(u.pathname.endsWith('/tool_router/session/session_docs')&&opt.method==='DELETE')return reply({});
   if(u.pathname.endsWith('/tools/execute/proxy')){
    assert.equal(b.user_id,owner);assert.equal(b.method,'GET');const dest=new URL(b.endpoint);
    if(dest.pathname==='/drive/v3/files'){assert.equal(b.connected_account_id,'ca_drive');assert.match(dest.searchParams.get('q'),/name = 'Financial Report'/);fs.appendFileSync(dir+'/trace','search\\n');return reply({status:200,data:{files:[{id:'verified_doc_12345',name:'Financial Report',mimeType:'application/vnd.google-apps.document'}]}})}
@@ -1115,10 +1119,13 @@ test('saved-artifact review renders in the execution screen, not the plan screen
 
 test('Artifact recovery checks a unique same-account Canva design, accepts wrapped readback, and never trusts an unrelated native link',async()=>{
  const {ownedCanvaMatch,providerCanva,readCanva}=await import('./artifact-verification.mjs');
+ const {importJob,canvaResult}=await import('./presentation-draft.mjs');
  const at=Date.now(),item={id:'DA_real',title:'Approved slide',created_at:new Date(at+2000).toISOString(),page_count:1};
  const read={content:[{type:'text',text:JSON.stringify({design:item})}]};
  const native='https://www.canva.com/design/DA_real/view-id/edit';
  assert.equal((await readCanva(async()=>read,'DA_real',native)).link,native);
+ const job=importJob({content:[{text:JSON.stringify({job:{id:'job_qa',status:'success',result:{designs:[{id:item.id,urls:{editUrl:native}}]}}})}]});
+ assert.equal(canvaResult(job,{title:item.title,slides:[]}).artifact.link,native);
  assert.throws(()=>providerCanva(read,'DA_real','https://www.canva.com/design/DA_wrong/edit'));
  const wrapped={data:{body:JSON.stringify({items:[item,{...item,id:'DA_old',created_at:at-86400000}]})}};
  assert.deepEqual(ownedCanvaMatch(wrapped,{title:item.title,dispatchedAt:at}),item);

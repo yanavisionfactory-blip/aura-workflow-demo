@@ -819,14 +819,14 @@ async function fileProxy(s,c,endpoint,method,body){
  return response.data??response;
 }
 
-async function readSavedCanva(s,c,id,receiptLink=null){
+async function readSavedCanva(s,c,id,receiptLink=null,requireThumbnail=false){
  if(!resourceId(id))throw executionError('unconfirmed');
  const endpoint='https://api.canva.com/rest/v1/designs/'+encodeURIComponent(id);
  const attempts=[
   async()=>proxy(s,c,endpoint,'GET'),
   async()=>{const a=await getNangoCatalogAction(ng,c,'get-design'),k=['designId','design_id','id'].find(k=>a.fields.some(f=>f.name===k));if(!k||a.write)throw executionError('schema_changed');return executeNango(ng,a,{[k]:id},c)}
  ];
- for(const attempt of attempts){try{return providerCanva(await attempt(),id,receiptLink)}catch(e){console.info(JSON.stringify({event:'canva_readback_attempt',category:classifyFailure(e).failureKind,route:c.provider}))}}
+ for(const attempt of attempts){try{const d=providerCanva(await attempt(),id,receiptLink);if(!requireThumbnail||d.thumbnail)return d;throw executionError('unconfirmed')}catch(e){console.info(JSON.stringify({event:'canva_readback_attempt',category:classifyFailure(e).failureKind,route:c.provider}))}}
  throw executionError('unconfirmed',{detail:'Canva has not yet returned verifiable metadata for the saved design.'});
 }
 async function reconcileCanvaArtifact(s,r,step,a,c,nativeLink=null){
@@ -1568,7 +1568,7 @@ const server=http.createServer(async(req,res)=>{
    if(cmd==='artifact-thumbnail'&&m==='GET'){
     const step=r.steps.find(x=>x.id===u.searchParams.get('step')&&x.status==='completed');if(!step)throw Error('Design not found.');
     const id=resourceId(step.output?.data?.design?.id);if(!id)throw Error('No verified design ID.');
-    const c=await artifactAccount(s,r,step,'canva'),d=await readCanva((method,u,body)=>fileProxy(s,c,u,method,body),id);
+    const c=await artifactAccount(s,r,step,'canva'),d=await readSavedCanva(s,c,id,step.output?.artifact?.link,true);
     let thumbUrl;try{thumbUrl=new URL(d.thumbnail)}catch{}if(!thumbUrl||thumbUrl.protocol!=='https:'||thumbUrl.username||thumbUrl.password||!['document-export.canva.com','design-manipulation-download.canva.com','export-download.canva.com'].includes(thumbUrl.hostname))return json(res,404,{error:'Canva thumbnail is unavailable. Open the original design.'});
     const img=await fetch(thumbUrl.href,{redirect:'error',signal:AbortSignal.timeout(15000)});const type=img.headers.get('content-type')?.split(';')[0];
     if(!img.ok||!['image/png','image/jpeg','image/webp'].includes(type)||Number(img.headers.get('content-length'))>4*1024*1024)return json(res,404,{error:'Canva thumbnail unavailable.'});
@@ -1590,7 +1590,7 @@ const server=http.createServer(async(req,res)=>{
     }
     if(cmd==='artifact-canva-revise'||cmd==='artifact-canva-save'){
      if(step.output?.artifact?.kind!=='presentation'||step.output?.verificationLevel!=='readback'||!step.output?.artifact?.draft)throw Error('This design has no AURA-authored slide draft. Open it in Canva.');
-     const c=await artifactAccount(s,r,step,'canva'),call=(method,u,body)=>fileProxy(s,c,u,method,body),original=await readCanva(call,step.output.data.design.id);
+     const c=await artifactAccount(s,r,step,'canva'),call=(method,u,body)=>fileProxy(s,c,u,method,body),original=await readSavedCanva(s,c,step.output.data.design.id,step.output.artifact.link);
      const action=presentationAction(c,step.output.artifact.draft.slides.length);
      if(cmd==='artifact-canva-revise'){
       if(typeof b.instruction!=='string'||!b.instruction.trim()||b.instruction.length>1500)throw Error('Describe the revisions.');
@@ -1608,7 +1608,7 @@ const server=http.createServer(async(req,res)=>{
       let job=importJob(await executeNango(ng,transport.create,{title:draft.title,file_content:bytes.toString('base64'),mime_type:PPTX_MIME},c));
       r.artifactRevisionIntent.jobId=job.id;save(s);
       for(let i=0;i<20&&job.status==='in_progress';i++){await sleep(2500);const next=importJob(await executeNango(ng,transport.poll,{jobId:job.id},c));if(next.id!==job.id)throw executionError('unconfirmed');job=next}
-      const imported=canvaResult(job,draft),d=await readCanva(call,imported.data.design.id);if(d.id===original.id||d.pageCount!==null&&d.pageCount!==draft.slides.length)throw executionError('unconfirmed');
+      const imported=canvaResult(job,draft),d=await readSavedCanva(s,c,imported.data.design.id,imported.artifact.link);if(d.id===original.id||d.pageCount!==null&&d.pageCount!==draft.slides.length)throw executionError('unconfirmed');
       step.artifactVersions=[...(step.artifactVersions||[]),{id:original.id,title:original.title,link:original.link,at:now()}].slice(-10);
       step.output=canvaOutput(d,draft,c.provider);step.artifactCheck={state:'verified',at:now()};r.artifactRevisionIntent.state='confirmed';event(s,r,'Created and verified a separate revised design. The original remains in Canva.','success');return json(res,200,publicRun(r,s));
      }catch(e){r.artifactRevisionIntent.state='uncertain';throw executionError('unconfirmed',{detail:'Canva did not confirm the revised copy. Check Canva before creating another version.'})}
