@@ -1426,3 +1426,33 @@ test('workbook creation readback uses the true spreadsheet ID and can recover a 
  duplicate=true;await assert.rejects(confirmWorkbookCreate(base));assert.equal(calls.filter(x=>x===tools[0].key).length,1);
  await assert.rejects(confirmWorkbookCreate({...base,account:{...account,providerSlug:'googledrive'}}));
 });
+test('metadata read uses verified workbook ID and preserves localized worksheet names and zero sheet ID',async()=>{
+ const {workbookMetadataIntent,confirmWorkbookMetadata}=await import('./composio.mjs');
+ const account={provider:'composio',providerSlug:'googlesheets',configKey:'googlesheets',id:'qa'};
+ const a={provider:'composio',slug:'googlesheets',configKey:'googlesheets',key:'GOOGLESHEETS_GET_SHEET_NAMES',write:false};
+ const spreadsheetId='verified-workbook-id-0123456789';
+ const meta={...a,key:'GOOGLESHEETS_GET_SPREADSHEET_INFO',schema:{properties:{spreadsheet_id:{type:'string'},fields:{type:'string'}}}};
+ const raw={data:{spreadsheetId,properties:{title:'Dashboard'},sheets:[{properties:{sheetId:0,title:'Лист1',gridProperties:{rowCount:1000,columnCount:26}}}]}};
+ let calls=0;const opts={action:a,account,spreadsheetId,discover:async()=>[meta],execute:async(t,p,c)=>{calls++;assert.equal(t,meta);assert.equal(c,account);assert.equal(p.spreadsheet_id,spreadsheetId);return raw}};
+ assert.equal(workbookMetadataIntent(a,{title:'Identify the dashboard worksheet'}),true);
+ assert.equal(workbookMetadataIntent(a,{title:'Read the worksheet values'}),false);
+ assert.equal(workbookMetadataIntent({...a,write:true},{title:'Identify the dashboard worksheet'}),false);
+ assert.equal((await confirmWorkbookMetadata(opts)).sheets[0].properties.title,'Лист1');assert.equal(calls,1);
+ await assert.rejects(confirmWorkbookMetadata({...opts,spreadsheetId:'another-real-spreadsheet-id-98765',execute:async()=>raw}));
+});
+test('Sheets value write readback verifies only the approved cells and formulas on the same account',async()=>{
+ const {workbookValueSpec,confirmWorkbookValues}=await import('./composio.mjs');
+ const a={provider:'composio',slug:'googlesheets',configKey:'googlesheets',key:'GOOGLESHEETS_VALUES_UPDATE',write:true};
+ const account={provider:'composio',providerSlug:'googlesheets',configKey:'googlesheets',id:'qa'};
+ const spreadsheetId='verified-workbook-id-0123456789';
+ const meta={...a,key:'GOOGLESHEETS_GET_SPREADSHEET_INFO',write:false,schema:{properties:{spreadsheet_id:{type:'string'}}}};
+ const get={...a,key:'GOOGLESHEETS_VALUES_GET',write:false,schema:{properties:{spreadsheet_id:{type:'string'},range:{type:'string'},value_render_option:{type:'string'}}}};
+ const p={spreadsheet_id:spreadsheetId,range:"'Лист1'!B3:D4",values:[['KPI','Actual',''],['Sales',23,'=C4*2']],value_input_option:'USER_ENTERED'};
+ let incorrect=false,wrongTab=false;
+ const opts={action:a,account,payload:p,discover:async()=>[get,meta],execute:async(t,args,c)=>{assert.equal(c,account);assert.equal(t.write,false);assert.equal(args.spreadsheet_id,spreadsheetId);if(t===meta)return {spreadsheetId,properties:{title:'Dashboard'},sheets:[{properties:{sheetId:0,title:'Лист1'}}]};assert.equal(args.value_render_option,'FORMULA');assert.equal(args.range,p.range);return {data:{range:wrongTab?'Sheet1!B3:D4':p.range,majorDimension:'ROWS',values:[['KPI','Actual'],['Sales',incorrect?24:23,'=C4*2']]}}}};
+ assert.equal(workbookValueSpec(a,p).ranges[0].range,p.range);
+ assert.equal((await confirmWorkbookValues(opts)).spreadsheetResults[0].values[1][1],23);
+ incorrect=true;await assert.rejects(confirmWorkbookValues(opts));incorrect=false;wrongTab=true;await assert.rejects(confirmWorkbookValues(opts));
+ assert.equal(workbookValueSpec(a,{...p,range:'Sheet1!A1:B1'}),null);
+ assert.equal(workbookValueSpec(a,{...p,range:'A1'}),null);
+});

@@ -28,7 +28,7 @@ import {appEntry,normalizeAction,actionPayload,configuredProps,safeResult,safeVa
 import {scanRegistry,buildSearchIndex,verifySearchCoverage,auditCSV} from './catalog-audit.mjs';
 import {discoverNango,executeNango,nangoPayload,getNangoCatalogAction} from './nango-tools.mjs';
 import {scanNango,reconcile} from './nango-audit.mjs';
-import {scanComposio,reconcileComposio,composioAccounts,openComposio,openExactComposioLink,fixedCanvaMcpTool,completeComposio,discoverComposio,executeComposio,composioPayload,providerFailure,isSpreadsheetRead,spreadsheetContentIntent,matchingSpreadsheetValueAction,spreadsheetHandoff,spreadsheetBroadRead,readGroundedSpreadsheet,fixedDocsTool,fixedDriveSearch,fixedDriveFolderList,fixedDrivePdfSession,isWorkbookCreate,workbookReceipt,workbookSpec,confirmWorkbookCreate} from './composio.mjs';
+import {scanComposio,reconcileComposio,composioAccounts,openComposio,openExactComposioLink,fixedCanvaMcpTool,completeComposio,discoverComposio,executeComposio,composioPayload,providerFailure,isSpreadsheetRead,spreadsheetContentIntent,matchingSpreadsheetValueAction,spreadsheetHandoff,spreadsheetBroadRead,readGroundedSpreadsheet,fixedDocsTool,fixedDriveSearch,fixedDriveFolderList,fixedDrivePdfSession,isWorkbookCreate,workbookReceipt,workbookSpec,confirmWorkbookCreate,workbookMetadataIntent,confirmWorkbookMetadata,isWorkbookValuesWrite,workbookValueSpec,confirmWorkbookValues} from './composio.mjs';
 import {randomToken,hashValue,same,authorizationUrl,exchangeGoogleCode} from './auth.mjs';
 const dir=path.dirname(fileURLToPath(import.meta.url));
 const env=process.env;
@@ -870,6 +870,15 @@ async function verifyWorkbookWrite(s,r,step,a,c,p,checkpoint,receiptId=null){
  console.info(JSON.stringify({event:'workbook_creation_readback_verified',route:a.provider,action:a.key}));
  return {summary:'Google Sheets independently confirmed the saved workbook and its worksheets.',provider:a.provider,action:a.key,verified:true,verificationLevel:'resource_readback',data,link:data.spreadsheetUrl};
 }
+async function verifyWorkbookValues(s,r,step,a,c,p,checkpoint){
+ if(!approvalMatches(step.writeIntent,{runId:r.id,step,action:a,account:c,payload:p})||!Number.isFinite(step.writeIntent.dispatchedAt))throw executionError('unconfirmed');
+ const proof=step.workbookRecovery||(step.workbookRecovery={version:WORKBOOK_RECOVERY_VERSION,attempts:0});
+ if(proof.attempts>=5)throw executionError('unconfirmed');
+ proof.attempts++;checkpoint();
+ event(s,r,'Reading the exact approved ranges back from the original Google Sheets account.','recovery');
+ const data=await confirmWorkbookValues({action:a,account:c,payload:p,discover:(account,queries)=>discoverComposio(cp,account,queries),execute:(tool,params,account)=>invokeDynamic(s,tool,params,account,x=>x)});
+ return {summary:'Google Sheets independently confirmed the approved cell values.',provider:a.provider,action:a.key,verified:true,verificationLevel:'resource_readback',data,link:data.spreadsheetUrl};
+}
 async function verifyGenericWrite(s,r,step,a,c,p,checkpoint){
  const proof=step.adaptiveWrite;
  if(!proof||proof.version!==ADAPTIVE_VERSION||proof.hash!==approvedFingerprint(a,p,accountBinding(c)))throw executionError('unconfirmed');
@@ -911,6 +920,15 @@ function draftPayload(a,x){
  return draft;
 }
 async function prepareDynamic(s,r,step,a,c){
+ // Direct metadata read from the already-verified workbook, including localized tabs.
+ if(!step.write&&!step.suppliedParameters&&workbookMetadataIntent(a,step)){
+  const bound=spreadsheetHandoff(r.steps,step);
+  if(bound){
+   event(s,r,'Reading the actual worksheet names from the verified workbook.','recovery');
+   const data=await confirmWorkbookMetadata({action:a,account:c,spreadsheetId:bound.spreadsheet_id,discover:(account,queries)=>discoverComposio(cp,account,queries),execute:(tool,params,account)=>invokeDynamic(s,tool,params,account,x=>x)});
+   return {title:'Worksheets identified',body:'The workbook contains '+data.sheets.map(x=>x.properties.title).join(', ')+'.',data,link:data.spreadsheetUrl,provider:a.provider,action:a.key,verified:true,verificationLevel:'resource_readback'};
+  }
+ }
  const context=contextFor(r);
  const explicit=!!step.suppliedParameters;
  if(a.nativeKind==='pdf_read'&&step.readCheckpoint?.phase==='confirmed'&&step.readCheckpoint?.data?.coverage?.complete!==true)delete step.readCheckpoint;
@@ -1358,6 +1376,11 @@ async function executeWrite(s,step,p,preflightConnection,registry={},files=[],ch
    if(!run)throw executionError('unconfirmed');
    return verifyWorkbookWrite(s,run,step,a,c,p,checkpoint,saved);
   }
+  if(isWorkbookValuesWrite(a)&&workbookValueSpec(a,p)){
+   if(!run)throw executionError('unconfirmed');
+   await invokeDynamic(s,a,p,c,x=>x);
+   return verifyWorkbookValues(s,run,step,a,c,p,checkpoint);
+  }
   const captured=await invokeDynamic(s,a,p,c,raw=>captureEvidence(raw));const data=captured.data;
   if(!data||typeof data==='object'&&!Object.keys(data).length||a.provider==='pipedream'&&data.result==null&&!Object.keys(data.exports||{}).length)throw executionError('unconfirmed');
   if(/^(?:googledocs|google_docs|google-docs)$/.test(a.slug||'')){
@@ -1617,6 +1640,11 @@ async function reconcileDispatchedArtifact(s,r,step,nativeLink=null){
   const output=await verifyWorkbookWrite(s,r,step,a,c,step.preview,()=>save(s));
   finishRecoveredArtifact(s,r,step,output);return true;
  }
+ if(isWorkbookValuesWrite(a)&&workbookValueSpec(a,step.preview)){
+  const c=await artifactAccount(s,r,step,a.slug);
+  const output=await verifyWorkbookValues(s,r,step,a,c,step.preview,()=>save(s));
+  finishRecoveredArtifact(s,r,step,output);return true;
+ }
  if(step.adaptiveWrite){
   const c=await artifactAccount(s,r,step,a.slug);
   const output=await verifyGenericWrite(s,r,step,a,c,step.preview,()=>save(s));
@@ -1733,7 +1761,7 @@ function advance(s,r){
 }
 function workbookRecoveryPending(r,step){
  const a=operation(step.op,r.registry);
- return step.status==='uncertain'&&!!step.writeIntent&&isWorkbookCreate(a)&&!!workbookSpec(step.preview)&&Number(step.workbookRecovery?.attempts||0)<5;
+ return step.status==='uncertain'&&!!step.writeIntent&&(isWorkbookCreate(a)&&!!workbookSpec(step.preview)||isWorkbookValuesWrite(a)&&!!workbookValueSpec(a,step.preview))&&Number(step.workbookRecovery?.attempts||0)<5;
 }
 function canvaRecoveryPending(step){return step.status==='uncertain'&&!!step.writeIntent&&(step.adaptiveWrite?!!step.adaptiveWrite.identity&&step.adaptiveWrite.attempts<3:(['presentation','drive_pdf_save'].includes(step.reviewKind))&&!step.canvaRetryEligible&&Number(step.artifactRecoveryAttempts||0)<8)}
 function scheduleArtifactCheck(s,r,step){

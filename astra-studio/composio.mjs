@@ -491,3 +491,86 @@ export async function confirmWorkbookCreate({action,account,payload,receiptId,di
  if(matches.length!==1)throw executionError('unconfirmed',{detail:'The original account did not identify exactly one new workbook in the approved dispatch window.'});
  return read(matches[0]);
 }
+
+// Metadata and cell-value proofs are different contracts: a worksheet's
+// numeric ID (including zero) is not the spreadsheet resource ID.
+export function workbookMetadataIntent(a,step={}){
+ if(a?.provider!=='composio'||a.slug!=='googlesheets'||a.write!==false)return false;
+ const title=String(step.title||'');
+ return /^(?:identify|find|list|get|read|retrieve|inspect|confirm|locate)\b/i.test(title)&&/\b(?:worksheets?|tabs?|sheet names?|spreadsheet metadata)\b/i.test(title)&&! /\b(?:values|contents?|cells?|data|figures|rows?|columns?|write|update|populate|template|delete|create|edit)\b/i.test(title);
+}
+export async function confirmWorkbookMetadata({action,account,spreadsheetId,discover,execute}){
+ if(action?.provider!=='composio'||action.slug!=='googlesheets'||account?.provider!=='composio'||account.providerSlug!==action.slug||account.configKey!==action.configKey||!safeSpreadsheetId(spreadsheetId))throw executionError('connection_required');
+ const tools=await discover(account,['GOOGLESHEETS_GET_SPREADSHEET_INFO']);
+ const meta=tools.find(a=>a.key==='GOOGLESHEETS_GET_SPREADSHEET_INFO'&&a.write===false&&a.slug===action.slug&&a.provider===action.provider&&a.configKey===action.configKey);
+ if(!meta)throw executionError('schema_changed');
+ const p=meta.schema.properties,k=['spreadsheet_id','spreadsheetId'].find(k=>p[k]?.type==='string');
+ if(!k)throw executionError('schema_changed');
+ const raw=await execute(meta,{[k]:spreadsheetId,...(p.fields?.type==='string'?{fields:'spreadsheetId,properties(title),sheets(properties(sheetId,title,hidden,gridProperties(rowCount,columnCount)))'}:{}),...(p.include_grid_data?.type==='boolean'?{include_grid_data:false}:{})},account);
+ const root=locate(raw,o=>(o.spreadsheetId||o.spreadsheet_id)===spreadsheetId&&typeof o.properties?.title==='string'&&Array.isArray(o.sheets));
+ if(!root||!root.sheets.length||root.sheets.some(x=>typeof x?.properties?.title!=='string'||!Number.isInteger(x.properties.sheetId)))throw executionError('evidence_incomplete');
+ return {spreadsheetId,properties:{title:root.properties.title},sheets:root.sheets.map(x=>({properties:x.properties})),spreadsheetUrl:'https://docs.google.com/spreadsheets/d/'+spreadsheetId+'/edit'};
+}
+const workbookValuesKeys=new Set(['GOOGLESHEETS_VALUES_UPDATE','GOOGLESHEETS_UPDATE_VALUES_BATCH']);
+export const isWorkbookValuesWrite=a=>a?.provider==='composio'&&a.slug==='googlesheets'&&a.write===true&&workbookValuesKeys.has(a.key);
+const a1Col=s=>[...s.toUpperCase()].reduce((n,c)=>n*26+c.charCodeAt(0)-64,0);
+function splitValueRange(value){
+ if(typeof value!=='string'||value.length>350)return null;
+ const i=value.lastIndexOf('!');if(i<=0)return null;
+ const tab=value.slice(0,i),name=tab.startsWith("'")&&tab.endsWith("'")?tab.slice(1,-1).replace(/''/g,"'"):tab;
+ const m=value.slice(i+1).match(/^([A-Za-z]{1,3})([1-9][0-9]*)(?::([A-Za-z]{1,3})([1-9][0-9]*))?$/);
+ if(!name||!m)return null;
+ return {name,col:a1Col(m[1]),row:Number(m[2]),endCol:m[3]?a1Col(m[3]):null,endRow:m[4]?Number(m[4]):null};
+}
+export function workbookValueSpec(a,p){
+ if(!isWorkbookValuesWrite(a)||!obj(p))return null;
+ const id=p.spreadsheet_id??p.spreadsheetId;if(!safeSpreadsheetId(id))return null;
+ const body=obj(p.body)?p.body:p;
+ const allowedTop=new Set(['spreadsheet_id','spreadsheetId','range','values','data','body','major_dimension','majorDimension','value_input_option','valueInputOption','include_values_in_response','includeValuesInResponse','response_value_render_option','responseValueRenderOption','response_date_time_render_option','responseDateTimeRenderOption','goal','intent']);
+ if(Object.keys(p).some(k=>!allowedTop.has(k))||Object.keys(body).some(k=>!allowedTop.has(k))||!Array.isArray(body.data)&&Array.isArray(p.data)&&body!==p)return null;
+ const input=body.value_input_option??body.valueInputOption??p.value_input_option??p.valueInputOption??'RAW';
+ if(!['RAW','USER_ENTERED'].includes(input))return null;
+ const list=Array.isArray(body.data)?body.data:Array.isArray(body.values)&&typeof (p.range??body.range)==='string'?[{range:p.range??body.range,values:body.values,major_dimension:body.major_dimension??body.majorDimension}]:null;
+ if(!list?.length||list.length>12)return null;
+ const ranges=[];let count=0;
+ for(const t of list){
+  const allowed=['range','values','major_dimension','majorDimension'];if(!obj(t)||Object.keys(t).some(k=>!allowed.includes(k)))return null;
+  if(!['ROWS',undefined].includes(t.major_dimension??t.majorDimension)||!Array.isArray(t.values)||!t.values.length||t.values.length>250)return null;
+  const range=splitValueRange(t.range);if(!range)return null;
+  let width=0;
+  for(const row of t.values){if(!Array.isArray(row)||row.length>50||row.some(v=>v!==null&&!['string','number','boolean'].includes(typeof v)||typeof v==='number'&&!Number.isFinite(v)))return null;width=Math.max(width,row.length);count+=row.length}
+  if(!width||!t.values.some(row=>row.some(v=>v!==null&&v!==''))||count>10000||range.endCol!==null&&range.col+width-1>range.endCol||range.endRow!==null&&range.row+t.values.length-1>range.endRow)return null;
+  const exact=quoteTab(range.name)+'!'+colName(range.col)+range.row+':'+colName(range.col+width-1)+(range.row+t.values.length-1);
+  ranges.push({range:exact,values:t.values,start:range});
+ }
+ // Overlap changes the final expectation. Refuse ambiguous overlapping writes.
+ for(let i=0;i<ranges.length;i++)for(let j=0;j<i;j++){const x=splitValueRange(ranges[i].range),y=splitValueRange(ranges[j].range);if(x.name===y.name&&x.col<=y.endCol&&y.col<=x.endCol&&x.row<=y.endRow&&y.row<=x.endRow)return null}
+ return {spreadsheetId:id,input,ranges};
+}
+export async function confirmWorkbookValues({action,account,payload,discover,execute}){
+ const spec=workbookValueSpec(action,payload);if(!spec)throw executionError('unconfirmed');
+ const metadata=await confirmWorkbookMetadata({action,account,spreadsheetId:spec.spreadsheetId,discover,execute});
+ if(spec.ranges.some(r=>!metadata.sheets.some(s=>s.properties.title===r.start.name)))throw executionError('unconfirmed');
+ const tools=await discover(account,['GOOGLESHEETS_VALUES_GET']);
+ const get=tools.find(x=>x.key==='GOOGLESHEETS_VALUES_GET'&&x.write===false&&x.provider===action.provider&&x.slug===action.slug&&x.configKey===action.configKey);
+ const p=get?.schema?.properties,k=p&&['spreadsheet_id','spreadsheetId'].find(k=>p[k]?.type==='string'),render=p&&['value_render_option','valueRenderOption'].find(k=>p[k]?.type==='string');
+ if(!get||!k||p.range?.type!=='string'||!render)throw executionError('schema_changed');
+ const verified=[];
+ for(const r of spec.ranges){
+  const raw=await execute(get,{[k]:spec.spreadsheetId,range:r.range,[render]:spec.input==='USER_ENTERED'?'FORMULA':'UNFORMATTED_VALUE'},account);
+  const found=locate(raw,o=>typeof o.range==='string'&&Array.isArray(o.values));
+  const actual=found&&splitValueRange(found.range),expected=splitValueRange(r.range);
+  if(!actual||actual.name!==expected.name||actual.col!==expected.col||actual.row!==expected.row||found.majorDimension&&found.majorDimension!=='ROWS'||found.major_dimension&&found.major_dimension!=='ROWS')throw executionError('unconfirmed');
+  for(let i=0;i<r.values.length;i++)for(let j=0;j<r.values[i].length;j++){
+   const want=r.values[i][j],have=found.values[i]?.[j];
+   // null is a skip in Google's values API. Explicit empty string is a clear.
+   if(want===null)continue;
+   if(want===''&&(have===undefined||have===''))continue;
+   if(want===have)continue;
+   if(spec.input==='USER_ENTERED'&&typeof want==='string'&&typeof have==='number'&&/^-?\d+(?:\.\d+)?$/.test(want)&&Number(want)===have)continue;
+   throw executionError('unconfirmed');
+  }
+  verified.push({range:r.range,values:found.values});
+ }
+ return {...metadata,spreadsheetResults:verified};
+}
