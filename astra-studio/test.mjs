@@ -663,9 +663,9 @@ test('Presentation review imports exactly one edited slide from completed work; 
   if(u.pathname==='/connections')return body({connections:[{connection_id:'ng_review',provider:'canva',provider_config_key:'canva',tags:{end_user_id:owner}}]});
   if(u.pathname==='/integrations/canva/functions')return body({data:[create,poll].map(x=>({name:x.name,enabled:true,source:'tools-catalog'}))});
   if(u.pathname.includes('/catalog/canva/functions/'))return body({data:u.pathname.endsWith(create.name)?create:poll});
-  if(u.pathname.endsWith('/tools/create-design-import-job/calls')){const p=JSON.parse(opt.body).input;assert.equal(p.title,'Edited overview');assert.equal(p.mime_type,'application/vnd.openxmlformats-officedocument.presentationml.presentation');const b=Buffer.from(p.file_content,'base64');let slides=0;for(let i=0;b.readUInt32LE(i)===0x04034b50;){const size=b.readUInt32LE(i+18),n=b.readUInt16LE(i+26),e=b.readUInt16LE(i+28),name=b.subarray(i+30,i+30+n).toString(),start=i+30+n+e;if(/^ppt\\/slides\\/slide\\d+\\.xml$/.test(name)){slides++;const xml=inflateRawSync(b.subarray(start,start+size)).toString();assert.match(xml,/Exact edited content &amp; verified/);assert.doesNotMatch(xml,/fabricated/)}i=start+size}assert.equal(slides,1);fs.appendFileSync(dir+'/mutations','import\\n');return body({job:{id:'job_qa',status:'in_progress'}})}
+  if(u.pathname==='/proxy/rest/v1/imports'){const p=JSON.parse(opt.headers['nango-proxy-Import-Metadata']);assert.equal(Buffer.from(p.title_base64,'base64').toString(),'Edited overview');assert.equal(p.mime_type,'application/vnd.openxmlformats-officedocument.presentationml.presentation');assert.equal(opt.headers['Content-Type'],'application/octet-stream');const b=Buffer.from(opt.body);let slides=0;for(let i=0;b.readUInt32LE(i)===0x04034b50;){const size=b.readUInt32LE(i+18),n=b.readUInt16LE(i+26),e=b.readUInt16LE(i+28),name=b.subarray(i+30,i+30+n).toString(),start=i+30+n+e;if(/^ppt\\/slides\\/slide\\d+\\.xml$/.test(name)){slides++;const xml=inflateRawSync(b.subarray(start,start+size)).toString();assert.match(xml,/Exact edited content &amp; verified/);assert.doesNotMatch(xml,/fabricated/)}i=start+size}assert.equal(slides,1);fs.appendFileSync(dir+'/mutations','import\\n');return body({job:{id:'job_qa',status:'in_progress'}})}
   if(u.pathname==='/proxy/rest/v1/designs/DA_qa'){assert.equal(opt.method,'GET');return body({design:{id:'DA_qa',title:'Edited overview',urls:{edit_url:'https://www.canva.com/design/DA_qa/edit'},page_count:1}})}
-  if(u.pathname.endsWith('/tools/get-design-import-job/calls')){assert.equal(JSON.parse(opt.body).input.jobId,'job_qa');return body({job:{id:'job_qa',status:'success',result:{designs:[{id:'DA_qa',urls:{edit_url:'https://www.canva.com/design/DA_qa/edit'}}]}}})}
+  if(u.pathname==='/proxy/rest/v1/imports/job_qa'){assert.equal(opt.method,'GET');return body({job:{id:'job_qa',status:'success',result:{designs:[{id:'DA_qa',urls:{edit_url:'https://www.canva.com/design/DA_qa/edit'}}]}}})}
  }
  throw Error('Unapproved request '+u.hostname+u.pathname);
  };
@@ -1198,4 +1198,16 @@ test('Canva editing RPC pins the authorized account, advertised tool/schema and 
   return new Response('data: '+JSON.stringify({jsonrpc:'2.0',id:q.id,result})+'\n\n',{headers:{'Content-Type':'text/event-stream','mcp-session-id':'sid'}});
  };
  const call=await createCanvaEditorClient({account:{provider:'nango',providerSlug:'canva-mcp',id:'canva-qa',configKey:'canva-mcp'},apiKey:'mock-secret',fetcher});assert.equal((await readCanvaEditable(call,'verified-design')).fields[0].text,'Live text');assert.deepEqual(methods,['initialize','notifications/initialized','tools/list','tools/call','tools/call']);await assert.rejects(()=>call('arbitrary-write',{}));
+});
+
+test('native Canva binary transport dispatches one upload and resumes only same import job on pending and terminal failures',async()=>{
+ const {nativeCanvaTransport,importApprovedCanva,waitForCanvaImport}=await import('./canva-import.mjs');
+ const {presentationAction}=await import('./presentation-draft.mjs');
+ const c={provider:'nango',providerSlug:'canva',configKey:'canva',id:'qa'},a=presentationAction(c,1),d={title:'Recovery test',slides:[{title:'Verified content',points:['One actual point']} ]};
+ const calls=[],states=[];const transport=nativeCanvaTransport(async (uri,opt)=>{calls.push({uri,opt});if(uri==='/proxy/rest/v1/imports'){assert.equal(opt.headers['Content-Type'],'application/octet-stream');assert.equal(JSON.parse(opt.headers['nango-proxy-Import-Metadata']).title_base64,Buffer.from(d.title).toString('base64'));assert.ok(Buffer.isBuffer(opt.body));return {job:{id:'job_1',status:'in_progress'}}}return {job:{id:'job_1',status:'success',result:{designs:[{id:'DA_actual',urls:{edit_url:'https://www.canva.com/design/DA_actual/edit'}}]}}}},c);
+ const result=await importApprovedCanva({transport,action:a,draft:d,checkpoint:j=>states.push(j.status),wait:async()=>{}});
+ assert.equal(result.imported.data.design.id,'DA_actual');assert.deepEqual(states,['in_progress','success']);assert.equal(calls.filter(x=>x.opt.method==='POST').length,1);
+ const failed=await waitForCanvaImport({poll:async()=>({id:'job_2',status:'failed'})},{id:'job_2',status:'in_progress'},j=>states.push(j.status),async()=>{});
+ assert.equal(failed.status,'failed');assert.equal(calls.filter(x=>x.opt.method==='POST').length,1);
+ await assert.rejects(waitForCanvaImport({poll:async()=>({id:'wrong',status:'success'})},{id:'job_2',status:'in_progress'},()=>{},async()=>{}),/confirm/);
 });

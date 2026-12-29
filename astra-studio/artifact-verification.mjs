@@ -52,13 +52,15 @@ export async function readCanva(call,id,confirmedNativeLink=null){
  return providerCanva(result,id,confirmedNativeLink);
 }
 
-export function ownedCanvaMatch(result,{title,dispatchedAt,id}){
+export function canvaOwnedCandidates(result,{title,dispatchedAt,id}){
  const listing=locate(result,o=>Array.isArray(o.items));
  if(!listing||listing.continuation||listing.continuation_token||listing.nextPageToken||!Number.isFinite(dispatchedAt)||dispatchedAt<=0)throw fail('Canva did not return a complete matching design list.');
  const timestamp=v=>{if(typeof v==='number'||typeof v==='string'&&/^\d+$/.test(v)){const n=Number(v);return n<1e12?n*1000:n}return Date.parse(v)};
  const matches=listing.items.filter(x=>resourceId(x.id)&&x.title===title&&(!id||x.id===id)&&timestamp(x.created_at??x.createdAt)>=dispatchedAt-120000&&timestamp(x.created_at??x.createdAt)<=dispatchedAt+15*60*1000);
- if(matches.length!==1)throw fail(matches.length?'Multiple recently created designs match the approved action.':'No matching saved Canva design was confirmed.');
- return matches[0];
+ return matches;
+}
+export function ownedCanvaMatch(result,query){
+ const matches=canvaOwnedCandidates(result,query);if(matches.length!==1)throw fail(matches.length?'Multiple recently created designs match the approved action.':'No matching saved Canva design was confirmed.');return matches[0];
 }
 export function validateDocumentDraft(p){
  if(!p||typeof p!=='object'||Array.isArray(p)||Object.keys(p).some(k=>!['title','body'].includes(k))||typeof p.title!=='string'||!p.title.trim()||p.title.length>150||typeof p.body!=='string'||!p.body.trim()||p.body.length>30000||/[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(p.body))throw Error('Enter a document title and actual content (up to 30,000 characters).');

@@ -1,4 +1,4 @@
-import {googleDocId,canvaId,resourceId,readDoc,readCanva,providerCanva,ownedCanvaMatch,canvaLink,docOutput,canvaOutput,validateDocumentDraft,matchesContent,createVerifiedDoc,editVerifiedDoc} from './artifact-verification.mjs';
+import {googleDocId,canvaId,resourceId,readDoc,readCanva,providerCanva,ownedCanvaMatch,canvaOwnedCandidates,canvaLink,docOutput,canvaOutput,validateDocumentDraft,matchesContent,createVerifiedDoc,editVerifiedDoc} from './artifact-verification.mjs';
 import {simpleGmailSend,selfEmailRequested,readIntent,documentIntent,internalTransport,unsafeReadWrite,matchingRead,needsDraftRepair,attachmentGoal,emailClaims,documentTitleHint,driveQuery} from './workflow-intent.mjs';
 import {attachmentRequested,emailSend,pdfExport,storePdf,loadPdf,exportCanvaPdf,gmailMime,confirmedMessage,verifyGmailFiles} from './file-handoff.mjs';
 import {reviewContract,reviewIssue,reviewMetadataFields,reviewPayload} from './review-contract.mjs';
@@ -8,6 +8,7 @@ import {publicRun as projectRun} from './workflow-results.mjs';
 import {createCreditLedger,workflowQuote,CREDIT_VERSION} from './credits.mjs';
 import {planChoices} from './plan-selection.mjs';
 import {AI_TOOLS,createAIConnections} from './managed-ai.mjs';
+import {CANVA_IMPORT_VERSION,nativeCanvaTransport,waitForCanvaImport,importApprovedCanva} from './canva-import.mjs';
 import {composioCanvaEditorClient} from './canva-composio-editor.mjs';
 import {canvaPreview} from './canva-preview.mjs';
 import {createCanvaEditorClient,readCanvaEditable,saveCanvaEditable,validatedTextEdits} from './canva-native-editor.mjs';
@@ -37,7 +38,7 @@ function creditSnapshot(s){if(!s.user||!s.live)return null;try{return credits.sn
 function publicRun(r,s){const result=projectRun(r);if(r.live&&s?.user){result.creditBalance=creditSnapshot(s);if(r.status==='plan')result.creditQuote=workflowQuote(r.steps).credits}return result}
 
 const secret=env.ASTRA_SESSION_SECRET||crypto.randomBytes(32).toString('hex');
-const ai=createAIConnections({directory:DATA,env,secret:env.ASTRA_SESSION_SECRET});
+const ai=createAIConnections({directory:DATA,secret:env.ASTRA_SESSION_SECRET});
 const aiAction=slug=>({op:'ai:'+slug+':generate',provider:'aura_ai',slug,tool:AI_TOOLS[slug].name,title:'Generate or analyze with '+AI_TOOLS[slug].name,description:'Generate the requested text with the selected AI billing account; no external file, message, or publication is created.',write:false,type:'document'});
 const aiActions=()=>Object.keys(AI_TOOLS).map(aiAction);
 const defaultAI=accounts=>accounts.length===1?accounts[0]:accounts.find(c=>c.provider==='aura_ai'&&c.preferred);
@@ -59,7 +60,7 @@ const cpReady=!!env.COMPOSIO_API_KEY;
 const pdReady=!!(env.PIPEDREAM_CLIENT_ID&&env.PIPEDREAM_CLIENT_SECRET&&env.PIPEDREAM_PROJECT_ID);
 const uuid=()=>crypto.randomUUID(), now=()=>new Date().toISOString(), sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const clean=(s,n=3000)=>String(s??'').slice(0,n);
-const files=new Map(), busy=new Set(), attempts=new Map(), connectionFinishing=new Set(), recoveryTimers=new Map();
+const files=new Map(), busy=new Set(), attempts=new Map(), connectionFinishing=new Set(), recoveryTimers=new Map(),artifactTimers=new Map();
 const queue=createExecutionQueue({concurrency:Math.max(1,Math.min(12,Number(env.ASTRA_WORKER_CONCURRENCY)||4)),onError:(error)=>console.error('Workflow worker error:',classifyFailure(error).failureKind)});
 const hash=s=>crypto.createHmac('sha256',secret).update(s).digest('base64url');
 const timing=(a,b)=>{let x=Buffer.from(a),y=Buffer.from(b);return x.length===y.length&&crypto.timingSafeEqual(x,y)};
@@ -236,11 +237,11 @@ async function connections(s){
   (async()=>{if(!cpReady)return;try{for(const a of await composioAccounts(cp,enduser(s)))list.push({...a,slug:canonicalSlug(a.slug),name:cpToolkits.get(a.providerSlug)?.name||a.name})}catch(e){errors.push(e.message)}})(),
   (async()=>{if(!nangoReady)return;try{const d=await ng('/connections?'+new URLSearchParams({'tags[end_user_id]':enduser(s),limit:'100'}));for(const a of d.connections||[]){if(a.tags?.end_user_id!==enduser(s)&&a.end_user?.id!==enduser(s)&&a.endUser?.id!==enduser(s))continue;const key=a.provider_config_key||a.providerConfigKey;const slug=canonicalSlug(a.provider||key);const id=a.connection_id||a.connectionId;if(!key||!id)continue;list.push({provider:'nango',slug,providerSlug:a.provider||key,name:catalog.find(x=>x.slug===slug)?.name||key,id,configKey:key})}}catch(e){errors.push(e.message)}})(),
   (async()=>{if(!pdReady)return;try{let after='';for(let i=0;i<20;i++){const d=await pd(pdBase()+'/users/'+encodeURIComponent(enduser(s))+'/accounts'+(after?'?after='+encodeURIComponent(after):''));const items=Array.isArray(d)?d:d.data||d.accounts||[];for(const a of items){if(a.dead||a.healthy===false||!a.id||a.external_id&&a.external_id!==enduser(s))continue;list.push({provider:'pipedream',slug:canonicalSlug(a.app?.name_slug),providerSlug:a.app?.name_slug,name:a.app?.name||a.name||'Connected account',id:a.id})}const next=d.page_info?.end_cursor||d.pageInfo?.endCursor;if(!next||next===after||!items.length||items.length>=(d.page_info?.total_count||Infinity))break;after=next}}catch(e){if(e.providerStatus!==404)errors.push(e.message)}})()
- ]);list.sort((a,b)=>({composio:0,nango:1,pipedream:2}[a.provider]??3)-({composio:0,nango:1,pipedream:2}[b.provider]??3));return {list,errors};
+ ]);for(let i=list.length-1;i>=0;i--)if(aiCredentialSlugs.has(canonicalSlug(list[i].slug))&&list[i].provider!=='aura_ai')list.splice(i,1);list.sort((a,b)=>({composio:0,nango:1,pipedream:2}[a.provider]??3)-({composio:0,nango:1,pipedream:2}[b.provider]??3));return {list,errors};
 }
 function pickConnection(list,slug,provider,connectionId,exact=false,configKey=null){let a=list.filter(c=>(exact||c.provider!=='composio')&&(!configKey||c.configKey===configKey)&&(exact&&['composio','pipedream'].includes(c.provider)?c.providerSlug===slug:matchSlug(c,slug))&&(!provider||c.provider===provider)&&(!connectionId||c.id===connectionId));if(!provider&&!connectionId&&a.some(c=>c.provider==='nango'))a=a.filter(c=>c.provider==='nango');return a}
 async function connectionFor(s,slug,provider,connectionId,exact=false,configKey=null){const {list,errors}=await connections(s);const a=pickConnection(list,slug,provider,connectionId,exact,configKey);if(!a.length)throw executionError('connection_required');if(a.length>1)throw executionError('account_selection');return a[0]}
-function assignConnections(steps,list,registry={}){for(const step of steps){const a=operation(step.op,registry);if(!a?.slug)continue;const c=pickConnection(list,a.slug,a.provider||step.provider,step.connectionId,a.type==='dynamic',a.configKey);const preferred=a.provider==='aura_ai'&&!step.connectionId?defaultAI(c):null;if(c.length===1||preferred){const selected=preferred||c[0];step.provider=selected.provider;step.connectionId=selected.id;step.connectionRequired=false;step.accountSelectionRequired=false}else{if(step.connectionId)throw Error('The selected account is not authorized for this operation.');step.connectionRequired=c.length===0;step.accountSelectionRequired=c.length>1}}return steps}
+function assignConnections(steps,list,registry={}){for(const step of steps){const a=operation(step.op,registry);if(!a?.slug)continue;const c=pickConnection(list,a.slug,a.provider||step.provider,step.connectionId,a.type==='dynamic',a.configKey);const preferred=a.provider==='aura_ai'&&!step.connectionId?defaultAI(c):null;if(c.length===1||preferred){const selected=preferred||c[0];step.provider=selected.provider;step.connectionId=selected.id;step.connectionRequired=false;step.accountSelectionRequired=false}else{if(step.connectionId&&!(a.provider==='aura_ai'&&step.connectionId.endsWith(':managed')))throw Error('The selected account is not authorized for this operation.');if(a.provider==='aura_ai'&&step.connectionId?.endsWith(':managed'))step.connectionId=null;step.connectionRequired=c.length===0;step.accountSelectionRequired=c.length>1}}return steps}
 // Registry searches are independent of Astra billing, cached and bounded.
 // Never accept a URL or an action definition from the browser/model.
 const PD_APPS='https://api.pipedream.com/v1/connect/apps',registryCache=new Map();
@@ -618,12 +619,7 @@ function contextFor(r){return r.steps.filter(x=>x.status==='completed').map(x=>(
 const accountBinding=c=>({provider:c.provider,id:c.id,providerSlug:c.providerSlug,configKey:c.configKey});
 const validateDynamic=(a,p)=>a.reviewKind==='presentation'?validatePresentation(a,p):a.provider==='nango'?nangoPayload(a,p):a.provider==='composio'?composioPayload(a,p):actionPayload(a,p);
 // Confirm real catalog contracts before preparing/reviewing a presentation.
-async function canvaTransport(c){
- const [create,poll]=await Promise.all([getNangoCatalogAction(ng,c,'create-design-import-job'),getNangoCatalogAction(ng,c,'get-design-import-job')]);
- // Strictly require the documented binary import and status fields.
- if(!create.write||!['title','file_content','mime_type'].every(x=>create.fields.some(f=>f.name===x&&f.type==='string'))||!poll.fields.some(f=>f.name==='jobId'&&f.type==='string'))throw executionError('schema_changed');
- return {create,poll};
-}
+async function canvaTransport(c){return nativeCanvaTransport(ng,c)}
 async function verifyDynamicContract(a,c){
  if(['attached_email','email_draft','document_draft'].includes(a.reviewKind))return;
  if(a.reviewKind==='presentation'){await canvaTransport(c);return}
@@ -856,20 +852,30 @@ async function readSavedCanva(s,c,id,receiptLink=null,requireThumbnail=false){
   async()=>proxy(s,c,endpoint,'GET'),
   async()=>{const a=await getNangoCatalogAction(ng,c,'get-design'),k=['designId','design_id','id'].find(k=>a.fields.some(f=>f.name===k));if(!k||a.write)throw executionError('schema_changed');return executeNango(ng,a,{[k]:id},c)}
  ];
- for(const attempt of attempts){try{const d=providerCanva(await attempt(),id,receiptLink);if(!requireThumbnail||d.thumbnail)return d;throw executionError('unconfirmed')}catch(e){console.info(JSON.stringify({event:'canva_readback_attempt',category:classifyFailure(e).failureKind,route:c.provider}))}}
+ for(const attempt of [...attempts,async()=>{await sleep(2000);return attempts[0]()}]){try{const d=providerCanva(await attempt(),id,receiptLink);if(!requireThumbnail||d.thumbnail)return d;throw executionError('unconfirmed')}catch(e){console.info(JSON.stringify({event:'canva_readback_attempt',category:classifyFailure(e).failureKind,route:c.provider}))}}
  throw executionError('unconfirmed',{detail:'Canva has not yet returned verifiable metadata for the saved design.'});
 }
 async function reconcileCanvaArtifact(s,r,step,a,c,nativeLink=null){
  const draft=validatePresentation(a,step.preview),resource=step.writeResource||{};
  let id=resourceId(resource.id),link=resource.link||canvaLink(nativeLink),proof=null;
  if(!id&&resource.jobId){
-  try{const transport=await canvaTransport(c),job=importJob(await executeNango(ng,transport.poll,{jobId:resource.jobId},c));if(job.id!==resource.jobId)throw executionError('unconfirmed');const imported=canvaResult(job,draft);id=resourceId(imported.data.design.id);link=imported.artifact.link||link}catch{}
+  try{const transport=await canvaTransport(c);let job;try{job=await transport.poll(resource.jobId)}catch(e){if(resource.transportVersion===CANVA_IMPORT_VERSION)throw e;const poll=await getNangoCatalogAction(ng,c,'get-design-import-job');job=importJob(await executeNango(ng,poll,{jobId:resource.jobId},c))}
+   if(job.id!==resource.jobId)throw executionError('unconfirmed');
+   job=await waitForCanvaImport(transport,job,j=>{resource.jobStatus=j.status;step.writeResource=resource;save(s)},sleep,{polls:4});
+   if(job.status==='failed')resource.jobStatus='failed';else{const imported=canvaResult(job,draft);id=resourceId(imported.data.design.id);link=imported.artifact.link||link}
+  }catch(e){if(resource.jobStatus==='in_progress')throw executionError('transient',{detail:'Canva is still importing the presentation. AURA will check the same job.'})}
  }
  if(!id||!link){
   // Search an owned design in the original account; require exact title,
   // a unique match and its creation timestamp inside the dispatch window.
   const candidate=id||resourceId(link&&new URL(link).pathname.split('/')[2]);
   try{const response=await proxy(s,c,'https://api.canva.com/rest/v1/designs?'+new URLSearchParams({query:draft.title,ownership:'owned'}),'GET');
+   const listing=canvaOwnedCandidates(response,{title:draft.title,dispatchedAt:step.writeIntent.dispatchedAt,id:candidate});
+   if(!listing.length&&!candidate&&(!resource.jobId||resource.jobStatus==='failed')){
+    if(Date.now()-step.writeIntent.dispatchedAt<120000&&resource.jobStatus!=='failed')throw executionError('transient',{detail:'Waiting for Canva to finish indexing the saved design.'});
+    step.canvaRetryEligible=true;step.error='Canva returned no matching recently saved design. You can review and approve a new import; a delayed copy could still appear.';save(s);
+    throw executionError('unconfirmed',{detail:step.error});
+   }
    proof=ownedCanvaMatch(response,{title:draft.title,dispatchedAt:step.writeIntent.dispatchedAt,id:candidate});id=proof.id;
   }catch(e){if(!id)throw e}
  }
@@ -1010,13 +1016,12 @@ async function executeWrite(s,step,p,preflightConnection,registry={},files=[],ch
   return {summary:attachmentConfirmed?'Gmail confirmed the message and the exact PDF attachment.':'Gmail accepted the message with the reviewed PDF; attachment readback was unavailable.',provider:c.provider,verified:true,receipt,attachments:step.attachmentFiles,attachmentConfirmed};
  }
  if(a.reviewKind==='presentation'){
-  const transport=await canvaTransport(c),draft=validatePresentation(a,p),bytes=makePresentation(a,draft);
-  const payload={title:draft.title,file_content:bytes.toString('base64'),mime_type:PPTX_MIME};
-  // Once imported, only poll the same job; never replay the mutation.
-  let job=importJob(await executeNango(ng,transport.create,payload,c));step.writeResource={kind:'presentation',jobId:job.id};checkpoint();
-  for(let i=0;i<20&&job.status==='in_progress';i++){await sleep(2500);const next=importJob(await executeNango(ng,transport.poll,{jobId:job.id},c));if(next.id!==job.id)throw executionError('unconfirmed');job=next}
-  const imported=canvaResult(job,draft),id=imported.data.design.id;step.writeResource={kind:'presentation',id,jobId:job.id,link:imported.artifact.link};checkpoint();
-  const verified=await readSavedCanva(s,c,id,imported.artifact.link);if(verified.pageCount!==null&&verified.pageCount!==draft.slides.length)throw executionError('unconfirmed',{detail:'Canva returned a design with a different page count than the approved draft.'});return canvaOutput(verified,draft,c.provider);
+  const transport=await canvaTransport(c),draft=validatePresentation(a,p);
+  const {job,imported}=await importApprovedCanva({transport,action:a,draft,checkpoint:job=>{step.writeResource={kind:'presentation',jobId:job.id,jobStatus:job.status,transportVersion:CANVA_IMPORT_VERSION};checkpoint()}});
+  const id=imported.data.design.id;step.writeResource={...step.writeResource,id,link:imported.artifact.link};checkpoint();
+  const verified=await readSavedCanva(s,c,id,imported.artifact.link);
+  if(verified.title!==draft.title||verified.pageCount!==null&&verified.pageCount!==draft.slides.length)throw executionError('unconfirmed',{detail:'Canva returned a design that does not match the approved presentation.'});
+  return canvaOutput(verified,draft,c.provider);
  }
  if(a.type==='dynamic'){
   const data=await (a.provider==='nango'?executeNango(ng,a,p,c):a.provider==='composio'?executeComposio(cp,enduser(s),a,p,c):runPDAction(s,a,p,c));
@@ -1207,7 +1212,7 @@ function blockStep(s,r,step,error){
  event(s,r,step.error,'error');
 }
 function finishRecoveredArtifact(s,r,step,output){
- step.output=output;step.status='completed';step.writeIntent.state='confirmed';step.writeIntent.confirmedAt=Date.now();delete step.error;delete step.failureKind;delete step.recoveryState;
+ delete step.canvaRetryEligible;step.output=output;step.status='completed';step.writeIntent.state='confirmed';step.writeIntent.confirmedAt=Date.now();delete step.error;delete step.failureKind;delete step.recoveryState;
  r.status=r.artifactReviewEnabled&&r.steps.some(x=>x.status==='pending')?'artifact_review':'running';if(r.status==='artifact_review')r.artifactReviewStepId=step.id;
  event(s,r,'Recovered the original saved artifact from its connected account. No new file was created.','success');
 }
@@ -1262,12 +1267,13 @@ async function dispatchApproved(s,r,step){
   if(r.live&&r.artifactReviewEnabled&&output.verificationLevel==='readback'&&['document_draft','presentation'].includes(action.reviewKind)&&r.steps.some(x=>x.status==='pending')){r.artifactReviewStepId=step.id;r.status='artifact_review';event(s,r,'Saved artifact verified. Review the actual result before continuing.','approval')}
  }catch(e){
   const failure=classifyFailure(e);intent.state='uncertain';step.status='uncertain';step.failureKind=failure.failureKind;step.error='The app could not confirm the approved action. It may have completed; verify the result before taking another action.';r.status='blocked';
-  console.info(JSON.stringify({event:'workflow_write_uncertain',engine:ENGINE_VERSION,route:step.provider||'internal',category:failure.failureKind}));
+  console.info(JSON.stringify({event:'workflow_write_uncertain',engine:ENGINE_VERSION,route:step.provider||'internal',category:failure.failureKind,status:failure.providerStatus||null,hasJob:!!step.writeResource?.jobId,jobStatus:step.writeResource?.jobStatus||null}));
   event(s,r,step.error,'error');
   if(r.live&&['document_draft','presentation'].includes(action?.reviewKind)){
    event(s,r,'Checking the original account automatically for the saved result.','recovery');
-   step.artifactRecoveryVersion=2;save(s);
+   step.artifactRecoveryVersion=CANVA_IMPORT_VERSION;save(s);
    try{await reconcileDispatchedArtifact(s,r,step)}catch(recoveryError){console.info(JSON.stringify({event:'artifact_recovery_failed',category:classifyFailure(recoveryError).failureKind,route:step.provider||'internal'}));event(s,r,'The original account could not confirm the result yet. No duplicate action was sent.','recovery')}
+   scheduleArtifactCheck(s,r,step);
   }
  }
 }
@@ -1307,6 +1313,10 @@ function advance(s,r){
  busy.add(r.id);r.engineVersion=ENGINE_VERSION;
  if(!queue.enqueue(r.id,s.id,()=>workflowScope.run(r,()=>workRun(s,r)))){busy.delete(r.id);setImmediate(()=>advance(s,r));return}
 }
+function scheduleArtifactCheck(s,r,step){
+ if(step.writeResource?.jobStatus!=='in_progress'||Number(step.artifactRecoveryAttempts||0)>=8||artifactTimers.has(r.id))return;
+ const timer=setTimeout(()=>{artifactTimers.delete(r.id);recover(s,r)},Math.max(1000,Number(step.artifactRecoveryAfter||Date.now()+30000)-Date.now()));timer.unref();artifactTimers.set(r.id,timer);
+}
 function recover(s,r){
  if(r.status==='waiting'){
   if(r.live&&creditKind(s)==='founder'&&!r.founderUnlimitedMigrated){
@@ -1316,12 +1326,13 @@ function recover(s,r){
   wakeRecovery(s,r);return
  }
  if(r.live&&r.status==='blocked'&&!busy.has(r.id)){
-  const candidate=r.steps.find(x=>x.status==='uncertain'&&x.writeIntent&&x.artifactRecoveryVersion!==2&&['document_draft','presentation'].includes(operation(x.op,r.registry)?.reviewKind));
+  const candidate=r.steps.find(x=>x.status==='uncertain'&&x.writeIntent&&(x.artifactRecoveryVersion!==CANVA_IMPORT_VERSION||(x.writeResource?.jobStatus==='in_progress'&&Number(x.artifactRecoveryAttempts||0)<8&&Date.now()>=Number(x.artifactRecoveryAfter||0)))&&['document_draft','presentation'].includes(operation(x.op,r.registry)?.reviewKind));
   if(candidate){
-   candidate.artifactRecoveryVersion=2;busy.add(r.id);event(s,r,'Checking the original app for the saved artifact. No action will be repeated.','recovery');
-   void reconcileDispatchedArtifact(s,r,candidate).catch(e=>{console.info(JSON.stringify({event:'artifact_recovery_failed',category:classifyFailure(e).failureKind,route:candidate.provider||'internal'}));event(s,r,'The saved result still requires verification.','recovery')}).finally(()=>{busy.delete(r.id);save(s);advance(s,r)});
+   candidate.artifactRecoveryVersion=CANVA_IMPORT_VERSION;candidate.artifactRecoveryAttempts=(candidate.artifactRecoveryAttempts||0)+1;candidate.artifactRecoveryAfter=Date.now()+30000;busy.add(r.id);event(s,r,'Checking the original app for the saved artifact. No action will be repeated.','recovery');
+   void reconcileDispatchedArtifact(s,r,candidate).catch(e=>{console.info(JSON.stringify({event:'artifact_recovery_failed',category:classifyFailure(e).failureKind,route:candidate.provider||'internal'}));event(s,r,'The saved result still requires verification.','recovery')}).finally(()=>{busy.delete(r.id);save(s);scheduleArtifactCheck(s,r,candidate);advance(s,r)});
    return;
   }
+  const pending=r.steps.find(x=>x.status==='uncertain'&&x.writeResource?.jobStatus==='in_progress');if(pending)scheduleArtifactCheck(s,r,pending);
  }
  if(r.status!=='running'||busy.has(r.id)||queue.has(r.id))return;
  const executing=r.steps.find(x=>x.status==='executing');
@@ -1341,11 +1352,11 @@ async function restoreQueue(){
   if(!/^(?:u-[a-f0-9]{64}|[a-f0-9-]{36})\.json$/.test(name))continue;
   try{
    const id=name.slice(0,-5);let s=files.get(id)||JSON.parse(await fs.promises.readFile(path.join(DATA,name),'utf8'));
-   if(!Array.isArray(s.runs)||!s.runs.some(r=>['running','waiting'].includes(r.status)))continue;
+   if(!Array.isArray(s.runs)||!s.runs.some(r=>(['running','waiting'].includes(r.status)||r.status==='blocked'&&r.steps?.some(x=>x.status==='uncertain'&&x.reviewKind==='presentation'&&(x.artifactRecoveryVersion!==CANVA_IMPORT_VERSION||x.writeResource?.jobStatus==='in_progress')))))continue;
    if(s.id!==id||s.user&&(!liveReady||!eligible(s.user.email)))continue;
    if(s.user){s.live=liveReady}else if(s.live)continue;
    s=files.get(id)||s;files.set(id,s);
-   for(const r of s.runs.filter(r=>['running','waiting'].includes(r.status)&&(!r.live||s.user&&s.live))){recover(s,r);restored++}
+   for(const r of s.runs.filter(r=>(['running','waiting'].includes(r.status)||r.status==='blocked'&&r.steps?.some(x=>x.status==='uncertain'&&x.reviewKind==='presentation'&&(x.artifactRecoveryVersion!==CANVA_IMPORT_VERSION||x.writeResource?.jobStatus==='in_progress')))&&(!r.live||s.user&&s.live))){recover(s,r);restored++}
   }catch{console.warn('Skipped unreadable persisted workflow checkpoint.')}
   if(restored&&restored%20===0)await sleep(0);
  }
@@ -1473,7 +1484,7 @@ const server=http.createServer(async(req,res)=>{
    for(const x of entries)if(!x.composioToolkit&&x.pipedream&&(x.authClass==='credentials_required'||credentialAuth(x.authType))&&(!['documented_dcr','managed_oauth'].includes(x.nangoAuthMode)||aiCredentialSlugs.has(x.slug))){x.preferredProvider='pipedream';x.connectionMode='api_credentials';if(aiCredentialSlugs.has(x.slug))x.name=toolNames[x.slug];}
 
    if(!auth&&!after&&!category&&q){const term=q.toLowerCase().replace(/[^a-z0-9]/g,'');for(const slug of Object.keys(AI_TOOLS))if([slug,AI_TOOLS[slug].name.toLowerCase()].includes(term)&&!entries.some(x=>x.slug===slug))entries.unshift({slug,name:AI_TOOLS[slug].name,description:'Generate text and analyze information in workflows.',category:'Artificial Intelligence (AI)',execution:true,registry:false});}
-   entries=entries.map(x=>Object.hasOwn(AI_TOOLS,x.slug)?{...x,name:AI_TOOLS[x.slug].name,description:'Generate text and analyze information in your workflows. Uses AURA credits or your own API key.',aiNative:true,aiManaged:!!s.user&&ai.allowed(x.slug,creditKind(s)),connectionMode:'ai_billing',hasActions:true}:x);
+   entries=entries.map(x=>Object.hasOwn(AI_TOOLS,x.slug)?{...x,name:AI_TOOLS[x.slug].name,description:'Generate text and analyze information using your own developer API key. Usage is billed by the provider.',aiNative:true,aiManaged:false,connectionMode:'api_credentials',preferredProvider:null,composioToolkit:null,pipedream:false,nangoIntegrations:[],hasActions:true}:x);
    return json(res,200,{entries:entries.map(x=>({...x,logo:logoFor(x)})),dynamic,next,total,remoteError,oauth});
   }
   if(p==='/api/composio-tools'&&m==='GET'){
@@ -1504,13 +1515,17 @@ const server=http.createServer(async(req,res)=>{
    if(!session.authenticated)throw Error('Sign in with Google to connect accounts.');
    return json(res,200,{integrations:await nangoIntegrations()});
   }
+  if(p==='/api/ai-account'&&m==='GET'){
+   if(!session.authenticated)return json(res,401,{error:'Sign in to your AURA account first.'});
+   return json(res,200,{accounts:ai.accounts(s.id)});
+  }
   if(p==='/api/ai-account'&&m==='POST'){
    if(!session.authenticated)return json(res,401,{error:'Sign in to your AURA account first.'});
    const b=await reqBody(req),slug=clean(b.slug,160);if(!Object.hasOwn(AI_TOOLS,slug))throw Error('Unknown AI app.');
    // Explicit mode only; public clients cannot set global keys or change billing policy.
-   if(b.action==='disconnect')return json(res,200,ai.disconnect(s.id,slug));
+   if(b.action==='disconnect'){ai.disconnect(s.id,slug);return json(res,200,{accounts:ai.accounts(s.id),disconnected:true})}
    if(b.action!=='connect')throw Error('Choose a valid AI account action.');reserveConnect(enduser(s));
-   return json(res,200,await ai.connect(s.id,slug,b.apiKey));
+   const checked=await ai.connect(s.id,slug,b.apiKey);return json(res,200,{...checked,accounts:ai.accounts(s.id)});
   }
   if(p==='/api/connect/complete'&&m==='POST'){
    if(!session.authenticated)return json(res,401,{error:'Sign in to the same AURA account to finish the connection.'});
@@ -1723,11 +1738,8 @@ const server=http.createServer(async(req,res)=>{
      // existing Canva design. Keep its ID and never replay an uncertain import.
      r.artifactRevisionIntent={stepId:step.id,originalId:original.id,at:now(),state:'dispatching'};save(s);
      try{
-      const transport=await canvaTransport(c),bytes=makePresentation(action,draft);
-      let job=importJob(await executeNango(ng,transport.create,{title:draft.title,file_content:bytes.toString('base64'),mime_type:PPTX_MIME},c));
-      r.artifactRevisionIntent.jobId=job.id;save(s);
-      for(let i=0;i<20&&job.status==='in_progress';i++){await sleep(2500);const next=importJob(await executeNango(ng,transport.poll,{jobId:job.id},c));if(next.id!==job.id)throw executionError('unconfirmed');job=next}
-      const imported=canvaResult(job,draft),d=await readSavedCanva(s,c,imported.data.design.id,imported.artifact.link);if(d.id===original.id||d.pageCount!==null&&d.pageCount!==draft.slides.length)throw executionError('unconfirmed');
+      const transport=await canvaTransport(c),{job,imported}=await importApprovedCanva({transport,action,draft,checkpoint:job=>{r.artifactRevisionIntent.jobId=job.id;r.artifactRevisionIntent.jobStatus=job.status;save(s)}});
+      const d=await readSavedCanva(s,c,imported.data.design.id,imported.artifact.link);if(d.id===original.id||d.title!==draft.title||d.pageCount!==null&&d.pageCount!==draft.slides.length)throw executionError('unconfirmed');
       step.artifactVersions=[...(step.artifactVersions||[]),{id:original.id,title:original.title,link:original.link,at:now()}].slice(-10);
       step.output=canvaOutput(d,draft,c.provider);step.artifactCheck={state:'verified',at:now()};r.artifactRevisionIntent.state='confirmed';event(s,r,'Created and verified a separate revised design. The original remains in Canva.','success');return json(res,200,publicRun(r,s));
      }catch(e){r.artifactRevisionIntent.state='uncertain';throw executionError('unconfirmed',{detail:'Canva did not confirm the revised copy. Check Canva before creating another version.'})}
@@ -1755,7 +1767,7 @@ const server=http.createServer(async(req,res)=>{
    const ref=refs[Number(fileMatch[3])];if(!r.live||!ref)return json(res,404,{error:'File not found.'});
    const file=loadPdf(DATA,s.id,ref);res.writeHead(200,{'Content-Type':'application/pdf','Content-Length':file.size,'Content-Disposition':'attachment; filename="'+file.name+'"','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'});return res.end(file.bytes);
   }
-  const match=p.match(/^\/api\/runs\/([\w-]+)(?:\/(check-plan|approve-plan|approve|reject|retry|skip|provide-input|repair-preview|repair-attachment|recover-document|recover-canva|validate-preview|save-preview|validate-input|revise-preview))?$/);
+  const match=p.match(/^\/api\/runs\/([\w-]+)(?:\/(check-plan|approve-plan|approve|reject|retry|skip|provide-input|repair-preview|repair-attachment|recover-document|recover-canva|retry-canva-import|validate-preview|save-preview|validate-input|revise-preview))?$/);
   if(match){
    const r=runFor(s,match[1]),cmd=match[2];if(r.live&&!s.live)throw Error('Live execution is locked.');if(!cmd&&m==='GET'){
     const stale=r.status==='approval'&&r.steps.find(x=>(needsDraftRepair(r,x,operation(x.op,r.registry))||x.status==='approval'&&docCreateIntent(operation(x.op,r.registry),x)&&operation(x.op,r.registry)?.nativeKind!=='docs_create')&&!x.writeIntent);
@@ -1795,6 +1807,13 @@ const server=http.createServer(async(req,res)=>{
    }
    const step=r.steps.find(x=>['approval','blocked','uncertain','waiting'].includes(x.status));
    if(!step)throw Error('No step is awaiting a decision.');
+   if(cmd==='retry-canva-import'){
+    const a=operation(step.op,r.registry);
+    if(!r.live||step.status!=='uncertain'||a?.reviewKind!=='presentation'||!step.canvaRetryEligible||b.stepId!==step.id||busy.has(r.id))throw Error('Check the saved design first.');
+    // This is a NEW explicit review, not automatic replay of an ambiguous write.
+    delete step.writeIntent;delete step.writeResource;delete step.canvaRetryEligible;delete step.error;delete step.failureKind;delete step.artifactRecoveryAttempts;delete step.artifactRecoveryAfter;
+    step.status='approval';r.status='approval';event(s,r,'Review the approved slide again before creating a new Canva import. No duplicate action was sent.','approval');return json(res,200,publicRun(r,s));
+   }
    if(cmd==='recover-canva'||cmd==='recover-document'){
     const a=operation(step.op,r.registry),kind=cmd==='recover-canva'?'presentation':'document_draft';
     if(!r.live||step.status!=='uncertain'||a?.reviewKind!==kind||b.stepId!==step.id||busy.has(r.id))throw Error('This artifact is not awaiting verification, or automatic recovery is still running.');
