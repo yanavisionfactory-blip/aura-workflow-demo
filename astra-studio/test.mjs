@@ -1100,3 +1100,11 @@ test('fixed managed Docs route uses only registered operations and the original 
  await assert.rejects(fixedDocsTool(cp,'user_qa',account,'GOOGLEDOCS_DELETE_DOCUMENT',()=>({})));
  await assert.rejects(fixedDocsTool(cp,'user_qa',account,'GOOGLEDOCS_CREATE_DOCUMENT',()=>({title:'QA',text:'approved',unexpected:'bad'})));
 });
+
+test('saved-artifact review renders in the execution screen, not the plan screen',async()=>{
+ const source=await readFile(new URL('./index.html',import.meta.url),'utf8');
+ const plan=source.slice(source.indexOf('function plan(){'),source.indexOf('function statusBadge('));
+ const execution=source.slice(source.indexOf('function execution(){'),source.indexOf('async function decision('));
+ assert.ok(!plan.includes("run.status==='artifact_review'"));
+ assert.ok(execution.includes("run.status==='artifact_review'")&&execution.includes('actualArtifact(step)')&&execution.includes('Continue workflow'));
+});
