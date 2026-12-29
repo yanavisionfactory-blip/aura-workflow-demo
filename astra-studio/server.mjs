@@ -1,4 +1,4 @@
-import {googleDocId,canvaId,resourceId,readDoc,readCanva,providerCanva,ownedCanvaMatch,canvaOwnedCandidates,canvaLink,docOutput,canvaOutput,validateDocumentDraft,matchesContent,createVerifiedDoc,editVerifiedDoc} from './artifact-verification.mjs';
+import {googleDocId,canvaId,resourceId,readDoc,readCanva,providerCanva,ownedCanvaMatch,canvaOwnedCandidates,completeCanvaListing,canvaLink,docOutput,canvaOutput,validateDocumentDraft,matchesContent,createVerifiedDoc,editVerifiedDoc} from './artifact-verification.mjs';
 import {simpleGmailSend,selfEmailRequested,readIntent,documentIntent,internalTransport,unsafeReadWrite,matchingRead,needsDraftRepair,attachmentGoal,emailClaims,documentTitleHint,driveQuery} from './workflow-intent.mjs';
 import {attachmentRequested,emailSend,pdfExport,storePdf,loadPdf,exportCanvaPdf,gmailMime,confirmedMessage,verifyGmailFiles} from './file-handoff.mjs';
 import {reviewContract,reviewIssue,reviewMetadataFields,reviewPayload} from './review-contract.mjs';
@@ -855,6 +855,18 @@ async function readSavedCanva(s,c,id,receiptLink=null,requireThumbnail=false){
  for(const attempt of [...attempts,async()=>{await sleep(2000);return attempts[0]()}]){try{const d=providerCanva(await attempt(),id,receiptLink);if(!requireThumbnail||d.thumbnail)return d;throw executionError('unconfirmed')}catch(e){console.info(JSON.stringify({event:'canva_readback_attempt',category:classifyFailure(e).failureKind,route:c.provider}))}}
  throw executionError('unconfirmed',{detail:'Canva has not yet returned verifiable metadata for the saved design.'});
 }
+async function listCanvaOwned(s,c,title){
+ const fetchNative=continuation=>proxy(s,c,'https://api.canva.com/rest/v1/designs?'+new URLSearchParams({query:title,ownership:'owned',...(continuation?{continuation}:{})}),'GET');
+ try{return await completeCanvaListing(fetchNative)}catch(e){if(c.provider!=='nango')throw e}
+ // Some connections expose the search as a scoped provider action instead of
+ // the native proxy. Only use its advertised read-only schema, same account.
+ const a=await getNangoCatalogAction(ng,c,'list-designs');
+ if(a.write)throw executionError('schema_changed');
+ const keys=a.fields.map(f=>f.name);
+ const q=['query','search','searchQuery'].find(k=>keys.includes(k)),o=['ownership','ownershipFilter'].find(k=>keys.includes(k)),token=['continuation','continuationToken','continuation_token','pageToken'].find(k=>keys.includes(k));
+ if(!q||!o)throw executionError('schema_changed');
+ return completeCanvaListing(continuation=>{if(continuation&&!token)throw executionError('unconfirmed');return executeNango(ng,a,{[q]:title,[o]:'owned',...(continuation?{[token]:continuation}:{})},c)});
+}
 async function reconcileCanvaArtifact(s,r,step,a,c,nativeLink=null){
  const draft=validatePresentation(a,step.preview),resource=step.writeResource||{};
  let id=resourceId(resource.id),link=resource.link||canvaLink(nativeLink),proof=null;
@@ -869,7 +881,7 @@ async function reconcileCanvaArtifact(s,r,step,a,c,nativeLink=null){
   // Search an owned design in the original account; require exact title,
   // a unique match and its creation timestamp inside the dispatch window.
   const candidate=id||resourceId(link&&new URL(link).pathname.split('/')[2]);
-  try{const response=await proxy(s,c,'https://api.canva.com/rest/v1/designs?'+new URLSearchParams({query:draft.title,ownership:'owned'}),'GET');
+  try{const response=await listCanvaOwned(s,c,draft.title);
    const listing=canvaOwnedCandidates(response,{title:draft.title,dispatchedAt:step.writeIntent.dispatchedAt,id:candidate});
    if(!listing.length&&!candidate&&(!resource.jobId||resource.jobStatus==='failed')){
     if(Date.now()-step.writeIntent.dispatchedAt<120000&&resource.jobStatus!=='failed')throw executionError('transient',{detail:'Waiting for Canva to finish indexing the saved design.'});
@@ -882,14 +894,14 @@ async function reconcileCanvaArtifact(s,r,step,a,c,nativeLink=null){
  if(!id)throw executionError('unconfirmed');
  step.writeResource={...resource,kind:'presentation',id,...(link?{link}:{})};save(s);
  let d;try{d=await readSavedCanva(s,c,id,link)}catch(e){if(!proof){
-  const response=await proxy(s,c,'https://api.canva.com/rest/v1/designs?'+new URLSearchParams({query:draft.title,ownership:'owned'}),'GET');proof=ownedCanvaMatch(response,{title:draft.title,dispatchedAt:step.writeIntent.dispatchedAt,id})
+  const response=await listCanvaOwned(s,c,draft.title);proof=ownedCanvaMatch(response,{title:draft.title,dispatchedAt:step.writeIntent.dispatchedAt,id})
  }d=providerCanva(proof,id,link)}
  if(d.title!==draft.title||d.pageCount!==null&&d.pageCount!==draft.slides.length)throw executionError('unconfirmed',{detail:'The saved design does not match the approved title or page count.'});
  return canvaOutput(d,draft,c.provider);
 }
 
 function guardDelivery(r,step,a,p){
- if(!r.live||!emailSend(a,step))return;
+ if(!r.live||!emailSend(a,step,r.prompt))return;
  if((attachmentGoal(r,step)||emailClaims(p))&&(a.reviewKind!=='attached_email'||!step.attachmentFiles?.length))throw executionError('invalid_input',{detail:'The requested attachment is not available as a verified file. Export the file before sending this email.'});
 }
 const canvaLinkStep=step=>/\b(?:get|find|retrieve|obtain|fetch|look up)\b[^.!?]{0,100}\blink\b/i.test(step.title||'');
@@ -939,7 +951,7 @@ async function prepareAttachedEmail(s,r,step,a,c){
  refs.forEach(ref=>loadPdf(DATA,s.id,ref));step.attachmentFiles=refs;
  const adapter=attachmentAction(a,c,step);r.registry[adapter.op]=adapter;Object.assign(step,{op:adapter.op,actionName:adapter.title,reviewKind:adapter.reviewKind,fields:adapter.fields,write:true,type:'dynamic'});
  const draft=await astra(s,'Prepare the exact editable email for human review. Return {"parameters":{"to":"one email address","subject":"subject","body":"email text"}}. A real PDF attachment is available. Use an email address only if explicitly requested or the verified signed-in user is the intended recipient; never invent an address. Never claim an unavailable link, unverified analysis or additional attachments. No email has been sent.',{goal:r.prompt,instruction:step.instruction,previous:contextFor(r),signedInEmail:s.user?.email||'',attachment:refs[0]});
- const result=draftPayload(adapter,draft.parameters);if(!result.to&&/\b(?:send me|email me|to me|to the user|my email|myself)\b/i.test(r.prompt+' '+step.instruction))result.to=s.user?.email||'';
+ const result=draftPayload(adapter,draft.parameters);const explicit=(r.prompt+' '+step.instruction).match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0];result.to=selfEmailRequested(r,step)?s.user?.email||'':explicit||'';
  // Let the user edit any missing text before approving. The file is tied to the approval.
  return result;
 }
@@ -974,7 +986,7 @@ function validateApproval(step,a,p,r){
   const draft=validatePresentation(a,p);
   // Reject oversized imports BEFORE dispatch. Only approved semantic content
   // is encoded; raw file bytes never enter the browser.
-  if(makePresentation(a,draft).toString('base64').length>16000)throw Error('The presentation is too large for this connection. Shorten the slide content.');
+  if(makePresentation(a,draft).length>5*1024*1024)throw Error('The presentation is too large for this connection. Shorten the slide content.');
   return draft;
  }
  if(a.type==='dynamic'){
@@ -1011,8 +1023,8 @@ async function executeWrite(s,step,p,preflightConnection,registry={},files=[],ch
   const result=await fileProxy(s,c,'https://gmail.googleapis.com/gmail/v1/users/me/messages/send','POST',{raw});
   const receipt=confirmedMessage(result);
   // The send has been accepted. Any failed readback must never trigger a resend.
-  let attachmentConfirmed=null;try{attachmentConfirmed=await verifyGmailFiles({messageId:receipt,files,call:url=>fileProxy(s,c,'https://gmail.googleapis.com'+url,'GET')})}catch{}
-  if(attachmentConfirmed===false)throw executionError('unconfirmed',{detail:'The email was submitted but Gmail did not return the expected attachment. Verify the sent message before taking another action.'});
+  step.writeResource={kind:'email',id:receipt};checkpoint();let attachmentConfirmed=null;try{attachmentConfirmed=await verifyGmailFiles({messageId:receipt,files,call:url=>fileProxy(s,c,'https://gmail.googleapis.com'+url,'GET')})}catch{}
+  if(attachmentConfirmed!==true)throw executionError('unconfirmed',{detail:'Gmail accepted the message, but the attachment could not be independently verified. AURA will not send a duplicate.'});
   return {summary:attachmentConfirmed?'Gmail confirmed the message and the exact PDF attachment.':'Gmail accepted the message with the reviewed PDF; attachment readback was unavailable.',provider:c.provider,verified:true,receipt,attachments:step.attachmentFiles,attachmentConfirmed};
  }
  if(a.reviewKind==='presentation'){
@@ -1116,14 +1128,14 @@ async function prepare(s,r,step){
   const ref=await materializeCanva(s,r,step,c,design);
   return {title:ref.name,body:'Downloaded and verified the PDF.',verified:true,provider:c.provider,artifact:{kind:'pdf',file:ref}};
  }
- if(r.live&&c&&action.slug==='gmail'&&emailSend(action,step)&&(attachmentGoal(r,step)||step.attachmentRepairRequested||action.reviewKind==='attached_email')){
+ if(r.live&&c&&action.slug==='gmail'&&emailSend(action,step,r.prompt)&&(attachmentGoal(r,step)||step.attachmentRepairRequested||action.reviewKind==='attached_email')){
   return prepareAttachedEmail(s,r,step,action,c);
  }
  if(r.live&&c&&action.provider==='nango'&&action.slug==='canva'&&action.key==='create-design'&&!action.reviewKind&&presentationRequested(r.prompt+' '+step.title)){
   await canvaTransport(c);action=presentationAction(c,requestedSlideCount(r.prompt+' '+step.title)||1);r.registry[action.op]=action;Object.assign(step,{op:action.op,actionName:action.title,reviewKind:action.reviewKind,fields:action.fields});event(s,r,'Preparing an editable presentation using the supported import format.','recovery')
  }
  if(r.live&&c&&(action.reviewKind==='email_draft'||simpleGmailSend(r,step,action)))return prepareSimpleEmail(s,r,step,action,c);
- if(action.type==='dynamic'){if(!r.live||!c)throw Error('Dynamic actions require a live connected account.');const out=await prepareDynamic(s,r,step,action,c);if(action.slug==='gmail'&&emailSend(action,step)&&emailClaims(out)){if(attachmentGoal(r,step))return prepareAttachedEmail(s,r,step,action,c);const fixed=await astra(s,'Rewrite the draft email without any attachment or claim about an attached file. Include only the requested summary and verified links. Return {"parameters":{...}} conforming to the exact field schema. Keep the intended recipient and subject. Never make up links or facts.',{goal:r.prompt,instruction:step.instruction,previous:contextFor(r),draft:out,schema:action.schema});const corrected=draftPayload(action,fixed.parameters);if(emailClaims(corrected))throw executionError('invalid_input',{detail:'AURA could not prepare a truthful email draft without an attachment. Please resume preparation.'});return corrected}return out}
+ if(action.type==='dynamic'){if(!r.live||!c)throw Error('Dynamic actions require a live connected account.');const out=await prepareDynamic(s,r,step,action,c);if(action.slug==='gmail'&&emailSend(action,step,r.prompt)&&emailClaims(out)){if(attachmentGoal(r,step))return prepareAttachedEmail(s,r,step,action,c);const fixed=await astra(s,'Rewrite the draft email without any attachment or claim about an attached file. Include only the requested summary and verified links. Return {"parameters":{...}} conforming to the exact field schema. Keep the intended recipient and subject. Never make up links or facts.',{goal:r.prompt,instruction:step.instruction,previous:contextFor(r),draft:out,schema:action.schema});const corrected=draftPayload(action,fixed.parameters);if(emailClaims(corrected))throw executionError('invalid_input',{detail:'AURA could not prepare a truthful email draft without an attachment. Please resume preparation.'});return corrected}return out}
  if(step.write){if(!r.live)return demoPreview(r,step);
   // Generate the exact editable payload, not the external action.
   const x=await astra(s,'You are AURA, preparing a proposed action for human approval. Return a JSON object containing exactly these fields: '+actions[step.op].fields.join(',')+'. Missing recipient IDs or dates must be empty; do not invent them. Rows should be CSV text. Never execute or claim it occurred.',{goal:r.prompt,instruction:step.instruction,previous:context});
@@ -1552,7 +1564,7 @@ const server=http.createServer(async(req,res)=>{
    if(!session.authenticated)return json(res,401,{error:'Sign in to your AURA account before connecting an application.'});
    const b=await reqBody(req),slug=clean(b.slug,160);
    if(!validSlug(slug))throw Error('Invalid application.');
-   if(Object.hasOwn(AI_TOOLS,slug))throw Error('Choose AURA credits or connect your personal key in the AI account settings.');
+   if(Object.hasOwn(AI_TOOLS,slug))throw Error('Connect your personal API key in the app settings.');
    if(b.integration||b.provider&&b.provider!=='auto')throw Error('AURA selects the connection method automatically.');
    reserveConnect(enduser(s));
    // A single server-owned route: verified managed OAuth first, then the
@@ -1824,7 +1836,7 @@ const server=http.createServer(async(req,res)=>{
    }
    if(cmd==='repair-attachment'){
     if(!r.live||r.status!=='approval'||step.status!=='approval'||b.stepId!==step.id||busy.has(r.id))throw Error('This draft is no longer awaiting review.');
-    const a=operation(step.op,r.registry);if(!emailSend(a,step)||a.slug!=='gmail'||a.reviewKind==='attached_email'||!(attachmentGoal(r,step)||emailClaims(step.preview)))throw Error('This draft does not require attachment repair.');
+    const a=operation(step.op,r.registry);if(!emailSend(a,step,r.prompt)||a.slug!=='gmail'||a.reviewKind==='attached_email'||!(attachmentGoal(r,step)||emailClaims(step.preview)))throw Error('This draft does not require attachment repair.');
     step.status='pending';r.status='running';delete step.preview;delete step.writeIntent;step.attachmentRepairRequested=true;
     event(s,r,'Preparing a new email draft with a verified attachment. No email was sent.','recovery');advance(s,r);return json(res,200,publicRun(r,s));
    }

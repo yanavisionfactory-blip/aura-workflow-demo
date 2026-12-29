@@ -52,9 +52,26 @@ export async function readCanva(call,id,confirmedNativeLink=null){
  return providerCanva(result,id,confirmedNativeLink);
 }
 
+export function canvaListing(result){
+ const listing=locate(result,o=>Array.isArray(o.items)||Array.isArray(o.designs));
+ if(!listing)throw fail('Canva did not return a matching design list.');
+ return {items:listing.items||listing.designs,continuation:listing.continuation||listing.continuation_token||listing.continuationToken||listing.nextPageToken||listing.next_page_token||null};
+}
+export async function completeCanvaListing(fetchPage,{maxPages=10}={}){
+ const items=new Map(),seen=new Set();let continuation=null;
+ for(let i=0;i<maxPages;i++){
+  const page=canvaListing(await fetchPage(continuation));
+  for(const item of page.items)if(resourceId(item?.id))items.set(item.id,item);
+  continuation=page.continuation;
+  if(!continuation)return {items:[...items.values()]};
+  if(typeof continuation!=='string'||continuation.length>4096||seen.has(continuation))break;
+  seen.add(continuation);
+ }
+ throw fail('Canva returned an incomplete list. AURA will not risk creating a duplicate.');
+}
 export function canvaOwnedCandidates(result,{title,dispatchedAt,id}){
- const listing=locate(result,o=>Array.isArray(o.items));
- if(!listing||listing.continuation||listing.continuation_token||listing.nextPageToken||!Number.isFinite(dispatchedAt)||dispatchedAt<=0)throw fail('Canva did not return a complete matching design list.');
+ const listing=canvaListing(result);
+ if(listing.continuation||!Number.isFinite(dispatchedAt)||dispatchedAt<=0)throw fail('Canva did not return a complete matching design list.');
  const timestamp=v=>{if(typeof v==='number'||typeof v==='string'&&/^\d+$/.test(v)){const n=Number(v);return n<1e12?n*1000:n}return Date.parse(v)};
  const matches=listing.items.filter(x=>resourceId(x.id)&&x.title===title&&(!id||x.id===id)&&timestamp(x.created_at??x.createdAt)>=dispatchedAt-120000&&timestamp(x.created_at??x.createdAt)<=dispatchedAt+15*60*1000);
  return matches;

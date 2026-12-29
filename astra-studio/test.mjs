@@ -1211,3 +1211,25 @@ test('native Canva binary transport dispatches one upload and resumes only same 
  assert.equal(failed.status,'failed');assert.equal(calls.filter(x=>x.opt.method==='POST').length,1);
  await assert.rejects(waitForCanvaImport({poll:async()=>({id:'wrong',status:'success'})},{id:'job_2',status:'in_progress'},()=>{},async()=>{}),/confirm/);
 });
+
+test('final email preview with a verified PDF recovers a raw Gmail draft action only for explicit delivery intent',async()=>{
+ const {emailSend}=await import('./file-handoff.mjs');
+ const {attachmentGoal,needsDraftRepair}=await import('./workflow-intent.mjs');
+ const a={slug:'gmail',write:true,key:'GMAIL_CREATE_DRAFT',title:'Create draft',type:'dynamic'},step={title:'Preview the email with the verified PDF',instruction:'Prepare the exact email for approval',status:'approval',preview:{input:{raw:''}}};
+ const r={live:true,prompt:'Analyze the data and send me an email with the PDF attached.'};
+ assert.equal(emailSend(a,step,r.prompt),true);
+ assert.equal(attachmentGoal(r,step),true);
+ assert.equal(needsDraftRepair(r,step,a),true);
+ assert.equal(emailSend(a,step,'Prepare a draft only, do not send.'),false);
+ assert.equal(emailSend(a,{...step,title:'Confirm the delivery address'},r.prompt),false);
+});
+
+test('Canva reconciliation collects bounded pages and unwraps catalog design lists without duplicating IDs',async()=>{
+ const {completeCanvaListing,ownedCanvaMatch}=await import('./artifact-verification.mjs');
+ const at=Date.now(),match={id:'DA_exact',title:'Approved slide',created_at:at};
+ const calls=[];
+ const result=await completeCanvaListing(async token=>{calls.push(token);return token?{structuredContent:{designs:[match]}}:{data:{items:[{id:'DA_other',title:'Other',created_at:at}],continuation:'page2'}}});
+ assert.deepEqual(calls,[null,'page2']);
+ assert.deepEqual(ownedCanvaMatch(result,{title:match.title,dispatchedAt:at}),match);
+ await assert.rejects(completeCanvaListing(async()=>({items:[],continuation:'repeat'}),{maxPages:3}));
+});

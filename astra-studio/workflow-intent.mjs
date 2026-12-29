@@ -45,9 +45,9 @@ export function selfEmailRequested(run,step){
  return /\b(?:send me|email me|to me|to the user|my email|myself|addressed to the user|user.s (?:own )?email)\b/i.test(t)||recipient==='me'||Array.isArray(recipient)&&recipient.length===1&&recipient[0]==='me';
 }
 export function simpleGmailSend(run,step,a){
- if(!/^(?:gmail|google[-_]mail)$/.test(a?.slug||'')||!emailSend(a,step)||a.reviewKind||attachmentGoal(run,step))return false;
+ if(!/^(?:gmail|google[-_]mail)$/.test(a?.slug||'')||!emailSend(a,step,run.prompt)||a.reviewKind||attachmentGoal(run,step))return false;
  const k=normalizeWords(a.key+' '+a.title);
- if(!/\bsend\b/.test(k)||/\b(?:draft|reply|forward|batch|bulk|raw|scheduled?)\b/.test(k))return false;
+ if(/\b(?:reply|forward|batch|bulk|scheduled?)\b/.test(k))return false;
  const t=String(run.prompt||'')+' '+String(step.instruction||'')+' '+String(step.title||'');
  if(/\b(?:cc|bcc|reply[- ]?all|reply to|forward|thread|html|multiple recipients|from address|send as|schedule|mailing list)\b/i.test(t))return false;
  const p=step.preview||{},to=p.to??p.recipient??p.recipients??p.recipient_email,hasValue=v=>Array.isArray(v)?v.length>0:typeof v==='string'?v.trim().length>0:!!v;
@@ -59,7 +59,7 @@ export function needsDraftRepair(run,step,a){
  if(!run.live||step.status!=='approval'||step.writeIntent?.state==='dispatched'||step.writeIntent?.state==='uncertain')return false;
  if(documentIntent(a,step)&&a?.nativeKind!==documentIntent(a,step)||unsafeReadWrite(a,step,run.prompt)||internalTransport(a,step,run.prompt))return true;
  if(simpleGmailSend(run,step,a))return true;
- if(a?.slug==='gmail'&&emailSend(a,step)&&a.reviewKind!=='attached_email'&&(attachmentGoal(run,step)||emailClaims(step.preview)))return true;
+ if(a?.slug==='gmail'&&emailSend(a,step,run.prompt)&&a.reviewKind!=='attached_email'&&(attachmentGoal(run,step)||emailClaims(step.preview)))return true;
  if(a?.provider==='nango'&&a.slug==='canva'&&a.key==='create-design'&&!a.reviewKind&&/\b(?:presentation|slides?)\b/i.test(run.prompt+' '+step.title))return true;
  return false;
 }

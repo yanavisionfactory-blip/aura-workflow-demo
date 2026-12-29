@@ -79,14 +79,14 @@ export function publicRun(run){
    }
    if(!privacy&&output.verified===true&&output.artifact?.kind==='canva_link'){if(s.artifactCheck?.state==='verified'||output.verificationLevel==='readback')displayed.output.artifact={kind:'canva_link',link:output.artifact.link};else displayed.output.summary='Previous link not independently verified.'}
    if(!privacy&&output.verified===true&&output.artifact?.kind==='pdf'){const {name,mime,size}=output.artifact.file;displayed.output.artifact={kind:'pdf',file:download({name,mime,size},0)};displayed.output.summary=output.recoveredAfterCompletion?'Original PDF recovered. No email was resent.':'PDF downloaded and verified.'}
-   if(!privacy&&s.status==='completed'&&emailSend(spec||s,s)&&attachmentGoal(run,s)&&!output.attachments?.length)displayed.output.summary='The original email action was confirmed, but no verified attachment was recorded.';
+   if(!privacy&&s.status==='completed'&&emailSend(spec||s,s,run.prompt)&&attachmentGoal(run,s)&&!output.attachments?.length)displayed.output.summary='The original email action was confirmed, but no verified attachment was recorded.';
    if(!privacy&&output.verified===true&&output.attachments?.length){displayed.output.attachments=output.attachments.map(download);displayed.output.summary=output.attachmentConfirmed===true?'Gmail confirmed the message and the exact PDF attachment.':'Gmail accepted the message with the reviewed PDF; attachment readback was unavailable.'}
    // If the final operation itself fulfills a normal read request, show its
    // bounded generated answer (not the raw response). Privacy-explicit
    // workflows always use a compact receipt and separate synthesis.
    if(!privacy&&!s.write&&s.status==='completed'&&typeof output.body==='string')displayed.output.body=text(output.body);
    if(!privacy&&s.write&&s.status==='completed'&&output.verified===true&&preview&&writeIntent?.state==='confirmed'&&output.artifact?.kind!=='presentation'&&!savedDoc){
-    const reviewed=reviewedResult(contract,reviewPreview);if(reviewed&&!(emailSend(spec||s,s)&&attachmentGoal(run,s)&&!output.attachments?.length))displayed.output.reviewed=reviewed;
+    const reviewed=reviewedResult(contract,reviewPreview);if(reviewed&&!(emailSend(spec||s,s,run.prompt)&&attachmentGoal(run,s)&&!output.attachments?.length))displayed.output.reviewed=reviewed;
    }
    if(!privacy&&s.status==='completed'&&output.artifact?.kind==='presentation'){
     if(!artifactError&&verifiedArtifact&&output.artifact.link){
