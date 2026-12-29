@@ -220,6 +220,14 @@ function pdBase(){return 'https://api.pipedream.com/v1/connect/'+encodeURICompon
 async function pd(url,opt={}){return external(url,{...opt,headers:{Authorization:'Bearer '+await pdToken(),'x-pd-environment':env.PIPEDREAM_ENVIRONMENT||'development',...opt.headers}})}
 async function ng(endpoint,opt={}){if(!nangoReady)throw Error('Nango is not configured.');return external('https://api.nango.dev'+endpoint,{...opt,redirect:'error',headers:{Authorization:'Bearer '+env.NANGO_API_KEY,...opt.headers}})}
 async function cp(endpoint,opt={}){if(!cpReady)throw Error('Composio is not configured.');return external('https://backend.composio.dev/api/v3.1'+endpoint,{...opt,redirect:'error',headers:{'x-api-key':env.COMPOSIO_API_KEY,...opt.headers}})}
+// Optional Studio-only transfer credential; never used by agent tools, OAuth,
+// marketplace discovery, or exposed in browser configuration.
+async function cpPdfTransfer(endpoint,opt={}){
+ const method=opt.method||'GET';
+ if(!((endpoint==='/tool_router/session'&&method==='POST')||(/^\/tool_router\/session\/[A-Za-z0-9_-]+\/proxy_execute$/.test(endpoint)&&method==='POST')||(/^\/tool_router\/session\/[A-Za-z0-9_-]+$/.test(endpoint)&&method==='DELETE')))throw executionError('authorization');
+ if(!env.COMPOSIO_PDF_TRANSFER_KEY)return cp(endpoint,opt);
+ return external('https://backend.composio.dev/api/v3.1'+endpoint,{...opt,redirect:'error',headers:{'x-api-key':env.COMPOSIO_PDF_TRANSFER_KEY}});
+}
 const enduser=s=>'astra-studio-'+s.id;
 function slugOf(s){return String(s||'').toLowerCase().replace(/[- ]/g,'_')}
 const aliases={google_mail:'gmail',google_gmail:'gmail',googlecalendar:'google_calendar',googlesheets:'google_sheets',googledrive:'google_drive',googledocs:'google_docs',googlecalendar:'google_calendar',googlesheets:'google_sheets',google_docs:'google_docs',github_oauth:'github',jira_oauth:'jira',slack_v2:'slack'};
@@ -744,12 +752,12 @@ async function uploadVerifiedDrive(s,c,file,destination,state,checkpoint){
   const found=await nativeDriveList(s,c,q,{title:p.name,mimeType:'application/pdf'});
   return found.filter(x=>x.name===p.name&&x.mimeType==='application/pdf'&&x.trashed!==true).map(x=>x.id);
  },stage:async(f,p)=>{
-  try{native=await fixedDrivePdfSession(cp,enduser(s),c);const reserved=await native.reserve();state.reservedId=reserved;checkpoint(state);return {reserved}}
+  try{native=await fixedDrivePdfSession(cpPdfTransfer,enduser(s),c);const reserved=await native.reserve();state.reservedId=reserved;checkpoint(state);return {reserved}}
   catch(e){const f=classifyFailure(e);console.info('drive_delivery_session_preflight '+f.failureKind+' '+(f.providerStatus||0));throw f}
  },create:async(staged,p)=>{
   try{return await native.create(file,p,staged.reserved)}catch(e){const f=classifyFailure(e);console.info('drive_delivery_session_create '+f.failureKind+' '+(f.providerStatus||0));throw f}
  },read:async id=>{
-  if(!native)native=await fixedDrivePdfSession(cp,enduser(s),c);
+  if(!native)native=await fixedDrivePdfSession(cpPdfTransfer,enduser(s),c);
   const normalized=x=>[x,x?.data,x?.file,x?.data?.file,x?.response_data].find(d=>d?.id);
   const actual=normalized(await native.metadata(id)),parent=destination.folderId==='root'?normalized(await native.metadata('root'))?.id:destination.folderId;
   if(!actual||actual.id!==id||actual.name!==destination.name||actual.mimeType!=='application/pdf'||actual.trashed===true||Number(actual.size)!==file.size||!parent||!actual.parents?.includes(parent))throw executionError('unconfirmed',{detail:'Drive did not confirm the intended filename, PDF format, size and destination.'});
@@ -1641,7 +1649,7 @@ async function dispatchApproved(s,r,step){
   if(action.nativeKind==='drive_pdf_save'&&!step.driveDeliveryState?.dispatched){
    intent.state='queued';
    if(queueRecovery(s,r,step,failure))return;
-   delete step.writeIntent;step.status='approval';r.status='approval';step.error=failure.message;event(s,r,'The PDF upload did not reach Google Drive. Completed work is safe.','recovery');return;
+   delete step.writeIntent;step.status='approval';r.status='approval';step.error=failure.failureKind==='authorization'?'AURA could not authorize its PDF transfer. Your exported file is safe; nothing was uploaded. The Studio administrator must check the transfer credentials.':failure.message;event(s,r,'The PDF upload did not reach Google Drive. Completed work is safe.','recovery');return;
   }
   intent.state='uncertain';step.status='uncertain';step.failureKind=failure.failureKind;step.error=step.writeResource?.kind==='presentation'&&step.writeResource?.jobStatus==='success'?'Canva completed the import. AURA is verifying the original saved design; a new copy will not be created.':'The app could not confirm the approved action. It may have completed; verify the result before taking another action.';r.status='blocked';
   console.info(JSON.stringify({event:'workflow_write_uncertain',engine:ENGINE_VERSION,route:step.provider||'internal',category:failure.failureKind,status:failure.providerStatus||null,hasJob:!!step.writeResource?.jobId,jobStatus:step.writeResource?.jobStatus||null}));
