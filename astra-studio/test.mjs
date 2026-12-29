@@ -48,8 +48,8 @@ test('Google OIDC, Nango-first multi-tool execution, Pipedream fallback, and ext
   }
   if(u.includes('googleapis.com/oauth2/v3/certs'))return respond({keys:[pub]});
   if(u.includes('api.openai.com')){const request=JSON.parse(opt.body);const sys=request.messages[0].content,input=JSON.parse(request.messages[1].content);let content;
-   if(sys.includes('selecting relevant applications'))content={apps:input.goal.includes('dynamic')?['Notion','Linear']:['Gmail','GitHub'],actionSearch:[]};
-   else if(sys.includes('workflow planner')&&input.goal.includes('dynamic')){if(!input.operations.some(x=>x.op==='pd:notion-list-pages')||!input.operations.some(x=>x.op==='pd:linear-create-issue'))throw Error('Missing discovered operations');content={name:'Dynamic cross-app test',interpretation:'Read Notion and create Linear issue with approval',steps:[{op:'pd:notion-list-pages',title:'Read Notion pages',instruction:'Get project details'},{op:'pd:linear-create-issue',title:'Create Linear issue',instruction:'Create from actual prior result'},{op:'astra.compose',title:'Summarize result',instruction:'Summarize actual outcome'}]};}
+   if(sys.includes('selecting relevant applications')){if(input.goal.includes('dynamic')){if(!input.selectedApps.some(x=>x.slug==='linear'))throw Error('Selected app missing from discovery');content={apps:['Notion'],actionSearch:[]};}else content={apps:['Gmail','GitHub'],actionSearch:[]};}
+   else if(sys.includes('workflow planner')&&input.goal.includes('dynamic')){if(!input.selectedApps.some(x=>x.slug==='linear'))throw Error('Selected app missing from plan');if(!input.operations.some(x=>x.op==='pd:notion-list-pages')||!input.operations.some(x=>x.op==='pd:linear-create-issue'))throw Error('Missing discovered operations');content={name:'Dynamic cross-app test',interpretation:'Read Notion and create Linear issue with approval',steps:[{op:'pd:notion-list-pages',title:'Read Notion pages',instruction:'Get project details'},{op:'pd:linear-create-issue',title:'Create Linear issue',instruction:'Create from actual prior result'},{op:'astra.compose',title:'Summarize result',instruction:'Summarize actual outcome'}]};}
    else if(sys.includes('preparing exact action parameters')){if(input.action==='List Pages')content={parameters:{limit:2}};else {if(input.previous?.[0]?.output?.data?.result?.[0]?.id!=='page-real-1')throw Error('Earlier data did not reach later step');content={parameters:{title:'Follow up on '+input.previous[0].output.data.result[0].name,description:'Use source '+input.previous[0].output.data.result[0].id,priority:2,tags:['test']}};}}
    else content=sys.includes('workflow planner')?{name:'Workspace verification',interpretation:'Verify two tools, summarize and post only after approval',steps:[{op:'gmail.profile',title:'Check Gmail',instruction:'Verify profile without messages'},{op:'github.profile',title:'Check GitHub',instruction:'Verify account'},{op:'astra.compose',title:'Summarize',instruction:'Combine the checks'},{op:'slack.post',title:'Post as approved',instruction:'Post verification to test channel' }]}:sys.includes('proposed action')?{channel:'C_TEST',text:'Approved test summary'}:{title:'Read result',body:'Verified '+(input.data?.login||input.data?.verified||'summary')};
    return respond({choices:[{message:{content:JSON.stringify(content)}}]})}
@@ -123,8 +123,8 @@ test('Google OIDC, Nango-first multi-tool execution, Pipedream fallback, and ext
   r=(await call('/api/runs/'+r.id+'/approve',{stepId:'4',payload:{channel:'C_TEST',text:'Edited approved report'}})).data;r=await poll(call,r,'completed');assert.equal(r.steps[3].output.verified,true);assert.ok(!Object.hasOwn(r.steps[3].output,'receipt'));
   assert.equal((await call('/api/runs/'+r.id+'/approve',{stepId:'4',payload:{}})).status,400);
   const writes=(await readFile(path.join(data,'writes.log'),'utf8')).trim().split('\n').map(JSON.parse);assert.equal(writes.length,1);assert.equal(writes[0].provider,'nango');assert.equal(writes[0].payload.text,'Edited approved report');
-  let dynamic=(await call('/api/runs',{prompt:'dynamic workflow: read Notion project and create Linear issue, then summarize'})).data;
-  assert.equal(dynamic.status,'plan');assert.equal(dynamic.steps[0].op,'pd:notion-list-pages');assert.equal(dynamic.steps[1].provider,'pipedream');assert.equal(dynamic.steps[1].write,true);
+  let dynamic=(await call('/api/runs',{prompt:'dynamic workflow: read Notion project and create an issue in the selected app, then summarize',selectedTools:['linear']})).data;
+  assert.equal(dynamic.status,'plan');assert.deepEqual(dynamic.requestedTools.map(x=>x.slug),['linear']);assert.equal(dynamic.steps[0].op,'pd:notion-list-pages');assert.equal(dynamic.steps[1].provider,'pipedream');assert.equal(dynamic.steps[1].write,true);
   const tampered=dynamic.steps.map(x=>({...x}));tampered[0].op='pd:fake-action';assert.equal((await call('/api/runs/'+dynamic.id+'/approve-plan',{steps:tampered})).status,400);
   const wrongAccount=dynamic.steps.map(x=>({...x}));wrongAccount[1].connectionId='apn_notion';assert.equal((await call('/api/runs/'+dynamic.id+'/approve-plan',{steps:wrongAccount})).status,400);
   dynamic=(await call('/api/runs/'+dynamic.id+'/approve-plan',{steps:dynamic.steps})).data;assert.equal(dynamic.status,'running');
@@ -380,6 +380,7 @@ test('Clerk account bootstrap recovers from missing cookie and transient token f
  const mock={user:{id:'user_test'},session:{getToken:async()=>{tokenCalls++;if(tokenCalls===1)throw Error('Transient session refresh');return 'abc.def.ghi'}},load:async()=>{},mountSignIn(){},unmountSignIn(){},signOut:async()=>{}};
  const context={document:{querySelector:get,getElementById:get,createElement(){return {...node(),setAttribute(){}}},head:{appendChild(script){queueMicrotask(script.onload)}},querySelectorAll(){return []}},window:{history:{replaceState(){}},Clerk:mock,__internal_ClerkUICtor:{}},location:{origin:'https://studio.example.com',search:''},sessionStorage:{getItem(){return null},setItem(){},removeItem(){}},setTimeout:(f,ms)=>setTimeout(f,Math.min(ms,5)),clearTimeout,setInterval,clearInterval,URLSearchParams,console,fetch:async(p,o)=>{
  if(p==='/api/auth/config')return {ok:true,json:async()=>({mode:'clerk',ready:true,publishableKey:'pk_live_mock',frontendDomain:'clerk.studio.example.com'})};
+ if(p==='/api/connections')return {ok:true,json:async()=>({list:[]})};
  assert.equal(p,'/api/state');requests.push(o.headers);
  if(!o.headers.Authorization)return {ok:false,status:401,json:async()=>({error:'Session missing'})};
  return {ok:true,json:async()=>({authMode:'clerk',authReady:true,live:true,user:{name:'Test',email:'test@example.com'},runs:[]})};
@@ -440,4 +441,20 @@ test('privacy projection redacts historical provider data and generated private 
  assert.equal(normal.steps[0].output.body,'Report: 3 conversions and $12 spend');assert.ok(!Object.hasOwn(normal.steps[0].output,'data'));
  const privateReport=publicRun({...run,prompt:'Summarize results without revealing account names or IDs.'});
  assert.match(privateReport.steps[2].output.body,/\[hidden\]/);assert.ok(!privateReport.steps[2].output.body.includes('Private Business'));
+});
+
+test('composer infers exact Google file dependencies, named tools beyond the old hints, and validates manual selections without executing',async()=>{
+ const data=await mkdtemp(path.join(os.tmpdir(),'aura-builder-test-'));const {proc,base}=await start(data,18980);
+ try{
+  const call=client(base);
+  const named=await call('/api/suggest-tools',{prompt:'Find my Google Sheets document titled "AURA — Final Financial Projections Calculator" and analyze its financial projections.'});
+  assert.equal(named.status,200);
+  assert.deepEqual(new Set(named.data.tools.map(x=>x.slug)),new Set(['google_sheets','google_drive']));
+  const multiple=await call('/api/suggest-tools',{prompt:'Pull Meta Ads and Pinterest data, create a Canva design, update Google Sheets and send a Gmail email to my team.'});
+  assert.deepEqual(new Set(multiple.data.tools.map(x=>x.slug)),new Set(['facebook_ads','pinterest','canva','google_sheets','gmail']));
+  const read=await call('/api/runs',{prompt:'Find Google Sheets titled Budget and analyze it',selectedTools:['google_sheets','canva']});
+  assert.equal(read.status,201);assert.deepEqual(read.data.requestedTools.map(x=>x.slug),['google_sheets','canva']);assert.ok(read.data.steps.every(x=>!x.write));assert.equal(read.data.status,'plan');
+  assert.equal((await call('/api/runs',{prompt:'Plan a report',selectedTools:['__proto__']})).status,400);
+  assert.equal((await call('/api/runs',{prompt:'Plan a report',selectedTools:['not_a_real_catalog_tool']})).status,400);
+ }finally{proc.kill();await wait(100);await rm(data,{recursive:true,force:true})}
 });
