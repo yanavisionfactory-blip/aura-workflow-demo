@@ -7,6 +7,7 @@ import {ENGINE_VERSION,fingerprint,executionError,classifyFailure,assertConfirme
 import {publicRun as projectRun} from './workflow-results.mjs';
 import {createCreditLedger,workflowQuote,CREDIT_VERSION} from './credits.mjs';
 import {planChoices} from './plan-selection.mjs';
+import {composioCanvaEditorClient} from './canva-composio-editor.mjs';
 import {canvaPreview} from './canva-preview.mjs';
 import {createCanvaEditorClient,readCanvaEditable,saveCanvaEditable,validatedTextEdits} from './canva-native-editor.mjs';
 import {AsyncLocalStorage} from 'node:async_hooks';
@@ -21,7 +22,7 @@ import {appEntry,normalizeAction,actionPayload,configuredProps,safeResult,safeVa
 import {scanRegistry,buildSearchIndex,verifySearchCoverage,auditCSV} from './catalog-audit.mjs';
 import {discoverNango,executeNango,nangoPayload,getNangoCatalogAction} from './nango-tools.mjs';
 import {scanNango,reconcile} from './nango-audit.mjs';
-import {scanComposio,reconcileComposio,composioAccounts,openComposio,completeComposio,discoverComposio,executeComposio,composioPayload,providerFailure,isSpreadsheetRead,readGroundedSpreadsheet,fixedDocsTool,fixedDriveSearch} from './composio.mjs';
+import {scanComposio,reconcileComposio,composioAccounts,openComposio,openExactComposioLink,fixedCanvaMcpTool,completeComposio,discoverComposio,executeComposio,composioPayload,providerFailure,isSpreadsheetRead,readGroundedSpreadsheet,fixedDocsTool,fixedDriveSearch} from './composio.mjs';
 import {randomToken,hashValue,same,authorizationUrl,exchangeGoogleCode} from './auth.mjs';
 const dir=path.dirname(fileURLToPath(import.meta.url));
 const env=process.env;
@@ -216,7 +217,10 @@ function matchSlug(c,slug){return [c.slug,c.providerSlug,c.configKey,c.key,c.pro
 async function nangoIntegrations(){return cached('nango-integrations',async()=>{const d=await ng('/integrations');return (d.integrations||d.configs||d.data||[]).map(x=>({key:x.unique_key||x.provider_config_key||x.id||x.key,provider:x.provider||x.provider_name||'',name:x.display_name||x.provider||x.unique_key})).filter(x=>x.key)},90000)}
 const nameKey=x=>String(x||'').toLowerCase().replace(/[^a-z0-9]/g,'');
 function integrationMatches(a,app){return matchSlug({slug:a.provider,configKey:a.key},app.slug)||!!(app.name&&nameKey(a.name)===nameKey(app.name))}
-const searchAliases={'googlemail':'Gmail','g mail':'Gmail','gdrive':'Google Drive','google drive files':'Google Drive','gsheets':'Google Sheets','g sheets':'Google Sheets','ms teams':'Microsoft Teams','ms outlook':'Outlook','ga4':'Google Analytics','meta ads':'Facebook Ads','twitter':'Twitter','twitter x':'Twitter','x (twitter)':'Twitter'};
+const aiCredentialSlugs=new Set(['anthropic','openai']);
+const canvaEditorConfig=env.COMPOSIO_CANVA_EDITOR_AUTH_CONFIG||'ac_hwWb5qNzDGjj';
+const credentialAuth=x=>/^(keys?|api[_ -]?keys?|basic|token|credentials|custom|bearer|password)/i.test(x||'');
+const searchAliases={'claude':'Anthropic','chatgpt':'OpenAI','open ai':'OpenAI','googlemail':'Gmail','g mail':'Gmail','gdrive':'Google Drive','google drive files':'Google Drive','gsheets':'Google Sheets','g sheets':'Google Sheets','ms teams':'Microsoft Teams','ms outlook':'Outlook','ga4':'Google Analytics','meta ads':'Facebook Ads','twitter':'Twitter','twitter x':'Twitter','x (twitter)':'Twitter'};
 const searchQuery=q=>searchAliases[q.toLowerCase()]||q;
 const appMatches=(a,q)=>!q||nameKey([a.name,a.slug,a.key,a.provider,a.description].filter(Boolean).join(' ')).includes(nameKey(q));
 async function connections(s){
@@ -379,8 +383,8 @@ async function pdActions(app,q=''){
 // set of task-specific aliases. Suggestions do not create connections, use
 // model quota, or access account contents.
 const toolWords=v=>String(v||'').normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
-const toolNames={gmail:'Gmail',google_sheets:'Google Sheets',google_drive:'Google Drive',google_docs:'Google Docs',google_calendar:'Google Calendar',canva:'Canva',pinterest:'Pinterest',facebook_ads:'Meta Ads',google_ads:'Google Ads',google_analytics:'Google Analytics',slack:'Slack',github:'GitHub',hubspot:'HubSpot',jira:'Jira',notion:'Notion',figma:'Figma',linkedin:'LinkedIn',instagram_business:'Instagram',microsoft_outlook:'Outlook',microsoft_excel:'Microsoft Excel',microsoft_teams:'Microsoft Teams',google_slides:'Google Slides',webflow:'Webflow',shopify:'Shopify',airtable:'Airtable',linear:'Linear',dropbox:'Dropbox',stripe:'Stripe'};
-const productAliases={gmail:['gmail','google mail'],google_sheets:['google sheets','gsheets','g sheets'],google_drive:['google drive','gdrive'],google_docs:['google docs','gdocs'],google_slides:['google slides'],google_calendar:['google calendar','gcal'],facebook_ads:['meta ads','facebook ads','meta advertising','facebook advertising','meta marketing api'],google_analytics:['google analytics','ga4'],microsoft_outlook:['microsoft outlook','outlook'],microsoft_excel:['microsoft excel','excel'],microsoft_teams:['microsoft teams','ms teams'],instagram_business:['instagram'],linkedin:['linkedin'],jira:['jira'],canva:['canva'],pinterest:['pinterest']};
+const toolNames={openai:'OpenAI (ChatGPT)',anthropic:'Anthropic (Claude)',gmail:'Gmail',google_sheets:'Google Sheets',google_drive:'Google Drive',google_docs:'Google Docs',google_calendar:'Google Calendar',canva:'Canva',pinterest:'Pinterest',facebook_ads:'Meta Ads',google_ads:'Google Ads',google_analytics:'Google Analytics',slack:'Slack',github:'GitHub',hubspot:'HubSpot',jira:'Jira',notion:'Notion',figma:'Figma',linkedin:'LinkedIn',instagram_business:'Instagram',microsoft_outlook:'Outlook',microsoft_excel:'Microsoft Excel',microsoft_teams:'Microsoft Teams',google_slides:'Google Slides',webflow:'Webflow',shopify:'Shopify',airtable:'Airtable',linear:'Linear',dropbox:'Dropbox',stripe:'Stripe'};
+const productAliases={openai:['openai','open ai','chatgpt'],anthropic:['anthropic','claude'],gmail:['gmail','google mail'],google_sheets:['google sheets','gsheets','g sheets'],google_drive:['google drive','gdrive'],google_docs:['google docs','gdocs'],google_slides:['google slides'],google_calendar:['google calendar','gcal'],facebook_ads:['meta ads','facebook ads','meta advertising','facebook advertising','meta marketing api'],google_analytics:['google analytics','ga4'],microsoft_outlook:['microsoft outlook','outlook'],microsoft_excel:['microsoft excel','excel'],microsoft_teams:['microsoft teams','ms teams'],instagram_business:['instagram'],linkedin:['linkedin'],jira:['jira'],canva:['canva'],pinterest:['pinterest']};
 const genericNames=new Set(['a','ai','x','box','make','work','linear','square','close','send','mail','email','channel','message','calendar','meeting','drive','sheet','sheets','docs','document','report','data','search','chat','forms','tasks','issue','team','teams','notes','agent','api','token','pay','wise','zoom','front','segment','buffer','base','code','openai','anthropic','google','facebook','meta','microsoft','twitter','notion ai']);
 function toolCatalog(){
  const live=auditIndex?.entries||[],fallback=[...catalog,...Object.entries(toolNames).map(([slug,name])=>({slug,name}))];
@@ -1453,6 +1457,8 @@ const server=http.createServer(async(req,res)=>{
     else if(x.authClass==='credentials_required'&&options.some(a=>a.mode==='user_credentials')){x.preferredProvider='nango';x.nangoAuthMode='user_credentials';}
    }}
    if(cpReady&&cpAudit?.complete){for(const x of entries){const t=cpRoutes.get(x.slug);if(t){x.composioToolkit=t.slug;x.composioAuthMode='managed_oauth';x.preferredProvider='composio';x.hasActions=t.tools>0||x.hasActions;}}}
+   for(const x of entries)if(!x.composioToolkit&&x.pipedream&&(x.authClass==='credentials_required'||credentialAuth(x.authType))&&(!['documented_dcr','managed_oauth'].includes(x.nangoAuthMode)||aiCredentialSlugs.has(x.slug))){x.preferredProvider='pipedream';x.connectionMode='api_credentials';if(aiCredentialSlugs.has(x.slug))x.name=toolNames[x.slug];}
+
    return json(res,200,{entries:entries.map(x=>({...x,logo:logoFor(x)})),dynamic,next,total,remoteError,oauth});
   }
   if(p==='/api/composio-tools'&&m==='GET'){
@@ -1511,7 +1517,7 @@ const server=http.createServer(async(req,res)=>{
    reserveConnect(enduser(s));
    // A single server-owned route: verified managed OAuth first, then the
    // audited fallback, then the exact hosted registry app. No client override.
-   if(cpReady&&!cpAudit?.complete)throw Object.assign(Error('Connections are loading. Please try again shortly.'),{status:503});
+   if(cpReady&&!cpAudit?.complete&&!aiCredentialSlugs.has(slug))throw Object.assign(Error('Connections are loading. Please try again shortly.'),{status:503});
    const toolkit=cpReady&&cpAudit?.complete?cpRoutes.get(slug):null;
    if(toolkit?.managed){
     const attempt=uuid(),callback=origin+'/?connect_return=success&connect_attempt='+attempt;
@@ -1522,7 +1528,7 @@ const server=http.createServer(async(req,res)=>{
    }
    const options=nangoReady?eligibleNangoOptions(slug):[],preferred=nangoRows.get(slug)?.preferred;
    let selected=null;
-   if(nangoReady&&preferred&&options.some(p=>p.provider===preferred.provider&&['documented_dcr','managed_oauth'].includes(p.mode))){
+   if(!aiCredentialSlugs.has(slug)&&nangoReady&&preferred&&options.some(p=>p.provider===preferred.provider&&['documented_dcr','managed_oauth'].includes(p.mode))){
     selected=await provisionNango(preferred);
    }else{
     // For credentials-only listings choose a unique exact eligible match,
@@ -1532,8 +1538,9 @@ const server=http.createServer(async(req,res)=>{
     const credentialOptions=options.filter(p=>p.mode==='user_credentials');
     const exact=credentialOptions.filter(p=>canonicalSlug(p.provider)===canonicalSlug(slug));
     const credential=exact.length===1?exact[0]:credentialOptions.length===1?credentialOptions[0]:null;
-    if(nangoReady&&credential&&(row?.authClass==='credentials_required'||!app?.pipedream))selected=await provisionNango(credential);
+    if(nangoReady&&credential&&!app?.pipedream)selected=await provisionNango(credential);
     if(!selected&&app?.pipedream){
+     if(aiCredentialSlugs.has(slug)&&!credentialAuth(app.authType))throw Error('This app does not currently expose the expected API-key setup.');
      const attempt=uuid(),callback=outcome=>origin+'/?connect_return='+outcome+'&connect_attempt='+attempt;
      let d;try{d=await pd(pdBase()+'/tokens',{method:'POST',body:JSON.stringify({external_user_id:enduser(s),scope:'connect:accounts:write',app_id:app.slug,expires_in:900,success_redirect_uri:callback('success'),error_redirect_uri:callback('error')})})}catch(err){
       if(err.providerStatus===403||err.providerStatus===402)throw Error('Account authorization is unavailable. Check your app permissions or contact support.');
@@ -1638,19 +1645,25 @@ const server=http.createServer(async(req,res)=>{
      if(!id||step.output?.artifact?.kind!=='presentation'||step.output.verificationLevel!=='readback')throw Error('Choose a verified saved Canva design.');
      const original=await artifactAccount(s,r,step,'canva');
      await readSavedCanva(s,original,id,step.output.artifact.link);
-     const editorAccounts=(await connections(s)).list.filter(c=>c.provider==='nango'&&['canva-mcp','canva-connect-mcp'].includes(c.providerSlug));
+     const allAccounts=(await connections(s)).list;
+     const cpEditors=allAccounts.filter(c=>c.provider==='composio'&&c.providerSlug==='canva_mcp'&&c.authConfigId===canvaEditorConfig);
+     const editorAccounts=cpEditors.length?cpEditors:allAccounts.filter(c=>c.provider==='nango'&&['canva-mcp','canva-connect-mcp'].includes(c.providerSlug));
      if(cmd==='artifact-canva-connect-editor'){
       if(editorAccounts.length)throw Error('Canva editing is already connected. Open the editor again.');
-      const integration=(await nangoIntegrations()).find(x=>x.provider==='canva-connect-mcp')||(await nangoIntegrations()).find(x=>x.provider==='canva-mcp');
-      if(!integration)throw Error('Canva editing authorization is not configured yet.');
-      reserveConnect(s.id);let d;
-      try{d=await ng('/connect/sessions',{method:'POST',body:JSON.stringify({tags:{end_user_id:enduser(s)},allowed_integrations:[integration.key]})})}catch(e){if(e.providerCode==='resource_capped')throw Error('New Canva editing connections are not currently available. Your saved design remains unchanged; open it in Canva to edit.');throw e}
-      const link=new URL(d.data?.connect_link||d.connect_link);if(link.protocol!=='https:'||!(link.hostname==='nango.dev'||link.hostname.endsWith('.nango.dev')))throw Error('Unexpected authorization URL.');
-      return json(res,200,{url:link.href});
+      if(!cpReady)throw Error('Canva editing authorization is temporarily unavailable.');
+      reserveConnect(s.id);
+      const config=await cp('/auth_configs?'+new URLSearchParams({toolkit_slug:'canva_mcp',show_disabled:'false',limit:'200'}));
+      const a=config.items?.find(x=>x.id===canvaEditorConfig);
+      if(!a||a.is_disabled===true||a.status==='DISABLED'||a.toolkit?.slug!=='canva_mcp'||String(a.auth_scheme).toUpperCase()!=='DCR_OAUTH')throw Error('Canva editing authorization is not configured correctly.');
+      const attempt=uuid(),callback=origin+'/?connect_return=success&connect_attempt='+attempt;
+      const result=await openExactComposioLink(cp,enduser(s),'canva_mcp',canvaEditorConfig,callback);
+      s.connectionAttempts=Object.fromEntries(Object.entries(s.connectionAttempts||{}).filter(([,a])=>a.created>Date.now()-900000));
+      s.connectionAttempts[attempt]={accountId:result.accountId,toolkit:'canva_mcp',slug:'canva_mcp',name:'Canva editing',authConfigId:canvaEditorConfig,created:Date.now(),status:'pending'};save(s);
+      return json(res,200,{url:result.url,attempt,provider:'composio',integration:'canva_mcp',accountId:result.accountId});
      }
      if(!editorAccounts.length)return json(res,409,{error:'Canva editing needs a separate account authorization. Your original design remains unchanged.',connectEditor:true});
      if(editorAccounts.length!==1)throw Error('Multiple Canva editing accounts are connected. Choose the original in Canva.');
-     const c=editorAccounts[0],call=await createCanvaEditorClient({account:c,apiKey:env.NANGO_API_KEY});
+     const c=editorAccounts[0],call=c.provider==='composio'?composioCanvaEditorClient((key,args)=>fixedCanvaMcpTool(cp,enduser(s),c,key,args)):await createCanvaEditorClient({account:c,apiKey:env.NANGO_API_KEY});
      if(cmd==='artifact-canva-open-original'){
       const d=await readCanvaEditable(call,id);step.canvaEditorSnapshot={designId:id,connectionId:c.id,revision:d.revision,fields:d.fields,at:Date.now()};
       // A new verified editable snapshot reconciles a previous uncertain save without replaying it.

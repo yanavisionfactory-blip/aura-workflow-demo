@@ -712,16 +712,16 @@ function keylessNango(x){return x?.preferredProvider==='nango'&&!!x.preferredNan
 function keylessComposio(x){return x?.preferredProvider==='composio'&&!!x.composioToolkit&&x.composioAuthMode==='managed_oauth'}
 function connectMarketplace(x){
  if(!x||!canConnect(x))return;if(!state.user)return rememberSignIn(x);
- if(connectedTo(x))return connectDialog(x);
+ if(connectedTo(x)||credentialSetup(x))return connectDialog(x);
  return startConnection(x);
 }
 function connectButtonLabel(x){
  if(!canConnect(x))return x.noAuth?'No connection needed':'Unavailable';
  if(!state.user)return 'Sign in to connect';
- return connectedTo(x)?'Manage':'Connect';
+ return connectedTo(x)?'Manage':credentialSetup(x)?'Set up':'Connect';
 }
 function toolBadges(x){const accounts=connected.filter(c=>appAccount(c,x));return accounts.length?badge('Connected','green'):''}
-function credentialSetup(x){return !keylessComposio(x)&&!keylessNango(x)&&(x.nangoAuthMode==='user_credentials'||x.authClass==='credentials_required'||/key/i.test(x.authType||''))}
+function credentialSetup(x){return x.connectionMode==='api_credentials'||!keylessComposio(x)&&!keylessNango(x)&&(x.nangoAuthMode==='user_credentials'||x.authClass==='credentials_required'||/key/i.test(x.authType||''))}
 function appLogo(name,url,small=false){
  const label=String(name||'App').trim(),parts=label.split(/\s+/),initials=(parts.length>1?parts[0][0]+parts[1][0]:label.slice(0,2)).toUpperCase();
  let src='';try{const u=new URL(url);if(u.protocol==='https:'&&['assets.pipedream.net','logos.composio.dev'].includes(u.hostname)&&!u.username&&!u.password)src=u.href}catch{}
@@ -774,8 +774,9 @@ function connectDialog(x){
  if(!x)return;if(!state.user)return rememberSignIn(x);
  const current=connected.filter(c=>appAccount(c,x));
  modal(current.length?x.name+' accounts':'Connect '+x.name,
- '<p class="subtle">'+(current.length?'Your connected accounts are ready to use in workflows.':credentialSetup(x)?'Follow the secure setup instructions for this app.':'Sign in to your app and authorize access.')+'</p>'+
+ '<p class="subtle">'+(current.length?'Your connected accounts are ready to use in workflows.':credentialSetup(x)?'This app uses API credentials rather than account sign-in. Enter them only in the secure authorization window.':'Sign in to your app and authorize access.')+'</p>'+
  (current.length?'<div class="field">'+current.map((c,i)=>'<div class="result-item"><strong>'+e(x.name+(current.length>1?' · Account '+(i+1):''))+'</strong> '+badge('Connected','green')+'</div>').join('')+'</div>':'')+
+ (credentialSetup(x)&&['openai','anthropic'].includes(x.slug)?'<div class="callout"><strong>API key required</strong><p class="subtle">Your regular chat subscription does not automatically supply API access. Create or use your own API key, and check that API usage is enabled for your account. AURA never uses your key for its own model.</p><a href="'+(x.slug==='openai'?'https://platform.openai.com/api-keys':'https://console.anthropic.com/settings/keys')+'" target="_blank" rel="noopener noreferrer">Open API key settings ↗</a></div>':'')+
  (canConnect(x)?button('connect-auto',current.length?'Connect another account':'Connect '+e(x.name)+' ↗','primary'):'<p class="subtle">Account authorization is not available for this app right now.</p>'));
  handle('connect-auto',()=>startConnection(x));
 }
@@ -790,7 +791,7 @@ async function startConnection(x){
  try{
   // Managed OAuth returns the exact new account ID. Avoid blocking these
   // authorizations on unrelated fallback-provider outages or slow listings.
-  if(!keylessComposio(x)){const before=await api('/connections');if(before.errors?.length&&!before.list?.length)throw Error('Could not check existing connections. Retry before connecting.');connected=before.list||[];}
+  if(!keylessComposio(x)){const before=await api('/connections');if(before.errors?.length&&!before.list?.length&&!credentialSetup(x))throw Error('Could not check existing connections. Retry before connecting.');connected=before.list||[];}
   const result=await api('/connect',{slug:x.slug});
   const provider=result.provider,integration=result.integration;
   if(provider==='composio'&&integration)x={...x,composioToolkit:integration};

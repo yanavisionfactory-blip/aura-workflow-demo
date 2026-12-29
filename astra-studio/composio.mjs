@@ -90,6 +90,10 @@ export async function openComposio(cp,user,toolkit,callback){
  if(!toolkit?.managed)throw Error('This app has no managed OAuth configuration.');
  const slug=toolkit.slug;if(!configFlights.has(slug))configFlights.set(slug,managedConfig(cp,slug).finally(()=>configFlights.delete(slug)));
  const authConfigId=await configFlights.get(slug);
+ return openExactComposioLink(cp,user,slug,authConfigId,callback);
+}
+export async function openExactComposioLink(cp,user,slug,authConfigId,callback){
+ if(!id.test(slug)||!id.test(authConfigId))throw Error('Invalid app setup.');
  const x=await cp('/connected_accounts/link',{method:'POST',body:JSON.stringify({auth_config_id:authConfigId,user_id:user,callback_url:callback})});
  const link=new URL(x.redirect_url);if(link.protocol!=='https:'||!(link.hostname==='composio.dev'||link.hostname.endsWith('.composio.dev'))||link.username||link.password||!id.test(x.connected_account_id||''))throw Error('Unexpected app authorization response.');
  return {url:link.href,toolkit:slug,authConfigId,accountId:x.connected_account_id};
@@ -158,6 +162,23 @@ export async function executeComposio(cp,user,a,params,account,projectReadResult
   }
   assertConfirmed(r.data);return projectReadResult&&a.write===false?projectReadResult(r.data):safeResult({result:r.data,logId:r.log_id||null});
  }finally{try{await cp('/tool_router/session/'+d.session_id,{method:'DELETE'})}catch{}}
+}
+
+// Fixed Canva MCP tools only: a distinct DCR credential, never a generic proxy.
+export async function fixedCanvaMcpTool(cp,user,account,key,args){
+ const allowed=new Set(['CANVA_MCP_READ_DESIGN','CANVA_MCP_EDIT_DESIGN']);
+ if(account?.provider!=='composio'||account.providerSlug!=='canva_mcp'||!id.test(account.authConfigId||'')||!allowed.has(key))throw executionError('connection_required');
+ const raw=(await cp('/tools?'+new URLSearchParams({toolkit_slug:'canva_mcp',toolkit_versions:'latest',limit:'100',search:key}))).items?.find(t=>t.slug===key&&t.toolkit?.slug==='canva_mcp'&&!t.no_auth&&!t.is_deprecated);
+ const schema=raw?.input_parameters,props=schema?.properties||schema;
+ if(!obj(props)||!obj(args)||Object.keys(args).some(k=>!Object.hasOwn(props,k))||(schema.required||[]).some(k=>!Object.hasOwn(args,k)))throw executionError('schema_changed');
+ if(JSON.stringify(args).length>80000)throw executionError('invalid_input');
+ const session=await cp('/tool_router/session',{method:'POST',body:JSON.stringify(sessionBody(user,'canva_mcp',account,key))});
+ if(!id.test(session.session_id))throw executionError('unconfirmed');
+ try{
+  const r=await cp('/tool_router/session/'+session.session_id+'/execute',{method:'POST',timeout:90000,body:JSON.stringify({tool_slug:key,arguments:args,account:account.id})});
+  if(r.result_type!=='completed'||failureEnvelope(r))throw classifyFailure(r);
+  return assertConfirmed(r.data);
+ }finally{try{await cp('/tool_router/session/'+session.session_id,{method:'DELETE'})}catch{}}
 }
 
 // Dedicated, account-scoped registered Docs operations. The proxy capability
