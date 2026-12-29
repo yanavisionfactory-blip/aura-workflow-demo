@@ -181,6 +181,21 @@ export async function fixedDocsTool(cp,user,account,key,makeArgs){
  }finally{try{await cp('/tool_router/session/'+session.session_id,{method:'DELETE'})}catch{}}
 }
 
+// A native Drive search uses an allowlisted registered read, not a privileged proxy.
+export async function fixedDriveSearch(cp,user,account,query,title){
+ if(account?.provider!=='composio'||account.providerSlug!=='googledrive')throw executionError('connection_required');
+ const tools=await discoverComposio(cp,account,['GOOGLEDRIVE_FIND_FILE','GOOGLEDRIVE_LIST_FILES']);
+ const a=tools.find(x=>x.key==='GOOGLEDRIVE_FIND_FILE'&&!x.write)||tools.find(x=>x.key==='GOOGLEDRIVE_LIST_FILES'&&!x.write);
+ if(!a)throw executionError('schema_changed');
+ const props=a.schema.properties,args={};
+ const k=['q','query','search_query'].find(k=>props[k]?.type==='string');
+ if(k)args[k]=query;
+ else{const name=['name','file_name','fileName','filename'].find(k=>props[k]?.type==='string');if(!name)throw executionError('schema_changed');args[name]=title}
+ for(const k of ['page_size','pageSize','max_results','limit'])if(['integer','number'].includes(props[k]?.type))args[k]=25;
+ if(props.fields?.type==='string')args.fields='nextPageToken,files(id,name,mimeType,webViewLink)';
+ if(props.mime_type?.type==='string')args.mime_type='application/vnd.google-apps.document';
+ return executeComposio(cp,user,a,args,account,x=>x);
+}
 // Ground cell reads in provider-returned spreadsheet metadata, never in
 // predicted worksheet names. No account switch or extra write is permitted.
 const spreadsheetActions=new Set(['GOOGLEDRIVE_BATCH_GET_SPREADSHEET_VALUES','GOOGLEDRIVE_GET_SPREADSHEET_VALUES','GOOGLEDRIVE_READ_SPREADSHEET_VALUES','GOOGLESHEETS_VALUES_GET','GOOGLESHEETS_GET_BATCH_VALUES']);

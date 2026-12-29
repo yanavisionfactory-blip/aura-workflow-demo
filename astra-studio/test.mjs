@@ -1013,6 +1013,10 @@ test('Search intent automatically replaces incorrect header mutation, never asks
  if(u.hostname==='backend.composio.dev'){
   if(u.pathname.endsWith('/connected_accounts'))return reply({items:['googledrive','googledocs'].map((slug,i)=>({user_id:owner,id:i?'ca_docs':'ca_drive',status:'ACTIVE',toolkit:{slug},auth_config:{id:'ac_'+slug}}))});
   if(u.pathname.endsWith('/tools')&&u.searchParams.get('search')==='GOOGLEDOCS_GET_DOCUMENT_BY_ID')return reply({items:[{slug:'GOOGLEDOCS_GET_DOCUMENT_BY_ID',toolkit:{slug:'googledocs'},input_parameters:{type:'object',properties:{documentId:{type:'string'}},required:['documentId']}}]});
+  if(u.pathname.endsWith('/tools')&&u.searchParams.get('toolkit_slug')==='googledrive')return reply({items:[{slug:'GOOGLEDRIVE_FIND_FILE',toolkit:{slug:'googledrive'},tags:['readOnlyHint'],input_parameters:{type:'object',properties:{q:{type:'string'},page_size:{type:'integer'},fields:{type:'string'}},required:['q']}}]});
+  if(u.pathname.endsWith('/tool_router/session')&&b.connected_accounts.googledrive){assert.equal(b.connected_accounts.googledrive[0],'ca_drive');return reply({session_id:'session_drive'})}
+  if(u.pathname.endsWith('/tool_router/session/session_drive/execute')){assert.equal(b.account,'ca_drive');assert.equal(b.tool_slug,'GOOGLEDRIVE_FIND_FILE');assert.match(b.arguments.q,/name = 'Financial Report'/);fs.appendFileSync(dir+'/trace','search\\n');return reply({result_type:'completed',data:{files:[{id:'verified_doc_12345',name:'Financial Report',mimeType:'application/vnd.google-apps.document'}]}})}
+  if(u.pathname.endsWith('/tool_router/session/session_drive')&&opt.method==='DELETE')return reply({});
   if(u.pathname.endsWith('/tool_router/session')){assert.equal(b.connected_accounts.googledocs[0],'ca_docs');return reply({session_id:'session_docs'})}
   if(u.pathname.endsWith('/tool_router/session/session_docs/execute')){assert.equal(b.account,'ca_docs');assert.equal(b.arguments.documentId,'verified_doc_12345');fs.appendFileSync(dir+'/trace','read\\n');return reply({result_type:'completed',data:{documentId:'verified_doc_12345',title:'Financial Report',body:{content:[{paragraph:{elements:[{textRun:{content:'Revenue 100, costs 40.'}}]}}]}}})}
   if(u.pathname.endsWith('/tool_router/session/session_docs')&&opt.method==='DELETE')return reply({});
@@ -1160,4 +1164,38 @@ test('Canva preview falls back to authentic first-page image export and rejects 
  const {canvaPreview}=await import('./canva-preview.mjs'),calls=[],bytes=Buffer.from([137,80,78,71,13,10,26,10,1,2,3]);
  const result=await canvaPreview({designId:'design123',thumbnail:'https://evil.example/preview',wait:async()=>{},call:async(method,url,body)=>{calls.push({method,url,body});return {job:{id:'job123',status:'success',urls:['https://export-download.canva.com/final.png']}}},download:async url=>{assert.equal(new URL(url).hostname,'export-download.canva.com');return new Response(bytes,{headers:{'Content-Type':'image/png'}})}});
  assert.equal(result.source,'png_export');assert.deepEqual(result.bytes,bytes);assert.deepEqual(calls[0].body,{design_id:'design123',format:{type:'png',pages:[1]}});
+});
+
+test('Canva native original edit uses real element IDs, commits only approved text, verifies same design, rejects stale edits',async()=>{
+ const {readCanvaEditable,saveCanvaEditable}=await import('./canva-native-editor.mjs');
+ let text='Original';let draft=text;const calls=[],states=[];
+ const call=async(n,a)=>{
+  calls.push([n,a]);
+  if(n==='start-editing-transaction'){assert.equal(a.design_id,'same-design');draft=text;return {transaction:{status:'open',transaction_id:'txn'},pages:[{page_number:1,is_responsive:false,is_editable:true}],richtexts:[{page_index:1,element_id:'element1',regions:[{type:'character',text}]}]}}
+  if(n==='cancel-editing-transaction')return {transaction:{status:'cancelled'}};
+  if(n==='perform-editing-operations'){assert.equal(a.transaction_id,'txn');assert.equal(a.page_index,1);assert.deepEqual(a.operations,[{type:'replace_text',element_id:'element1',text:'Edited'}]);draft=a.operations[0].text;return {edit_operation_results:[{status:'success',operation_info:{element_id:'element1'}}]}}
+  if(n==='commit-editing-transaction'){text=draft;return {transaction:{status:'committed'}}}
+  throw Error('unexpected tool');
+ };
+ const snapshot=await readCanvaEditable(call,'same-design');assert.equal(snapshot.fields[0].text,'Original');
+ await assert.rejects(()=>saveCanvaEditable(call,'same-design','stale',[{id:'element1',page:1,text:'Edited'}]),/changed since/);
+ const result=await saveCanvaEditable(call,'same-design',snapshot.revision,[{id:'element1',page:1,text:'Edited'}],s=>states.push(s));assert.equal(result.fields[0].text,'Edited');assert.deepEqual(states,['dispatching','confirmed']);assert.equal(calls.filter(x=>x[0]==='commit-editing-transaction').length,1);
+});
+test('Canva editor never replays or reports a lost commit response',async()=>{
+ const {readCanvaEditable,saveCanvaEditable}=await import('./canva-native-editor.mjs'),states=[];let commits=0;
+ const call=async(n)=>{if(n==='start-editing-transaction')return {transaction:{status:'open',transaction_id:'txn'},pages:[{page_number:1,is_responsive:false,is_editable:true}],richtexts:[{element_id:'element1',page_index:1,regions:[{text:'Original'}]}]};if(n==='cancel-editing-transaction')return {};if(n==='perform-editing-operations')return {edit_operation_results:[{status:'success',operation_info:{element_id:'element1'}}]};if(n==='commit-editing-transaction'){commits++;throw Error('lost commit')};throw Error('unexpected')};
+ const d=await readCanvaEditable(call,'design');await assert.rejects(()=>saveCanvaEditable(call,'design',d.revision,[{id:'element1',page:1,text:'Changed'}],s=>states.push(s)),/did not confirm the save/);assert.equal(commits,1);assert.deepEqual(states,['dispatching','uncertain']);
+});
+test('Canva editing RPC pins the authorized account, advertised tool/schema and fixed provider endpoint',async()=>{
+ const {createCanvaEditorClient,readCanvaEditable}=await import('./canva-native-editor.mjs');
+ const methods=[],names=['start-editing-transaction','perform-editing-operations','commit-editing-transaction','cancel-editing-transaction'];
+ const fetcher=async(url,opt)=>{assert.equal(url,'https://api.nango.dev/proxy/mcp');assert.equal(opt.headers['Connection-Id'],'canva-qa');assert.equal(opt.headers['Provider-Config-Key'],'canva-mcp');const q=JSON.parse(opt.body);methods.push(q.method);
+  if(q.method==='notifications/initialized')return new Response(null,{status:202});
+  let result;
+  if(q.method==='initialize')result={protocolVersion:'2024-11-05'};
+  if(q.method==='tools/list')result={tools:names.map(n=>({name:n,inputSchema:{properties:n.startsWith('start')?{design_id:{type:'string'}}:{transaction_id:{type:'string'}},required:[n.startsWith('start')?'design_id':'transaction_id']}}))};
+  if(q.method==='tools/call'){assert.ok(names.includes(q.params.name));result={structuredContent:q.params.name.startsWith('start')?{transaction:{status:'open',transaction_id:'txn'},pages:[{page_number:1,is_responsive:false,is_editable:true}],richtexts:[{element_id:'element',page_index:1,regions:[{text:'Live text'}]}]}:{transaction:{status:'cancelled'}}}}
+  return new Response('data: '+JSON.stringify({jsonrpc:'2.0',id:q.id,result})+'\n\n',{headers:{'Content-Type':'text/event-stream','mcp-session-id':'sid'}});
+ };
+ const call=await createCanvaEditorClient({account:{provider:'nango',providerSlug:'canva-mcp',id:'canva-qa',configKey:'canva-mcp'},apiKey:'mock-secret',fetcher});assert.equal((await readCanvaEditable(call,'verified-design')).fields[0].text,'Live text');assert.deepEqual(methods,['initialize','notifications/initialized','tools/list','tools/call','tools/call']);await assert.rejects(()=>call('arbitrary-write',{}));
 });

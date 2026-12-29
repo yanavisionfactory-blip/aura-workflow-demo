@@ -8,6 +8,7 @@ import {publicRun as projectRun} from './workflow-results.mjs';
 import {createCreditLedger,workflowQuote,CREDIT_VERSION} from './credits.mjs';
 import {planChoices} from './plan-selection.mjs';
 import {canvaPreview} from './canva-preview.mjs';
+import {createCanvaEditorClient,readCanvaEditable,saveCanvaEditable,validatedTextEdits} from './canva-native-editor.mjs';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {clerkIdentity,chooseWorkspace,clerkFrontendDomain,clerkRequestToken} from './clerk-identity.mjs';
 import {safeLogoUrl,seedLogos,scanRegistryLogos} from './app-logos.mjs';
@@ -20,7 +21,7 @@ import {appEntry,normalizeAction,actionPayload,configuredProps,safeResult,safeVa
 import {scanRegistry,buildSearchIndex,verifySearchCoverage,auditCSV} from './catalog-audit.mjs';
 import {discoverNango,executeNango,nangoPayload,getNangoCatalogAction} from './nango-tools.mjs';
 import {scanNango,reconcile} from './nango-audit.mjs';
-import {scanComposio,reconcileComposio,composioAccounts,openComposio,completeComposio,discoverComposio,executeComposio,composioPayload,providerFailure,isSpreadsheetRead,readGroundedSpreadsheet,fixedDocsTool} from './composio.mjs';
+import {scanComposio,reconcileComposio,composioAccounts,openComposio,completeComposio,discoverComposio,executeComposio,composioPayload,providerFailure,isSpreadsheetRead,readGroundedSpreadsheet,fixedDocsTool,fixedDriveSearch} from './composio.mjs';
 import {randomToken,hashValue,same,authorizationUrl,exchangeGoogleCode} from './auth.mjs';
 const dir=path.dirname(fileURLToPath(import.meta.url));
 const env=process.env;
@@ -502,7 +503,17 @@ async function nativeDocSearch(s,r,step,a,c){
  }
  if(!params?.query){step.inputDraft={query:''};throw executionError('grounding_required',{detail:'Enter the title of the document you want AURA to find.'})}
  step.documentSearch=params;save(s);
- const request=async exact=>fileProxy(s,c,'https://www.googleapis.com/drive/v3/files?'+new URLSearchParams({q:driveQuery(params.query,exact),pageSize:'25',fields:'nextPageToken,files(id,name,mimeType,webViewLink)',supportsAllDrives:'true',includeItemsFromAllDrives:'true'}),'GET');
+ const request=async exact=>{
+  const q=driveQuery(params.query,exact);
+  if(c.provider==='composio'){
+   try{
+    const result=await fixedDriveSearch(cp,enduser(s),c,q,params.query);
+    function unwrap(v,d=0){if(!v||typeof v!=='object'||d>7)return null;if(Array.isArray(v.files))return v;for(const x of Object.values(v)){const h=unwrap(x,d+1);if(h)return h}return null}
+    const data=unwrap(result);if(data)return data;throw executionError('unconfirmed');
+   }catch(e){if(!['schema_changed','unconfirmed'].includes(classifyFailure(e).failureKind))throw e}
+  }
+  return fileProxy(s,c,'https://www.googleapis.com/drive/v3/files?'+new URLSearchParams({q,pageSize:'25',fields:'nextPageToken,files(id,name,mimeType,webViewLink)',supportsAllDrives:'true',includeItemsFromAllDrives:'true'}),'GET')
+ };
  let response=await request(params.exact);if(!Array.isArray(response.files??response.data?.files))throw executionError('unconfirmed');
  let files=response.files??response.data.files;
  if(!files.length&&params.exact){response=await request(false);files=response.files??response.data?.files;if(!Array.isArray(files))throw executionError('unconfirmed')}
@@ -579,6 +590,10 @@ async function discover(s,goal,accounts,preferred=[],inferred=[]){
   for(const item of rankActions(matches,goal))registry[item.op]=item;
   if(!matches.length)warnings.push('No compatible registered actions found for '+a.name+'.');
  }catch(err){warnings.push('Pipedream action discovery unavailable for '+a.name+'.')}}));
+ for(const c of accounts.filter(c=>c.provider==='nango'&&c.providerSlug==='canva'&&wantedAccount(c))){
+  const op='native-canva:find:'+fingerprint([c.provider,c.configKey]).slice(0,24);
+  registry[op]={op,key:'CANVA_FIND_EXISTING_DESIGN',nativeKind:'canva_find',slug:'canva',configKey:c.configKey,provider:c.provider,tool:'Canva',title:'Find existing Canva design by title',description:'Read-only exact title lookup and verified edit link; no new design or modification.',write:false,type:'dynamic',fields:[{name:'title',label:'Design title',type:'string',required:true}],schema:{type:'object',properties:{title:{type:'string'}},required:['title']}};
+ }
  registerDocumentRoutes(registry,accounts);return {registry,warnings,apps:[...selected.values()]};
 }
 async function runPDAction(s,a,params,account){
@@ -1050,6 +1065,15 @@ async function verifySavedArtifacts(s,r,stepId){
 async function prepare(s,r,step){
  const context=contextFor(r);
  let action=operation(step.op,r.registry);if(!action)throw Error('Action is not registered.');let c=null;if(r.live&&action.slug){c=await connectionFor(s,action.slug,step.provider,step.connectionId,action.type==='dynamic',action.configKey);step.provider=c.provider;step.connectionId=c.id;step.connectionRequired=false;step.accountSelectionRequired=false;event(s,r,'Verified connection for '+action.tool);}
+ if(r.live&&c&&action.nativeKind==='canva_find'){
+  let title=step.suppliedParameters?.title;
+  if(!title){const x=await astra(s,'Extract the exact existing Canva design title explicitly stated in the request. Return {"title":"exact title"} or an empty title. Never invent one.',{goal:r.prompt,step:step.instruction});title=typeof x.title==='string'?x.title.trim():'';if(!title||title.length>150||!(r.prompt+' '+step.instruction).toLowerCase().includes(title.toLowerCase()))throw executionError('grounding_required',{detail:'Enter the exact Canva design title.'})}
+  const result=await proxy(s,c,'https://api.canva.com/rest/v1/designs?'+new URLSearchParams({query:title,ownership:'owned'}),'GET');
+  function list(v,d=0){if(!v||typeof v!=='object'||d>6)return null;if(Array.isArray(v.items))return v;for(const x of Object.values(v)){const h=list(x,d+1);if(h)return h}return null}
+  const x=list(result),matches=x?.items.filter(v=>resourceId(v.id)&&v.title===title)||[];
+  if(matches.length!==1||x.continuation||x.continuation_token)throw executionError('grounding_required',{detail:'Canva did not return one unique matching design. Check its exact title.'});
+  const d=providerCanva(matches[0],matches[0].id);return canvaOutput(d,null,c.provider);
+ }
  if(r.live&&c&&action.nativeKind==='docs_search')return nativeDocSearch(s,r,step,action,c);
  if(r.live&&c&&action.nativeKind==='docs_read')return nativeDocRead(s,r,step,c);
  if(r.live&&c&&action.nativeKind==='docs_create'){const draft=await astra(s,'Prepare the complete Google Docs document to be created. Return {"parameters":{"title":"real title","body":"actual complete document text"}}. Use only the verified previous results or facts supplied by the user. Do not return placeholders, invented facts, URLs or API fields. Nothing has been created yet.',{goal:r.prompt,instruction:step.instruction,previous:context});return validateDocumentDraft(draft.parameters)}
@@ -1580,7 +1604,7 @@ const server=http.createServer(async(req,res)=>{
     return json(res,200,publicRun(r,s));
    }finally{busy.delete(r.id);save(s)}
   }
-  const artifactMatch=p.match(/^\/api\/runs\/([\w-]+)\/(verify-artifacts|artifact-continue|artifact-edit|artifact-revise|artifact-canva-revise|artifact-canva-save|artifact-thumbnail)$/);
+  const artifactMatch=p.match(/^\/api\/runs\/([\w-]+)\/(verify-artifacts|artifact-continue|artifact-edit|artifact-revise|artifact-canva-revise|artifact-canva-save|artifact-canva-open-original|artifact-canva-revise-original|artifact-canva-save-original|artifact-canva-connect-editor|artifact-thumbnail)$/);
   if(artifactMatch){
    if(!session.authenticated||!s.live)return json(res,401,{error:'Sign in to your workspace.'});
    const r=runFor(s,artifactMatch[1]),cmd=artifactMatch[2];if(!r.live)throw Error('Live workflow required.');
@@ -1608,6 +1632,42 @@ const server=http.createServer(async(req,res)=>{
      if(r.status!=='artifact_review'||r.artifactReviewStepId!==step.id)throw Error('This review is no longer active.');
      await verifySavedArtifacts(s,r,step.id);if(step.artifactCheck?.state!=='verified')throw Error('Could not verify the saved artifact. Refresh it or open the original app.');
      delete r.artifactReviewStepId;r.status='running';event(s,r,'Actual artifact verified and review completed.','success');busy.delete(r.id);advance(s,r);return json(res,200,publicRun(r,s));
+    }
+    if(['artifact-canva-open-original','artifact-canva-revise-original','artifact-canva-save-original','artifact-canva-connect-editor'].includes(cmd)){
+     const id=resourceId(step.output?.data?.design?.id);
+     if(!id||step.output?.artifact?.kind!=='presentation'||step.output.verificationLevel!=='readback')throw Error('Choose a verified saved Canva design.');
+     const original=await artifactAccount(s,r,step,'canva');
+     await readSavedCanva(s,original,id,step.output.artifact.link);
+     const editorAccounts=(await connections(s)).list.filter(c=>c.provider==='nango'&&['canva-mcp','canva-connect-mcp'].includes(c.providerSlug));
+     if(cmd==='artifact-canva-connect-editor'){
+      if(editorAccounts.length)throw Error('Canva editing is already connected. Open the editor again.');
+      const integration=(await nangoIntegrations()).find(x=>x.provider==='canva-connect-mcp')||(await nangoIntegrations()).find(x=>x.provider==='canva-mcp');
+      if(!integration)throw Error('Canva editing authorization is not configured yet.');
+      reserveConnect(s.id);let d;
+      try{d=await ng('/connect/sessions',{method:'POST',body:JSON.stringify({tags:{end_user_id:enduser(s)},allowed_integrations:[integration.key]})})}catch(e){if(e.providerCode==='resource_capped')throw Error('New Canva editing connections are not currently available. Your saved design remains unchanged; open it in Canva to edit.');throw e}
+      const link=new URL(d.data?.connect_link||d.connect_link);if(link.protocol!=='https:'||!(link.hostname==='nango.dev'||link.hostname.endsWith('.nango.dev')))throw Error('Unexpected authorization URL.');
+      return json(res,200,{url:link.href});
+     }
+     if(!editorAccounts.length)return json(res,409,{error:'Canva editing needs a separate account authorization. Your original design remains unchanged.',connectEditor:true});
+     if(editorAccounts.length!==1)throw Error('Multiple Canva editing accounts are connected. Choose the original in Canva.');
+     const c=editorAccounts[0],call=await createCanvaEditorClient({account:c,apiKey:env.NANGO_API_KEY});
+     if(cmd==='artifact-canva-open-original'){
+      const d=await readCanvaEditable(call,id);step.canvaEditorSnapshot={designId:id,connectionId:c.id,revision:d.revision,fields:d.fields,at:Date.now()};
+      // A new verified editable snapshot reconciles a previous uncertain save without replaying it.
+      if(step.canvaEditorIntent?.state==='uncertain'||step.canvaEditorIntent?.state==='dispatching')step.canvaEditorIntent.state='checked';
+      save(s);return json(res,200,d);
+     }
+     const snapshot=step.canvaEditorSnapshot;
+     if(!snapshot||snapshot.designId!==id||snapshot.connectionId!==c.id||snapshot.revision!==b.revision||Date.now()-snapshot.at>30*60*1000)throw Error('Refresh the original design before editing.');
+     const fields=validatedTextEdits(snapshot.fields,b.fields);
+     if(cmd==='artifact-canva-revise-original'){
+      if(typeof b.instruction!=='string'||!b.instruction.trim()||b.instruction.length>1500)throw Error('Describe the change.');
+      const ans=await astra(s,'Revise the actual existing Canva text elements, not a duplicate design. Return {"fields":[{"id":"unchanged id","page":1,"text":"revised text"}]}. Keep every element ID, page, order and unchanged text unless the user asks to edit it. Never invent facts or save anything.',{fields,instruction:b.instruction});
+      return json(res,200,{fields:validatedTextEdits(snapshot.fields,ans.fields),revision:snapshot.revision});
+     }
+     if(['dispatching','uncertain'].includes(step.canvaEditorIntent?.state))throw Error('A previous save needs verification. Reopen the original before attempting another edit.');
+     const result=await saveCanvaEditable(call,id,snapshot.revision,fields,state=>{step.canvaEditorIntent={state,designId:id,at:Date.now()};save(s)});
+     const actual=await readSavedCanva(s,original,id,step.output.artifact.link);step.output=canvaOutput(actual,null,original.provider);step.artifactCheck={state:'verified',at:now()};delete step.canvaEditorSnapshot;event(s,r,'Confirmed changes on the original Canva design.','success');return json(res,200,publicRun(r,s));
     }
     if(cmd==='artifact-canva-revise'||cmd==='artifact-canva-save'){
      if(step.output?.artifact?.kind!=='presentation'||step.output?.verificationLevel!=='readback'||!step.output?.artifact?.draft)throw Error('This design has no AURA-authored slide draft. Open it in Canva.');
