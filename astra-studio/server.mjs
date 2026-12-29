@@ -1,4 +1,4 @@
-import {boundedResponse,materializeSourcePdf,extractSourcePdf,sourceTextChunks,pdfReadIntent,localPageOcr} from './source-reader.mjs';
+import {boundedResponse,materializeSourcePdf,extractSourcePdf,sourceTextChunks,pdfReadIntent,localPageOcr,sourceDescriptorShape} from './source-reader.mjs';
 import {googleDocId,canvaId,resourceId,readDoc,readCanva,providerCanva,ownedCanvaMatch,canvaOwnedCandidates,completeCanvaListing,canvaReuseCandidate,canvaLink,docOutput,canvaOutput,validateDocumentDraft,matchesContent,createVerifiedDoc,editVerifiedDoc} from './artifact-verification.mjs';
 import {simpleGmailSend,selfEmailRequested,readIntent,documentIntent,internalTransport,unsafeReadWrite,matchingRead,needsDraftRepair,attachmentGoal,emailClaims,documentTitleHint,driveQuery} from './workflow-intent.mjs';
 import {attachmentRequested,emailSend,emailReviewIntent,explicitDraftOnly,pdfExport,storePdf,loadPdf,exportCanvaPdf,gmailMime,confirmedMessage,verifyGmailFiles} from './file-handoff.mjs';
@@ -672,7 +672,7 @@ async function readDrivePdf(s,r,step,c,id){
  if(!resourceId(id)||!matchSlug(c,'google_drive'))throw executionError('grounding_required');let file;
  if(c.provider==='composio'){
   for(const direct of [false,true]){
-   try{file=await materializeSourcePdf(await registeredDriveSource(s,c,'GOOGLEDRIVE_DOWNLOAD_FILE',id,direct));break}catch(e){const f=classifyFailure(e);console.info(JSON.stringify({event:'source_download_route_failed',route:direct?'direct_tool':'session_tool',category:f.failureKind,status:f.providerStatus||null}));if(['quota','rate_limit','invalid_input','transient'].includes(f.failureKind))throw f;event(s,r,direct?'The alternate download returned no usable file. Trying the authorized Drive file-content route.':'The first download returned no usable file. Trying another account-bound download.','recovery')}
+   let raw;try{raw=await registeredDriveSource(s,c,'GOOGLEDRIVE_DOWNLOAD_FILE',id,direct);file=await materializeSourcePdf(raw);break}catch(e){const f=classifyFailure(e);console.info(JSON.stringify({event:'source_download_route_failed',route:direct?'direct_tool':'session_tool',category:f.failureKind,status:f.providerStatus||null,shape:sourceDescriptorShape(raw)}));if(['quota','rate_limit','invalid_input','transient'].includes(f.failureKind))throw f;event(s,r,direct?'The alternate download returned no usable file. Trying the authorized Drive file-content route.':'The first download returned no usable file. Trying another account-bound download.','recovery')}
   }
  }
  if(!file)file=await materializeSourcePdf(await drivePdfProxy(s,c,id));

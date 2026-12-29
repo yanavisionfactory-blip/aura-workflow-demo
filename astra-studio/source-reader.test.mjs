@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {materializeSourcePdf,extractSourcePdf,sourceTextChunks,pdfReadIntent,signedStorageUrl} from './source-reader.mjs';
+import {materializeSourcePdf,extractSourcePdf,sourceTextChunks,pdfReadIntent,signedStorageUrl,sourceDescriptorShape} from './source-reader.mjs';
 import {providerDocument,docOutput} from './artifact-verification.mjs';
 import {documentIntent} from './workflow-intent.mjs';
 function pdfFixture(lines){
@@ -27,6 +27,10 @@ test('metadata alone, arbitrary URLs and corrupt file bytes fail closed',async()
  await assert.rejects(materializeSourcePdf(meta,()=>{throw Error('must not fetch metadata link')}),/metadata/);
  assert.equal(signedStorageUrl('https://attacker.example/a?X-Amz-Signature=abc'),null);assert.equal(signedStorageUrl('https://bucket.s3.amazonaws.com/no-signature'),null);
  await assert.rejects(materializeSourcePdf({file:{name:'QA.pdf',mimetype:'application/pdf',s3url:'https://bucket.s3.amazonaws.com/qa?X-Amz-Signature=z'}},()=>new Response('not a file')),/not a complete/);
+});
+test('source diagnostics report shape without source values or URLs',()=>{
+ const shape=JSON.stringify(sourceDescriptorShape({data:{downloaded_file_content:{filename:'private-name.pdf',s3url:'https://bucket.s3.amazonaws.com/secret-file?X-Amz-Signature=secret-signature'}}}));
+ assert.match(shape,/downloaded_file_content/);assert.match(shape,/signed=true/);assert.doesNotMatch(shape,/private-name|secret-file|secret-signature|bucket\.s3/);
 });
 test('scanned PDF requires actual OCR result rather than pretend success',async()=>{
  const scan=pdfFixture([]);let calls=0;

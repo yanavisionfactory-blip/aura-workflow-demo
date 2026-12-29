@@ -48,6 +48,17 @@ export async function materializeSourcePdf(result,download=fetch){
  if(bytes.length>MAX_BYTES||!isPdf(bytes))throw bad('The returned file is not a complete, readable PDF.');
  return {bytes,name:ref.name};
 }
+// Metadata-only diagnostics: no data values, file names, signed URL or raw
+// provider errors are ever written into operational logs.
+export function sourceDescriptorShape(value){
+ const found=[];const allowed=new Set(['data','result','response','file','downloaded_file','downloaded_file_content','downloadedFile','output','content','body','structuredContent','text','files','returnValue','s3url','s3_url','download_url','downloadUrl','name','filename','file_name','mimetype','mime_type','mimeType','content_type','base64','b64_string','content_base64','file_content','type','url','file_id','id','size','successful','error','status','message']);
+ function walk(v,p='',depth=0){if(depth>7||found.length>45||v===null||v===undefined)return;
+  if(Array.isArray(v)){found.push(p+':array:'+v.length);if(v.length)walk(v[0],p+'.item',depth+1);return}
+  if(typeof v==='object'){const keys=Object.keys(v);found.push(p+':object:'+keys.length+':'+keys.filter(k=>allowed.has(k)).join(','));for(const k of keys.filter(k=>allowed.has(k)))walk(v[k],p+'.'+k,depth+1);return}
+  if(typeof v==='string'){if(/^(?:https?):\/\//.test(v)){try{const u=new URL(v);const host=u.hostname;const zone=host.endsWith('.r2.cloudflarestorage.com')?'r2':host.endsWith('.amazonaws.com')?'s3':host.endsWith('.googleapis.com')?'google':host.endsWith('.composio.dev')?'composio':'other';found.push(p+':url:'+zone+':signed='+!!(u.searchParams.get('X-Amz-Signature')||u.searchParams.get('Signature'))+':allowed='+!!signedStorageUrl(v))}catch{};return}found.push(p+':string:'+v.length);if(/^[\s]*[\[{]/.test(v)&&v.length<500000){try{walk(JSON.parse(v),p+'.json',depth+1)}catch{}}}
+ }
+ walk(value,'root');return found;
+}
 // OCR a rendered page locally without exposing the file to another provider.
 // If the binary is unavailable or produces no text, the caller can invoke
 // AURA's existing model on this one page; no arbitrary commands or paths.
