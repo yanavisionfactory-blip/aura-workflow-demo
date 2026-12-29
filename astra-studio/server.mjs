@@ -1926,6 +1926,20 @@ const server=http.createServer(async(req,res)=>{
    }
    if(cmd==='retry'){
     if(b.stepId!==step.id||step.status!=='blocked'||step.write&&step.preview)throw Error('Only blocked preparation or read steps can be retried; verify uncertain writes.');
+    // A PDF export cannot recover by repeating a read without its prerequisite.
+    // Explicit Resume restores a skipped Canva creation, never blindly repeats
+    // an uncertain mutation or substitutes a slide from an unrelated run.
+    if(r.live&&pdfExport(operation(step.op,r.registry),step,r.prompt)){
+     const earlier=r.steps.slice(0,r.steps.indexOf(step)),saved=earlier.filter(x=>x.status==='completed'&&x.output?.verified&&x.output?.artifact?.kind==='presentation'),skipped=earlier.filter(x=>x.status==='skipped'&&operation(x.op,r.registry)?.reviewKind==='presentation');
+     if(!saved.length&&skipped.length===1&&!busy.has(r.id)){
+      const prior=skipped[0];step.status='pending';delete step.error;delete step.failureKind;delete step.readCheckpoint;delete prior.output;
+      if(prior.writeIntent&&['dispatched','uncertain'].includes(prior.writeIntent.state)){
+       prior.status='uncertain';prior.writeIntent.state='uncertain';prior.artifactRecoveryAttempts=0;prior.artifactRecoveryAfter=Date.now();delete prior.canvaRetryEligible;delete prior.artifactRecoveryVersion;r.status='blocked';
+       event(s,r,'Restoring the skipped presentation. AURA will check the original Canva account without creating another design.','recovery');recover(s,r);
+      }else{delete prior.writeIntent;delete prior.writeResource;delete prior.preview;delete prior.error;prior.status='pending';r.status='running';event(s,r,'Restoring the skipped presentation for a new review before exporting.','recovery');advance(s,r)}
+      return json(res,200,publicRun(r,s));
+     }
+    }
     // Rebinding is explicit and constrained to the same registered app route.
     if(typeof b.payload?.connectionId==='string'){
      const a=operation(step.op,r.registry);if(!a?.slug)throw Error('This step has no connected app.');
