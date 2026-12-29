@@ -769,3 +769,44 @@ test('Universal review renderer presents human-readable typed controls, spreadsh
  const unsupported={type:'dynamic',provider:'pipedream',title:'Upload file',key:'upload_file',fields:[{name:'file_content',type:'string',required:true}]};
  assert.ok(!context.reviewGeneric({review:reviewContract(unsupported)},{file_content:'RAW_BINARY_DATA'}).includes('RAW_BINARY_DATA'));
 });
+
+test('Recovery scheduling honors daily reset, provider backoff and bounded attempts without replaying confirmed checkpoints',async()=>{
+ const {executionError,classifyFailure,recoverySchedule,resumeCheckpoint}=await import('./execution-engine.mjs');
+ const now=Date.UTC(2026,11,29,3,0),reset=Date.UTC(2026,11,30,0,0)+1000;
+ const q=executionError('quota',{scope:'user_model',retryAt:reset});
+ assert.equal(classifyFailure(q).scope,'user_model');
+ const recovery=recoverySchedule(q,null,now);assert.equal(recovery.retryAt,reset);assert.equal(recovery.attempts,1);
+ const rate=recoverySchedule(executionError('rate_limit',{retryAfter:120}),null,now);assert.equal(rate.retryAt,now+120000);
+ assert.equal(recoverySchedule(executionError('authorization'),null,now),null);
+ assert.equal(recoverySchedule(q,{attempts:6,startedAt:now},now),null);
+ const confirmed={phase:'confirmed',data:{id:'real'}};resumeCheckpoint(confirmed);assert.deepEqual(confirmed,{phase:'confirmed',data:{id:'real'}});
+ const pending={phase:'failed',calls:4,params:{id:'real'},transients:2,prepareAttempts:3};resumeCheckpoint(pending);assert.equal(pending.calls,0);assert.deepEqual(pending.params,{id:'real'});
+});
+test('Grounded handoff binds exact verified same-account IDs and requested PDF format, not ambiguous or foreign resources',async()=>{
+ const {groundedHandoff}=await import('./execution-engine.mjs');
+ const action={key:'create-design-export-job',write:true,fields:[{name:'designId',required:true},{name:'format',required:true}],schema:{properties:{format:{oneOf:[{type:'object',required:['type'],properties:{type:{const:'pdf'}}},{type:'object',required:['type'],properties:{type:{const:'png'}}}]}}}};
+ const step={slug:'canva',provider:'nango',connectionId:'owner'};
+ const prior={...step,status:'completed',output:{verified:true,data:{design:{id:'real-design'}}}};
+ assert.deepEqual(groundedHandoff(action,[prior],step,'Export design as PDF'),{designId:'real-design',format:{type:'pdf'}});
+ assert.equal(groundedHandoff(action,[{...prior,connectionId:'other'}],step,'Export as PDF'),null);
+ assert.equal(groundedHandoff(action,[prior,{...prior,output:{verified:true,data:{design:{id:'different'}}}}],step,'Export PDF'),null);
+ assert.equal(groundedHandoff(action,[prior],step,'Export PNG'),null);
+ assert.equal(groundedHandoff({...action,key:'delete-design'},[prior],step,'Delete design'),null);
+});
+test('Durable scheduled workflow resumes after service restart without browser polling or replaying completed steps',async()=>{
+ const crypto=await import('node:crypto');const data=await mkdtemp(path.join(os.tmpdir(),'astra-recovery-test-')),id=crypto.randomUUID(),rid=crypto.randomUUID();
+ const at=new Date().toISOString();
+ const run={id:rid,name:'Resume after wait',prompt:'Prepare a report',live:false,status:'waiting',createdAt:at,updatedAt:at,registry:{},log:[],steps:[
+  {id:'1',op:'astra.compose',status:'completed',title:'Already completed',type:'document',tool:'AURA',write:false,output:{body:'Original saved result'}},
+  {id:'2',op:'astra.analyze',status:'waiting',title:'Recover automatically',type:'document',tool:'AURA',write:false,recoveryState:{attempts:1,startedAt:Date.now(),retryAt:Date.now()+1500,kind:'rate_limit',scope:'app'}},
+  {id:'3',op:'gmail.send',status:'pending',title:'Email review',type:'email',tool:'Gmail',write:true}
+ ]};
+ const file=path.join(data,id+'.json');await writeFile(file,JSON.stringify({id,live:false,runs:[run],createdAt:at}));
+ const {proc}=await start(data,18991);
+ try{
+  let result;for(let i=0;i<60;i++){await wait(150);result=JSON.parse(await readFile(file,'utf8')).runs[0];if(result.status==='approval')break}
+  assert.equal(result.status,'approval');assert.equal(result.steps[0].output.body,'Original saved result');assert.equal(result.steps[1].status,'completed');assert.equal(result.steps[1].recovered,true);
+  assert.equal(result.steps[2].status,'approval');assert.equal(result.steps[2].writeIntent,undefined);assert.equal(result.steps[2].output,undefined);
+  assert.ok(result.log.some(x=>x.detail.includes('Automatically resuming')));assert.equal(result.log.filter(x=>x.detail==='Started: Already completed').length,0);
+ }finally{proc.kill();await wait(100);await rm(data,{recursive:true,force:true})}
+});

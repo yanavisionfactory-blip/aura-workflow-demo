@@ -3,6 +3,7 @@
 // supply only scoped, schema-validated operations. Never replay a mutation.
 import crypto from 'node:crypto';
 export const ENGINE_VERSION=2;
+export const RECOVERY_VERSION=1;
 const kinds=new Set(['invalid_range','invalid_input','authorization','not_found','rate_limit','transient','unknown','schema_changed','connection_required','account_selection','quota','unconfirmed','grounding_required','interrupted']);
 const message={
  invalid_range:'The requested spreadsheet range does not match the available worksheets.',
@@ -23,10 +24,10 @@ const message={
 const obj=x=>x&&typeof x==='object';
 const stable=x=>Array.isArray(x)?'['+x.map(stable).join(',')+']':obj(x)?'{'+Object.keys(x).sort().map(k=>JSON.stringify(k)+':'+stable(x[k])).join(',')+'}':JSON.stringify(x);
 export const fingerprint=x=>crypto.createHash('sha256').update(stable(x)||'null').digest('hex');
-export function executionError(kind,{status,detail,retryAfter}={}){
+export function executionError(kind,{status,detail,retryAfter,retryAt,scope}={}){
  const safe=kinds.has(kind)?kind:'unknown';
  // detail is for locally generated, allowlisted UI instructions only.
- return Object.assign(Error(detail||message[safe]),{failureKind:safe,providerStatus:status||undefined,retryAfter:Math.max(0,Math.min(60,Number(retryAfter)||0))});
+ return Object.assign(Error(detail||message[safe]),{failureKind:safe,providerStatus:status||undefined,retryAfter:Math.max(0,Math.min(86400,Number(retryAfter)||0)),retryAt:Number.isFinite(retryAt)?retryAt:undefined,scope:['user_model','global_model','model_billing','model_rate','app'].includes(scope)?scope:undefined,safeDetail:!!detail});
 }
 function diagnostic(value){
  // Traverse only response-envelope error fields, never arbitrary business records.
@@ -45,7 +46,7 @@ function diagnostic(value){
  visit(value);return {raw:chunks.join(' '),codes};
 }
 export function classifyFailure(error){
- if(kinds.has(error?.failureKind))return executionError(error.failureKind,{status:error.providerStatus,detail:error.safeDetail===true?error.message:undefined,retryAfter:error.retryAfter});
+ if(kinds.has(error?.failureKind))return executionError(error.failureKind,{status:error.providerStatus,detail:error.safeDetail===true?error.message:undefined,retryAfter:error.retryAfter,retryAt:error.retryAt,scope:error.scope});
  const {raw,codes}=diagnostic(error);const explicit=Number(error?.providerStatus||error?.status_code||error?.statusCode||error?.status);
  const code=explicit>=400&&explicit<=599?explicit:codes[0]||Number(raw.match(/\b(400|401|403|404|408|409|422|429|5\d\d)\s*(?:Client|Server|Bad|Unauthorized|Forbidden|Not Found|Too Many|\))/i)?.[1])||0;
  let kind='unknown';
@@ -61,7 +62,7 @@ export function classifyFailure(error){
  else if(code===400||code===422||/invalid.argument|invalid.input|invalid.param|validation error|unknown action parameter|complete .+\.|must be |does not match an allowed schema|required field|is required|expected (?:text|a list|integer|number)|has an invalid|not valid|malformed/i.test(raw))kind='invalid_input';
  else if(/will not guess|could not verify the requested resource|choose the exact spreadsheet|requested worksheet does not exist/i.test(raw))kind='grounding_required';
  else if(/did not (?:return|confirm)|no tool result|no response|unconfirmed/i.test(raw))kind='unconfirmed';
- return executionError(kind,{status:code,retryAfter:error?.retryAfter});
+ return executionError(kind,{status:code,retryAfter:error?.retryAfter,retryAt:error?.retryAt,scope:error?.scope});
 }
 export function failureEnvelope(value,depth=0){
  if(depth>5||!obj(value)||Array.isArray(value))return null;
@@ -168,6 +169,68 @@ export function createExecutionQueue({concurrency=4,onError=()=>{}}={}){
  }
  return {enqueue(id,owner,run){if(known.has(id))return false;known.add(id);pending.push({id,owner,run});drain();return true},has:id=>known.has(id),stats:()=>({active:active.size,pending:pending.length,concurrency})};
 }
+
+// Automatic retries are deliberately finite; no provider calls are replayed
+// if an external mutation might have been sent. Persist this schedule before
+// returning the worker slot, so sleeping jobs never occupy the work queue.
+export function recoverySchedule(error,previous,now=Date.now()){
+ const f=classifyFailure(error);
+ if(!['quota','rate_limit','transient','unconfirmed'].includes(f.failureKind))return null;
+ const attempts=(previous?.attempts||0)+1,startedAt=previous?.startedAt||now;
+ const daily=['user_model','global_model'].includes(f.scope);
+ const delay=f.failureKind==='quota'?[900000,1800000,3600000,7200000,14400000,21600000][attempts-1]:[15000,60000,180000,600000,1800000,3600000][attempts-1];
+ if(!delay||now-startedAt>48*3600000)return null;
+ const retryAt=Math.max(now+delay,now+1000*(f.retryAfter||0),f.retryAt||0);
+ if(retryAt-startedAt>48*3600000)return null;
+ return {attempts,startedAt,retryAt,kind:f.failureKind,scope:f.scope||'app',reason:daily?'The daily execution allowance will reset. AURA will resume this step automatically.':f.scope==='model_billing'?'Execution capacity is temporarily unavailable. AURA will check again automatically.':'The app or execution service is temporarily unavailable. AURA will retry automatically.'};
+}
+// Reset the short retry window only, preserving validated payload, resource
+// lookup and confirmed data. Called exclusively for non-dispatched work.
+export function resumeCheckpoint(state){
+ if(!state||state.phase==='confirmed')return;
+ state.calls=0;state.transients=0;state.prepareAttempts=0;delete state.nextAt;
+}
+// Model-free handoffs use one unambiguous resource ID from prior verified
+// results for the same account. Never guess from arbitrary strings or infer a
+// resource type from a naked id. Only exact, explicitly requested formats.
+export function groundedHandoff(action,steps,current,instruction){
+ const key=String(action.key||'').toLowerCase();
+ if(!/(?:^|[-_])(?:get|retrieve|fetch|export|download)(?:[-_]|$)/.test(key)||action.write&&(!/(?:^|[-_])export(?:[-_]|$)/.test(key)||/(?:send|publish|delete|update|share|upload)/.test(key)))return null;
+ const same=steps.filter(s=>s.status==='completed'&&s.output?.verified===true&&s.slug===current.slug&&s.provider===current.provider&&s.connectionId&&s.connectionId===current.connectionId);
+ const normalize=k=>String(k).replace(/[^a-z0-9]/gi,'').toLowerCase();
+ const vals=new Map();function add(k,v){if(!['string','number'].includes(typeof v)||!String(v).trim())return;const n=normalize(k);if(!vals.has(n))vals.set(n,new Set());vals.get(n).add(v)}
+ function walk(v,parent='',depth=0){if(!v||typeof v!=='object'||depth>6)return;if(Array.isArray(v)){for(const item of v.slice(0,50))walk(item,parent.replace(/s$/,''),depth+1);return}for(const [k,x] of Object.entries(v).slice(0,100)){if(normalize(k)==='id'&&parent)add(parent+'Id',x);else if(resourceField(k)&&normalize(k)!=='id')add(k,x);if(typeof x==='object')walk(x,k,depth+1)}}
+ for(const s of same)walk(s.output.data);
+ const props=action.schema?.properties||{},p={};let bound=0;
+ // A number of connectors wrap public inputs in a typed input object.
+ // Traverse only named schema fields. Missing required or unknown meaningful
+ // fields fall back to normal planning, rather than guessing their values.
+ function bind(name,schema,required,options=[],depth=0){
+  if(depth>4)return {ok:false};
+  const n=normalize(name),found=vals.get(n);
+  if(resourceField(name)&&n!=='id'&&found?.size===1){bound++;return {ok:true,value:[...found][0]}}
+  if(['format','fileformat','exportformat','filetype','mimetype'].includes(n)&&/\bPDF\b/i.test(instruction)){
+   const opts=schema?.enum||options?.map(x=>x.value)||[],pdf=opts.find(x=>typeof x==='string'&&x.toLowerCase()==='pdf');
+   if(pdf!==undefined)return {ok:true,value:pdf};
+   const variants=schema?.oneOf||schema?.anyOf||[schema];
+   const typed=variants.filter(v=>v?.properties?.type&&(v.properties.type.const==='pdf'||v.properties.type.enum?.includes('pdf'))&&(v.required||[]).every(x=>x==='type'));
+   if(typed.length===1)return {ok:true,value:{type:'pdf'}};
+   // Explicit PDF must never be silently dropped in favor of a default.
+   return {ok:false};
+  }
+  if(n==='input'&&schema?.properties){
+   const nested={};for(const [k,v] of Object.entries(schema.properties)){const r=bind(k,v,(schema.required||[]).includes(k),[],depth+1);if(!r.ok)return r;if(Object.hasOwn(r,'value'))nested[k]=r.value}
+   return {ok:true,value:nested};
+  }
+  if((n==='goal'||n==='intent')&&action.provider==='nango'&&action.fields?.some(f=>f.name==='input'&&f.type==='object'))return {ok:true}; // server supplies internal metadata
+  if(required)return {ok:false};
+  return {ok:true};
+ }
+ for(const f of action.fields||[]){const r=bind(f.name,props[f.name],f.required,f.options);if(!r.ok)return null;if(Object.hasOwn(r,'value'))p[f.name]=r.value}
+
+ return bound?p:null;
+}
+
 export function makeWriteIntent({runId,step,action,account,payload,now=Date.now()}){
  return {version:2,runId,stepId:step.id,op:action.op||step.op,account:account?{provider:account.provider,id:account.id,configKey:account.configKey,providerSlug:account.providerSlug}:null,hash:fingerprint(payload),approvedAt:now,state:'queued',id:crypto.randomUUID()};
 }

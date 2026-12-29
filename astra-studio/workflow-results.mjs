@@ -47,7 +47,7 @@ export function publicRun(run){
  return {...run,...(privacy&&Array.isArray(run.log)?{log:run.log.map(x=>({...x,detail:redact(x.detail,values)}))}:{}),privateSummary:privacy,steps:steps.map(s=>{
   // Never send raw data, receipt IDs, model-added fields or previous action
   // parameters after completion. Keep pending previews editable and exact.
-  const {output,preview,inputDraft,suppliedParameters,readCheckpoint,writeIntent,reviewSource,...rest}=s;
+  const {output,preview,inputDraft,suppliedParameters,readCheckpoint,writeIntent,reviewSource,recoveryState,contractRefreshAttempted,formatRepairAttempted,legacyRecoveryMigrated,...rest}=s;
   const pendingPreview=!run.live||s.status==='approval'||s.status==='executing';
   const spec=run.registry?.[s.op];
   const repair=pendingPreview&&s.status==='approval'&&spec?.provider==='nango'&&spec.slug==='canva'&&spec.key==='create-design'&&!spec.reviewKind&&presentationRequested(run.prompt+' '+s.title);
@@ -57,7 +57,7 @@ export function publicRun(run){
   const hidden=contract?.hidden||[];
   const reviewPreview=reviewPayload(preview,hidden);
   const clean=privacy?(v=>redact(v,values)):text;
-  const displayed= { ...rest,...(privacy&&rest.error?{error:redact(rest.error,values)}:{}),preview:pendingPreview?(repair?{}:preview?reviewPreview:null):null,...(repair?{reviewRepair:true}:{}),...(contract&&(s.status==='approval'||s.status==='executing'||s.status==='blocked'&&inputDraft||!run.live&&s.write)?{review:contract}:{}),...(hidden.length?{reviewHidden:hidden}:{}),...(pendingPreview&&reviewSource?{reviewSource:{title:clean(reviewSource.title),note:clean(reviewSource.note),excerpt:clean(reviewSource.excerpt)}}:{}),...(s.status==='blocked'&&inputDraft?{inputDraft:reviewPayload(inputDraft,hidden)}:{}),output:null};
+  const displayed= { ...rest,...(s.status==='waiting'&&recoveryState?{recovery:{attempt:recoveryState.attempts,retryAt:recoveryState.retryAt}}:{}),...(privacy&&rest.error?{error:redact(rest.error,values)}:{}),preview:pendingPreview?(repair?{}:preview?reviewPreview:null):null,...(repair?{reviewRepair:true}:{}),...(contract&&(s.status==='approval'||s.status==='executing'||s.status==='blocked'&&inputDraft||!run.live&&s.write)?{review:contract}:{}),...(hidden.length?{reviewHidden:hidden}:{}),...(pendingPreview&&reviewSource?{reviewSource:{title:clean(reviewSource.title),note:clean(reviewSource.note),excerpt:clean(reviewSource.excerpt)}}:{}),...(s.status==='blocked'&&inputDraft?{inputDraft:reviewPayload(inputDraft,hidden)}:{}),output:null};
   if(!output)return displayed;
   if(run.live&&external(s)){
    displayed.output=receipt(s);
