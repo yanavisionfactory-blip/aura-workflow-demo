@@ -1,6 +1,6 @@
 import {emailSend,attachmentRequested,pdfExport} from './file-handoff.mjs';
 import {reviewContract,reviewPayload,reviewedResult} from './review-contract.mjs';
-import {presentationRequested} from './presentation-draft.mjs';
+import {needsDraftRepair,attachmentGoal} from './workflow-intent.mjs';
 // Execution data belongs to the server-side workflow context, never to the
 // default result card or the browser response. Keep exact pending approvals
 // separately: the user must still see precisely what they are authorizing.
@@ -48,10 +48,10 @@ export function publicRun(run){
  return {...run,...(privacy&&Array.isArray(run.log)?{log:run.log.map(x=>({...x,detail:redact(x.detail,values)}))}:{}),privateSummary:privacy,steps:steps.map(s=>{
   // Never send raw data, receipt IDs, model-added fields or previous action
   // parameters after completion. Keep pending previews editable and exact.
-  const {output,preview,inputDraft,suppliedParameters,readCheckpoint,writeIntent,reviewSource,recoveryState,contractRefreshAttempted,formatRepairAttempted,legacyRecoveryMigrated,fileExportState,attachmentFiles,attachmentRepairRequested,...rest}=s;
+  const {output,preview,inputDraft,suppliedParameters,readCheckpoint,writeIntent,reviewSource,recoveryState,contractRefreshAttempted,formatRepairAttempted,legacyRecoveryMigrated,fileExportState,attachmentFiles,attachmentRepairRequested,documentSearch,documentOptions,...rest}=s;
   const pendingPreview=!run.live||s.status==='approval'||s.status==='executing';
   const spec=run.registry?.[s.op];
-  const repair=pendingPreview&&s.status==='approval'&&spec?.provider==='nango'&&spec.slug==='canva'&&spec.key==='create-design'&&!spec.reviewKind&&presentationRequested(run.prompt+' '+s.title);
+  const repair=needsDraftRepair(run,s,spec);
   const fallbackFields={email:['to','subject','body'],message:['channel','text'],event:['summary','start','end','description'],table:['spreadsheetId','range','rows']};
   const action=spec||{...s,title:s.title,fields:s.op==='gmail.label_create'?['name']:fallbackFields[s.type]};
   const contract=reviewContract(action,s);
@@ -59,15 +59,20 @@ export function publicRun(run){
   const reviewPreview=reviewPayload(preview,hidden);
   const clean=privacy?(v=>redact(v,values)):text;
   const download=(f,i)=>({name:f.name,mime:f.mime,size:f.size,download:'/api/runs/'+encodeURIComponent(run.id)+'/files/'+encodeURIComponent(s.id)+'/'+i});
-  const attachmentRepair=run.live&&s.status==='approval'&&spec?.slug==='gmail'&&emailSend(spec,s)&&spec.reviewKind!=='attached_email'&&attachmentRequested(run.prompt+' '+s.title+' '+s.instruction+' '+JSON.stringify(preview||{}));
-  const displayed= { ...rest,...(attachmentRepair?{attachmentRepair:true}:{}),...(pendingPreview&&attachmentFiles?.length?{attachments:attachmentFiles.map(download)}:{}),...(s.status==='waiting'&&recoveryState?{recovery:{attempt:recoveryState.attempts,retryAt:recoveryState.retryAt}}:{}),...(privacy&&rest.error?{error:redact(rest.error,values)}:{}),preview:pendingPreview?(repair?{}:preview?reviewPreview:null):null,...(repair?{reviewRepair:true}:{}),...(contract&&(s.status==='approval'||s.status==='executing'||s.status==='blocked'&&inputDraft||!run.live&&s.write)?{review:contract}:{}),...(hidden.length?{reviewHidden:hidden}:{}),...(pendingPreview&&reviewSource?{reviewSource:{title:clean(reviewSource.title),note:clean(reviewSource.note),excerpt:clean(reviewSource.excerpt)}}:{}),...(s.status==='blocked'&&inputDraft?{inputDraft:reviewPayload(inputDraft,hidden)}:{}),output:null};
+  const displayed= { ...rest,...(pendingPreview&&attachmentFiles?.length?{attachments:attachmentFiles.map(download)}:{}),...(s.status==='waiting'&&recoveryState?{recovery:{attempt:recoveryState.attempts,retryAt:recoveryState.retryAt}}:{}),...(privacy&&rest.error?{error:redact(rest.error,values)}:{}),preview:pendingPreview&&!repair&&preview?reviewPreview:null,...(repair?{preparingReview:true}:{}),...(contract&&(s.status==='approval'||s.status==='executing'||s.status==='blocked'&&inputDraft||!run.live&&s.write)?{review:contract}:{}),...(hidden.length?{reviewHidden:hidden}:{}),...(pendingPreview&&reviewSource?{reviewSource:{title:clean(reviewSource.title),note:clean(reviewSource.note),excerpt:clean(reviewSource.excerpt)}}:{}),...(s.status==='blocked'&&inputDraft?{inputDraft:reviewPayload(inputDraft,hidden)}:{}),output:null};
   if(!output)return displayed;
   if(run.live&&external(s)){
    displayed.output=receipt(s);
    if(!privacy&&run.live&&run.status==='completed'&&s.status==='completed'&&pdfExport(spec,s,run.prompt)&&output.artifact?.kind!=='pdf'){displayed.output.recoverPdf=true;displayed.output.summary='The previous export did not record a verified PDF. Recover the original presentation file without resending any email.'}
+   if(!privacy&&output.verified===true&&(output.artifact?.kind==='document_link'||spec?.slug==='googledocs')){
+    const doc=output.artifact?.kind==='document_link'?output.artifact.link:null;
+    const id=output.data?.documentId||output.data?.document_id||output.data?.data?.documentId||output.data?.result?.documentId;
+    const link=doc||((typeof id==='string'&&/^[a-zA-Z0-9_-]{10,200}$/.test(id))?'https://docs.google.com/document/d/'+id+'/edit':null);
+    if(typeof link==='string'&&/^https:\/\/docs\.google\.com\/document\/d\/[a-zA-Z0-9_-]+\//.test(link))displayed.output.artifact={kind:'document_link',link};
+   }
    if(!privacy&&output.verified===true&&output.artifact?.kind==='canva_link'){displayed.output.artifact={kind:'canva_link',link:output.artifact.link};displayed.output.summary='Existing presentation link verified.'}
    if(!privacy&&output.verified===true&&output.artifact?.kind==='pdf'){const {name,mime,size}=output.artifact.file;displayed.output.artifact={kind:'pdf',file:download({name,mime,size},0)};displayed.output.summary=output.recoveredAfterCompletion?'Original PDF recovered. No email was resent.':'PDF downloaded and verified.'}
-   if(!privacy&&s.status==='completed'&&emailSend(spec||s,s)&&attachmentRequested(run.prompt+' '+s.title)&&!output.attachments?.length)displayed.output.summary='The original email action was confirmed, but no verified attachment was recorded.';
+   if(!privacy&&s.status==='completed'&&emailSend(spec||s,s)&&attachmentGoal(run,s)&&!output.attachments?.length)displayed.output.summary='The original email action was confirmed, but no verified attachment was recorded.';
    if(!privacy&&output.verified===true&&output.attachments?.length){displayed.output.attachments=output.attachments.map(download);displayed.output.summary=output.attachmentConfirmed===true?'Gmail confirmed the message and the exact PDF attachment.':'Gmail accepted the message with the reviewed PDF; attachment readback was unavailable.'}
    // If the final operation itself fulfills a normal read request, show its
    // bounded generated answer (not the raw response). Privacy-explicit

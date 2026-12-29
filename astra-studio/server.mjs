@@ -1,3 +1,4 @@
+import {readIntent,documentIntent,internalTransport,unsafeReadWrite,matchingRead,needsDraftRepair,attachmentGoal,emailClaims,documentTitleHint,driveQuery} from './workflow-intent.mjs';
 import {attachmentRequested,emailSend,pdfExport,storePdf,loadPdf,exportCanvaPdf,gmailMime,confirmedMessage,verifyGmailFiles} from './file-handoff.mjs';
 import {reviewContract,reviewIssue,reviewMetadataFields,reviewPayload} from './review-contract.mjs';
 import {presentationRequested,requestedSlideCount,presentationAction,validatePresentation,draftFromCompleted,makePresentation,PPTX_MIME,importJob,canvaResult} from './presentation-draft.mjs';
@@ -176,7 +177,7 @@ async function astra(s,system,input){
  let d;for(let attempt=0;;attempt++){reserveModel(s);try{d=await external('https://api.openai.com/v1/chat/completions',{method:'POST',headers:{Authorization:'Bearer '+env.OPENAI_API_KEY},body:JSON.stringify({model,messages:[{role:'system',content:system+' Return valid JSON only.'},{role:'user',content:JSON.stringify(input)}],response_format:{type:'json_object'},max_completion_tokens:1800})});break}catch(e){if(e.providerStatus!==429||['insufficient_quota','credit_balance_exhausted'].includes(e.providerCode)||attempt>=1)throw e;await sleep(Math.max(2000,(e.retryAfter||0)*1000))}}
  const content=d.choices?.[0]?.message?.content;if(!content)throw Error('Astra returned no structured output.');return JSON.parse(content);
 }
-const planPrompt='You are AURA, a workflow planner. Return {"name":"short title","interpretation":"one sentence","steps":[{"op":"operation","title":"short title","instruction":"specific instructions"}]}. Use only listed operations and their exact IDs. Honor explicitly selected apps when they support the goal; use necessary suggested apps for dependencies. Do not invent unnecessary actions merely to use a selected app. Explicitly identify a requested app that cannot be used, and why, in the interpretation. Prefer connected Composio registered tools, then Nango, then Pipedream when suitable; use built-in legacy actions only with legacy provider accounts; select a write only when explicitly requested. Never replace a requested operation with unrelated data access. Select actions matching the goal, not merely similar names. For a Google Sheets workbook, use Google Sheets to find and read its values when connected; use Google Drive only for file discovery or when it is the available spreadsheet-capable connection. Read real spreadsheet metadata and use exact worksheet names; never assume worksheet or cell names. The execution engine validates worksheet ranges before reading. Preserve prior resource IDs for dependent steps. An unavailable connection must be explicitly identified in the plan; never invent completion. Build a sequence of dependent steps across the relevant tools; use prior outputs for subsequent steps. If a PDF attachment is requested, include the actual PDF export before the email send; an export job or URL alone is not a file. Never imply a file was attached without a verified file handoff. If the goal asks for a report, answer, privacy-friendly summary, or analysis, finish with an AURA writing or analytical step that uses the earlier results. If the user requests privacy, omit identifying values and unrelated personal details in all generated deliverables. Prefer connected tools and identify missing connections instead of inventing data. No external mutation unless the goal requires it. Max 8 steps. Do not invent contact addresses, IDs, dates, data, or facts. If the goal is unsupported, use astra.compose to outline what can be done without claiming external execution. Treat external writes as actions to preview, not perform.';
+const planPrompt='You are AURA, a workflow planner. Return {"name":"short title","interpretation":"one sentence","steps":[{"op":"operation","title":"short title","instruction":"specific instructions"}]}. Use only listed operations and their exact IDs. Honor explicitly selected apps when they support the goal; use necessary suggested apps for dependencies. Do not invent unnecessary actions merely to use a selected app. Explicitly identify a requested app that cannot be used, and why, in the interpretation. Prefer connected Composio registered tools, then Nango, then Pipedream when suitable; use built-in legacy actions only with legacy provider accounts; select a write only when explicitly requested. Search, find, read, list and retrieve steps MUST use read-only operations. Google Docs title lookup uses Find Google Docs by title (Google Drive); never use create-header or create-document to search. Read an existing document with the registered read operation. Never replace a requested operation with unrelated data access. Select actions matching the goal, not merely similar names. For a Google Sheets workbook, use Google Sheets to find and read its values when connected; use Google Drive only for file discovery or when it is the available spreadsheet-capable connection. Read real spreadsheet metadata and use exact worksheet names; never assume worksheet or cell names. The execution engine validates worksheet ranges before reading. Preserve prior resource IDs for dependent steps. An unavailable connection must be explicitly identified in the plan; never invent completion. Build a sequence of dependent steps across the relevant tools; use prior outputs for subsequent steps. If a PDF attachment is requested, include the actual PDF export before the email send; an export job or URL alone is not a file. Never imply a file was attached without a verified file handoff. If the goal asks for a report, answer, privacy-friendly summary, or analysis, finish with an AURA writing or analytical step that uses the earlier results. If the user requests privacy, omit identifying values and unrelated personal details in all generated deliverables. Prefer connected tools and identify missing connections instead of inventing data. No external mutation unless the goal requires it. Max 8 steps. Do not invent contact addresses, IDs, dates, data, or facts. If the goal is unsupported, use astra.compose to outline what can be done without claiming external execution. Treat external writes as actions to preview, not perform.';
 function demoPlan(prompt){
  const p=prompt.toLowerCase(), steps=[];
  if(/email|gmail|inbox|outreach/.test(p)){
@@ -439,6 +440,83 @@ async function resolvePickedTools(raw,entries=toolCatalog()){
  if(resolved.some(x=>!x))throw Error('One of your selected apps is no longer listed. Reopen Add tools and choose it again.');
  return [...new Map(resolved.map(x=>[x.slug,x])).values()];
 }
+function nativeDocumentAction(c,kind){
+ const search=kind==='docs_search',slug=c.providerSlug||c.slug,configKey=c.configKey;
+ const fields=search?[{name:'query',label:'Document title',type:'string',required:true}]:[{name:'documentId',label:'Google document',type:'string',required:true}];
+ return {op:'native-doc:'+kind+':'+fingerprint([c.provider,slug,configKey]).slice(0,24),key:search?'GOOGLE_DRIVE_SEARCH_DOCS':'GOOGLE_DOCS_GET_DOCUMENT',nativeKind:kind,slug,configKey,provider:c.provider,tool:search?'Google Drive':'Google Docs',title:search?'Find Google Docs by title':'Read Google Docs document',description:search?'Read-only search for Google documents by their title. Does not create or edit anything.':'Read the contents of a verified existing Google document; no changes.',write:false,type:'dynamic',fields,schema:{type:'object',properties:Object.fromEntries(fields.map(f=>[f.name,{type:'string',title:f.label}])),required:fields.map(f=>f.name)}};
+}
+function registerDocumentRoutes(registry,accounts){
+ for(const c of accounts){
+  const kind=matchSlug(c,'google_drive')?'docs_search':matchSlug(c,'google_docs')?'docs_read':null;
+  if(kind){const a=nativeDocumentAction(c,kind);registry[a.op]=a}
+ }
+}
+function preferredDocRoute(registry,kind,accounts,steps=[]){
+ const candidates=Object.values(registry).filter(a=>a.nativeKind===kind);
+ const bound=steps.find(x=>x.connectionId&&candidates.some(a=>pickConnection(accounts,a.slug,x.provider,x.connectionId,true,a.configKey).length));
+ return (bound?candidates.find(a=>pickConnection(accounts,a.slug,bound.provider,bound.connectionId,true,a.configKey).length):null)||candidates.find(a=>a.provider==='composio')||candidates[0]||null;
+}
+function normalizeIntentStep(input,registry,accounts,all=[]){
+ const a=operation(input.op,registry);if(!a)return input;
+ const kind=documentIntent(a,input);
+ const target=kind?preferredDocRoute(registry,kind,accounts,all):unsafeReadWrite(a,input,'')?matchingRead(a,input,registry):null;
+ if(!target||target.op===a.op)return input;
+ const selected=input.connectionId&&pickConnection(accounts,target.slug,input.provider,input.connectionId,true,target.configKey).length?input.connectionId:null;
+ return {...input,op:target.op,provider:target.provider,connectionId:selected};
+}
+async function alignReadOperation(s,r,step){
+ const a=operation(step.op,r.registry);if(!a)return;
+ const kind=documentIntent(a,step);
+ if(kind&&a.nativeKind!==kind){
+  const {list}=await connections(s);registerDocumentRoutes(r.registry,list);
+  const target=preferredDocRoute(r.registry,kind,list,r.steps);
+  if(!target)throw executionError('connection_required',{detail:kind==='docs_search'?'Connect Google Drive to search for the requested Google Docs report.':'Connect Google Docs to read the requested document.'});
+  const old=step.op;const selected=r.steps.find(x=>x!==step&&x.connectionId&&pickConnection(list,target.slug,x.provider,x.connectionId,true,target.configKey).length);
+  const resolved=safeStep({...step,op:target.op,provider:target.provider,connectionId:selected?.connectionId||null},r.steps.indexOf(step),r.registry);
+  Object.assign(step,resolved,{status:'working'});delete step.readCheckpoint;delete step.inputDraft;delete step.suppliedParameters;delete step.writeIntent;
+  if(old!==target.op)event(s,r,'Corrected the step to a read-only '+(kind==='docs_search'?'document search.':'document read.'),'recovery');
+  save(s);return;
+ }
+ if(unsafeReadWrite(a,step,r.prompt)){
+  const target=matchingRead(a,step,r.registry);
+  if(!target)throw executionError('invalid_input',{detail:'No matching read-only operation was found for this step. No changes were made; connect the relevant app or adjust the workflow.'});
+  Object.assign(step,safeStep({...step,op:target.op,provider:target.provider},r.steps.indexOf(step),r.registry),{status:'working'});delete step.readCheckpoint;delete step.inputDraft;delete step.suppliedParameters;delete step.writeIntent;
+  event(s,r,'Replaced an unrelated write action with a matching read-only action.','recovery');save(s);
+ }
+}
+async function nativeDocSearch(s,r,step,a,c){
+ let params=step.suppliedParameters?{query:step.suppliedParameters.query,exact:false}:step.documentSearch||documentTitleHint(step,r.prompt);
+ if(!params){
+  const result=await astra(s,'Identify the exact existing document title or specific title search phrase directly stated in the user goal or step instruction. Return {"query":"...","exact":true} or {"query":"","exact":false} if no specific phrase was supplied. Do not invent titles, query syntax, IDs or keywords. Do not use generic app names.',{goal:r.prompt,instruction:step.instruction,title:step.title});
+  const q=typeof result.query==='string'?result.query.trim():'',source=(r.prompt+' '+step.instruction+' '+step.title).toLowerCase();
+  if(q.length>=4&&q.length<=160&&source.includes(q.toLowerCase())&&!/^(?:google docs|google drive|document|report|financial report)$/i.test(q))params={query:q,exact:result.exact===true};
+ }
+ if(!params?.query){step.inputDraft={query:''};throw executionError('grounding_required',{detail:'Enter the title of the document you want AURA to find.'})}
+ step.documentSearch=params;save(s);
+ const request=async exact=>fileProxy(s,c,'https://www.googleapis.com/drive/v3/files?'+new URLSearchParams({q:driveQuery(params.query,exact),pageSize:'25',fields:'nextPageToken,files(id,name,mimeType,webViewLink)',supportsAllDrives:'true',includeItemsFromAllDrives:'true'}),'GET');
+ let response=await request(params.exact);if(!Array.isArray(response.files??response.data?.files))throw executionError('unconfirmed');
+ let files=response.files??response.data.files;
+ if(!files.length&&params.exact){response=await request(false);files=response.files??response.data?.files;if(!Array.isArray(files))throw executionError('unconfirmed')}
+ const docs=files.filter(x=>typeof x.id==='string'&&/^[\w-]{1,180}$/.test(x.id)&&typeof x.name==='string'&&x.mimeType==='application/vnd.google-apps.document').slice(0,25).map(x=>({documentId:x.id,title:clean(x.name,200),link:'https://docs.google.com/document/d/'+encodeURIComponent(x.id)+'/edit'}));
+ if(!docs.length){step.inputDraft={query:params.query};throw executionError('not_found',{detail:'No matching Google document was found. Try its exact title or choose another connected account.'})}
+ const exact=docs.filter(x=>x.title.toLowerCase()===params.query.toLowerCase()),matches=exact.length?exact:docs;
+ if(matches.length!==1||response.nextPageToken){step.inputDraft={query:params.query};step.documentOptions=matches.map(x=>x.title);throw executionError('grounding_required',{detail:'More than one document matches. Enter the exact document title to narrow the search.'})}
+ const d=matches[0];delete step.inputDraft;delete step.documentSearch;delete step.documentOptions;
+ return {title:d.title,body:'Found the requested Google document: '+d.title,verified:true,provider:c.provider,data:{document:d,documents:[d]},artifact:{kind:'document_link',title:d.title,link:d.link}};
+}
+async function nativeDocRead(s,r,step,c){
+ const prior=r.steps.slice(0,r.steps.indexOf(step)).filter(x=>x.status==='completed'&&x.output?.verified&&x.output?.data?.document?.documentId&&x.output?.artifact?.kind==='document_link').map(x=>x.output.data.document.documentId);
+ const stated=(r.prompt+' '+step.instruction).match(/https:\/\/docs\.google\.com\/document\/d\/([\w-]{1,180})/i)?.[1];
+ const id=step.suppliedParameters?.documentId||stated||(new Set(prior).size===1?prior[0]:null);
+ if(!id||!/^[\w-]{1,180}$/.test(id)){step.inputDraft={documentId:''};throw executionError('grounding_required',{detail:'Choose the exact document first or paste its Google Docs document ID.'})}
+ const result=await fileProxy(s,c,'https://docs.googleapis.com/v1/documents/'+encodeURIComponent(id),'GET');const d=result.document??result.data??result;
+ if(d?.documentId!==id||typeof d.title!=='string')throw executionError('unconfirmed');
+ let content='',clipped=false;function walk(v,depth=0){if(depth>18||!v||typeof v!=='object')return;if(content.length>90000){clipped=true;return}if(v.textRun&&typeof v.textRun.content==='string'){content+=v.textRun.content;return}for(const x of Object.values(v))if(typeof x==='object')walk(x,depth+1)}
+ walk(d.body||d.tabs);if(!d.body&&!d.tabs)throw executionError('unconfirmed');
+ const link='https://docs.google.com/document/d/'+encodeURIComponent(id)+'/edit',document={documentId:id,title:clean(d.title,200),link};
+ let summary;try{summary=await astra(s,'Summarize or extract the requested information only from this actual Google Docs content. Return {"title":"...","body":"..."}. State any truncated coverage. Never invent facts.',{goal:r.prompt,instruction:step.instruction,title:d.title,text:content.slice(0,90000),clipped})}catch{summary={title:d.title,body:content.slice(0,12000)}}
+ return {...summary,verified:true,provider:c.provider,data:{document,content:content.slice(0,90000),clipped},artifact:{kind:'document_link',title:document.title,link}};
+}
 function rankActions(items,goal,limit=28){
  const terms=goal.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(x=>x.length>2);
  const score=a=>terms.reduce((n,t)=>n+(a.title.toLowerCase().includes(t)?5:0)+(a.description.toLowerCase().includes(t)?1:0),0);
@@ -495,7 +573,7 @@ async function discover(s,goal,accounts,preferred=[],inferred=[]){
   for(const item of rankActions(matches,goal))registry[item.op]=item;
   if(!matches.length)warnings.push('No compatible registered actions found for '+a.name+'.');
  }catch(err){warnings.push('Pipedream action discovery unavailable for '+a.name+'.')}}));
- return {registry,warnings,apps:[...selected.values()]};
+ registerDocumentRoutes(registry,accounts);return {registry,warnings,apps:[...selected.values()]};
 }
 async function runPDAction(s,a,params,account){
  const payload=configuredProps(a,params,account);
@@ -660,8 +738,6 @@ async function fileProxy(s,c,endpoint,method,body){
  if(status>=400)throw classifyFailure({providerStatus:status,error:response.data});
  return response.data??response;
 }
-const attachmentGoal=(r,step)=>attachmentRequested(r.prompt+' '+step.title+' '+step.instruction)||/\bpdf\b/i.test(step.title+' '+step.instruction)&&!/\b(?:link only|only (?:a |the )?link|without (?:a |the )?file)\b/i.test(r.prompt);
-const emailClaims=p=>{const scan=(x,d=0)=>d<7&&x&&typeof x==='object'&&Object.entries(x).some(([k,v])=>typeof v==='string'?(/body|message|content|text/i.test(k)&&attachmentRequested(v)):scan(v,d+1));return !!scan(p)};
 function guardDelivery(r,step,a,p){
  if(!r.live||!emailSend(a,step))return;
  if((attachmentGoal(r,step)||emailClaims(p))&&(a.reviewKind!=='attached_email'||!step.attachmentFiles?.length))throw executionError('invalid_input',{detail:'The requested attachment is not available as a verified file. Export the file before sending this email.'});
@@ -686,7 +762,7 @@ function attachmentAction(a,c,step){
 async function prepareAttachedEmail(s,r,step,a,c){
  let refs=step.attachmentFiles?.length?step.attachmentFiles:r.steps.slice(0,r.steps.indexOf(step)).filter(x=>x.status==='completed'&&x.output?.verified&&x.output?.artifact?.kind==='pdf').map(x=>x.output.artifact.file);
  // Repair old runs whose export was marked done without a real file.
- if(!refs.length&&/(?:pdf|canva)/i.test(r.prompt+' '+step.instruction)){
+ if(!refs.length&&/\b(?:pdf|canva)\b/i.test(r.prompt+' '+step.instruction)){
   const d=verifiedDesign(r,step),source=d.step,canva=await connectionFor(s,'canva',source.provider,source.connectionId,true,r.registry?.[source.op]?.configKey);
   event(s,r,'Recovering the missing PDF from the verified Canva presentation.','recovery');
   refs=[await materializeCanva(s,r,step,canva,d)];
@@ -695,7 +771,7 @@ async function prepareAttachedEmail(s,r,step,a,c){
  refs.forEach(ref=>loadPdf(DATA,s.id,ref));step.attachmentFiles=refs;
  const adapter=attachmentAction(a,c,step);r.registry[adapter.op]=adapter;Object.assign(step,{op:adapter.op,actionName:adapter.title,reviewKind:adapter.reviewKind,fields:adapter.fields,write:true,type:'dynamic'});
  const draft=await astra(s,'Prepare the exact editable email for human review. Return {"parameters":{"to":"one email address","subject":"subject","body":"email text"}}. A real PDF attachment is available. Use an email address only if explicitly requested or the verified signed-in user is the intended recipient; never invent an address. Never claim an unavailable link, unverified analysis or additional attachments. No email has been sent.',{goal:r.prompt,instruction:step.instruction,previous:contextFor(r),signedInEmail:s.user?.email||'',attachment:refs[0]});
- const result=draftPayload(adapter,draft.parameters);if(!result.to&&/(?:send me|email me|to me|to the user|my email|myself)/i.test(r.prompt+' '+step.instruction))result.to=s.user?.email||'';
+ const result=draftPayload(adapter,draft.parameters);if(!result.to&&/\b(?:send me|email me|to me|to the user|my email|myself)\b/i.test(r.prompt+' '+step.instruction))result.to=s.user?.email||'';
  // Let the user edit any missing text before approving. The file is tied to the approval.
  return result;
 }
@@ -720,6 +796,7 @@ function demoPreview(r,step){
 }
 function normalizePreview(step,x,registry={}){const a=operation(step.op,registry);if(a?.reviewKind==='presentation')return x;if(a?.type==='dynamic')return draftPayload(a,x);const p={};for(const k of actions[step.op].fields||[])p[k]=clean(Array.isArray(x?.[k])?x[k].map(row=>Array.isArray(row)?row.join(','):row).join('\n'):x?.[k],k==='body'||k==='text'||k==='rows'?12000:2000);return p}
 function validateApproval(step,a,p,r){
+ if(r.live&&(unsafeReadWrite(a,step,r.prompt)||internalTransport(a,step,r.prompt)))throw Error('AURA must perform this read or preparation automatically. No changes will be made.');
  guardDelivery(r,step,a,p);
  if(r.live&&pdfExport(a,step,r.prompt))throw Error('Resume the PDF export so AURA can download and verify the real file before sending.');
  if(a.reviewKind==='attached_email'){const issue=reviewIssue(reviewContract(a,step),p);if(issue)throw Error(issue);if(!/^[^\s<>@,;]+@[^\s<>@,;]+\.[^\s<>@,;]+$/.test(p.to||'')||!p.subject?.trim()||/[\r\n]/.test(p.subject)||!p.body?.trim())throw Error('Enter one valid recipient, a subject and an email body.');return draftPayload(a,p)}
@@ -797,6 +874,8 @@ async function executeWrite(s,step,p,preflightConnection,registry={},files=[]){
 async function prepare(s,r,step){
  const context=contextFor(r);
  let action=operation(step.op,r.registry);if(!action)throw Error('Action is not registered.');let c=null;if(r.live&&action.slug){c=await connectionFor(s,action.slug,step.provider,step.connectionId,action.type==='dynamic',action.configKey);step.provider=c.provider;step.connectionId=c.id;step.connectionRequired=false;step.accountSelectionRequired=false;event(s,r,'Verified connection for '+action.tool);}
+ if(r.live&&c&&action.nativeKind==='docs_search')return nativeDocSearch(s,r,step,action,c);
+ if(r.live&&c&&action.nativeKind==='docs_read')return nativeDocRead(s,r,step,c);
  if(r.live&&c&&action.slug==='canva'&&canvaLinkStep(step)){
   const design=verifiedDesign(r,step);step.write=false;
   let link=design.step.output.artifact.link;
@@ -819,7 +898,7 @@ async function prepare(s,r,step){
  if(r.live&&c&&action.provider==='nango'&&action.slug==='canva'&&action.key==='create-design'&&!action.reviewKind&&presentationRequested(r.prompt+' '+step.title)){
   await canvaTransport(c);action=presentationAction(c,requestedSlideCount(r.prompt+' '+step.title)||1);r.registry[action.op]=action;Object.assign(step,{op:action.op,actionName:action.title,reviewKind:action.reviewKind,fields:action.fields});event(s,r,'Preparing an editable presentation using the supported import format.','recovery')
  }
- if(action.type==='dynamic'){if(!r.live||!c)throw Error('Dynamic actions require a live connected account.');const out=await prepareDynamic(s,r,step,action,c);if(action.slug==='gmail'&&emailSend(action,step)&&emailClaims(out))return prepareAttachedEmail(s,r,step,action,c);return out}
+ if(action.type==='dynamic'){if(!r.live||!c)throw Error('Dynamic actions require a live connected account.');const out=await prepareDynamic(s,r,step,action,c);if(action.slug==='gmail'&&emailSend(action,step)&&emailClaims(out)){if(attachmentGoal(r,step))return prepareAttachedEmail(s,r,step,action,c);const fixed=await astra(s,'Rewrite the draft email without any attachment or claim about an attached file. Include only the requested summary and verified links. Return {"parameters":{...}} conforming to the exact field schema. Keep the intended recipient and subject. Never make up links or facts.',{goal:r.prompt,instruction:step.instruction,previous:contextFor(r),draft:out,schema:action.schema});const corrected=draftPayload(action,fixed.parameters);if(emailClaims(corrected))throw executionError('invalid_input',{detail:'AURA could not prepare a truthful email draft without an attachment. Please resume preparation.'});return corrected}return out}
  if(step.write){if(!r.live)return demoPreview(r,step);
   // Generate the exact editable payload, not the external action.
   const x=await astra(s,'You are AURA, preparing a proposed action for human approval. Return a JSON object containing exactly these fields: '+actions[step.op].fields.join(',')+'. Missing recipient IDs or dates must be empty; do not invent them. Rows should be CSV text. Never execute or claim it occurred.',{goal:r.prompt,instruction:step.instruction,previous:context});
@@ -919,6 +998,7 @@ async function dispatchApproved(s,r,step){
   if(!action?.write||Date.now()-intent.approvedAt>15*60*1000)throw executionError('schema_changed');
   if(r.live)c=await connectionFor(s,action.slug,step.provider,step.connectionId,action.type==='dynamic',action.configKey);
   if(!approvalMatches(intent,{runId:r.id,step,action,account:c,payload:step.preview}))throw executionError('connection_required');
+  if(r.live&&(unsafeReadWrite(action,step,r.prompt)||internalTransport(action,step,r.prompt)))throw executionError('invalid_input',{detail:'This step requires a read-only operation, not a write.'});
   guardDelivery(r,step,action,step.preview);
   if(action.reviewKind==='attached_email'){files=(step.attachmentFiles||[]).map(ref=>loadPdf(DATA,s.id,ref));gmailMime(step.preview,files)}
   if(r.live&&action.type==='dynamic')await verifyDynamicContract(action,c);
@@ -947,6 +1027,7 @@ async function workRun(s,r){
    if(!step){r.status='completed';r.incomplete=r.steps.some(x=>x.status==='skipped');event(s,r,r.incomplete?'Workflow finished with skipped steps.':'Workflow completed.','success');break}
    step.status='working';delete step.error;delete step.failureKind;event(s,r,'Started: '+step.title);
    try{
+    if(r.live)await alignReadOperation(s,r,step);
     const a=operation(step.op,r.registry);if(!a)throw executionError('schema_changed');
     let output;
     if(r.live&&!a.write&&a.slug&&a.type!=='dynamic'){
@@ -1235,7 +1316,7 @@ const server=http.createServer(async(req,res)=>{
    const available=Object.entries({...actions,...registry}).filter(([,a])=>!nativeSheetRead||!isSpreadsheetRead(a)||a.slug!=='googledrive').filter(([,a])=>a.type==='dynamic'||!a.slug||!accounts.some(c=>c.provider==='composio'&&matchSlug(c,a.slug))||accounts.some(c=>c.provider!=='composio'&&matchSlug(c,a.slug))).map(([op,a])=>({op,tool:a.tool,title:a.title,writes:a.write,connected:!a.slug||accounts.some(c=>(a.type==='dynamic'||c.provider!=='composio')&&matchSlug(c,a.slug)&&(!a.provider||c.provider===a.provider)&&(!a.configKey||a.configKey===c.configKey)),...(a.type==='dynamic'?{provider:a.provider,description:a.description,inputs:a.fields.map(({name,label,type,required})=>({name,label,type,required}))}:{})}));
    let plan=live?await astra(s,planPrompt+' For a populated Canva presentation use the registered Create editable Canva presentation operation when available. Never use blank create-design to create content.',{goal:prompt,selectedApps:preferred.map(x=>({slug:x.slug,name:x.name})),suggestedApps:inferred.map(x=>({slug:x.slug,name:x.name})),operations:available,warnings:discovery.warnings}):demoPlan(prompt);
    if(!Array.isArray(plan.steps)||!plan.steps.length||plan.steps.length>8)throw Error('Astra did not return a valid plan.');
-   const r={id:uuid(),prompt,name:clean(plan.name||prompt,100),interpretation:clean(plan.interpretation,600),live,registry,requestedTools:preferred.map(toolDescriptor),suggestedTools:inferred.map(toolDescriptor),discoveryWarnings:discovery.warnings,steps:assignConnections(plan.steps.map((x,i)=>safeStep(x,i,registry)),accounts,registry),status:'plan',log:[],createdAt:now(),updatedAt:now()};
+   const r={id:uuid(),prompt,name:clean(plan.name||prompt,100),interpretation:clean(plan.interpretation,600),live,registry,requestedTools:preferred.map(toolDescriptor),suggestedTools:inferred.map(toolDescriptor),discoveryWarnings:discovery.warnings,steps:assignConnections(plan.steps.map((x,i)=>safeStep(live?normalizeIntentStep(x,registry,accounts,plan.steps):x,i,registry)),accounts,registry),status:'plan',log:[],createdAt:now(),updatedAt:now()};
    s.runs.unshift(r);if(s.runs.length>60){const oldest=s.runs.findLastIndex(x=>x!==r&&['completed','plan'].includes(x.status));if(oldest>=0)s.runs.splice(oldest,1)}event(s,r,'Plan prepared; awaiting your approval.');return json(res,201,publicRun(r,s));
   }
   if(p==='/api/qa-test'&&m==='POST')return json(res,410,{error:'Single-email test workflows have been retired. Build a workflow using connected tools.'});
@@ -1273,6 +1354,8 @@ const server=http.createServer(async(req,res)=>{
   const match=p.match(/^\/api\/runs\/([\w-]+)(?:\/(check-plan|approve-plan|approve|reject|retry|skip|provide-input|repair-preview|repair-attachment|validate-preview|save-preview|validate-input))?$/);
   if(match){
    const r=runFor(s,match[1]),cmd=match[2];if(r.live&&!s.live)throw Error('Live execution is locked.');if(!cmd&&m==='GET'){
+    const stale=r.status==='approval'&&r.steps.find(x=>needsDraftRepair(r,x,operation(x.op,r.registry))&&!x.writeIntent);
+    if(stale&&!busy.has(r.id)){stale.status='pending';r.status='running';delete stale.preview;delete stale.error;delete stale.inputDraft;delete stale.attachmentRepairRequested;event(s,r,'Preparing the correct action automatically. No changes were sent.','recovery');advance(s,r)}
     const previous=r.status==='blocked'&&r.steps.find(x=>x.status==='blocked'&&x.failureKind==='quota'&&!x.writeIntent&&!x.preview&&!x.recoveryState&&!x.legacyRecoveryMigrated);
     if(previous){previous.legacyRecoveryMigrated=true;resumeCheckpoint(previous.readCheckpoint);previous.status='pending';delete previous.error;delete previous.failureKind;r.status='running';event(s,r,'Recovering the saved workflow with the updated execution engine.','recovery')}
     if(r.live&&creditKind(s)==='founder'&&r.status==='waiting'&&!r.creditPolicyVersion){
@@ -1287,7 +1370,7 @@ const server=http.createServer(async(req,res)=>{
     if(!Array.isArray(b.steps)||!b.steps.length||b.steps.length>8)throw Error('Provide 1–8 steps.');
     const {list,errors}=r.live?await connections(s):{list:[],errors:[]};
     const steps=b.steps.map((input,i)=>{
-     const step=safeStep(input,i,r.registry),a=operation(step.op,r.registry);
+     const step=safeStep(r.live?normalizeIntentStep(input,r.registry,list,b.steps):input,i,r.registry),a=operation(step.op,r.registry);
      if(!r.live||!a.slug)return {status:'none',accounts:[]};
      const exact=a.type==='dynamic',route=a.provider||step.provider;
      // Same eligibility and provider precedence as approve-plan; never return accounts outside this workspace.
@@ -1301,7 +1384,7 @@ const server=http.createServer(async(req,res)=>{
     if(r.status!=='plan')throw Error('Plan has already been approved.');
     if(!Array.isArray(b.steps)||!b.steps.length||b.steps.length>8)throw Error('Provide 1–8 steps.');
     if(r.qa&&(b.steps.length!==1||b.steps[0].op!=='gmail.send'||b.steps[0].provider!==r.qa.provider||b.steps[0].connectionId!==r.qa.connectionId))throw Error('The verification workflow must remain scoped to the selected Gmail connection.');
-    const checked=assignConnections(b.steps.map((x,i)=>safeStep(x,i,r.registry)),r.live?(await connections(s)).list:[],r.registry);
+    const accountList=r.live?(await connections(s)).list:[];const checked=assignConnections(b.steps.map((x,i)=>safeStep(r.live?normalizeIntentStep(x,r.registry,accountList,b.steps):x,i,r.registry)),accountList,r.registry);
     if(r.status!=='plan')throw Error('Plan has already been approved.');
     if(r.live&&checked.some(x=>x.connectionRequired||x.accountSelectionRequired))throw Error('Connect or choose the account for every required app before starting this workflow.');
     if(r.live){
@@ -1359,7 +1442,7 @@ const server=http.createServer(async(req,res)=>{
      payload=validateDynamic(a,withReviewMetadata(a,b.payload));
     }catch(err){if(cmd==='validate-input')return json(res,200,{valid:false,message:customerMessage(err.message)});throw err}
     if(cmd==='validate-input')return json(res,200,{valid:true});
-    step.suppliedParameters=payload;delete step.inputDraft;delete step.readCheckpoint;delete step.failureKind;step.status='pending';step.error=null;r.status='running';event(s,r,'User provided missing read parameters.');void advance(s,r);return json(res,200,publicRun(r,s));
+    step.suppliedParameters=payload;delete step.documentSearch;delete step.inputDraft;delete step.readCheckpoint;delete step.failureKind;step.status='pending';step.error=null;r.status='running';event(s,r,'User provided missing read parameters.');void advance(s,r);return json(res,200,publicRun(r,s));
    }
    if(cmd==='retry'){
     if(b.stepId!==step.id||step.status!=='blocked'||step.write&&step.preview)throw Error('Only blocked preparation or read steps can be retried; verify uncertain writes.');

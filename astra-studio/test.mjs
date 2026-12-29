@@ -674,9 +674,9 @@ test('Presentation review imports exactly one edited slide from completed work; 
  try{
   const instance=await start(data,18982,extra,['--import',stub]);proc=instance.proc;const base=instance.base;
   const api=async(p,body)=>{const res=await fetch(base+'/api/runs/'+run.id+p,{headers:{cookie,...(body?{'Content-Type':'application/json'}:{})},...(body?{method:'POST',body:JSON.stringify(body)}:{})});return {status:res.status,data:await res.json()}};
-  let r=(await api('')).data;assert.equal(r.steps[1].reviewRepair,true);assert.deepEqual(r.steps[1].preview,{});assert.ok(!JSON.stringify(r).includes('fabricated'));
-  const invalid=await api('/approve',{stepId:'2',payload:run.steps[1].preview});assert.equal(invalid.status,400);
-  r=(await api('/repair-preview',{stepId:'2'})).data;assert.equal(r.status,'approval');assert.equal(r.steps[0].status,'completed');assert.equal(r.steps[1].reviewKind,'presentation');assert.equal(r.steps[1].preview.slides.length,1);assert.ok(r.steps[1].preview.slides[0].points.some(x=>x.includes('100')));
+  let r=(await api('')).data;assert.ok(!JSON.stringify(r).includes('fabricated'));await assert.rejects(readFile(path.join(data,'mutations')));
+  for(let i=0;i<100;i++){r=(await api('')).data;if(r.status==='approval'&&r.steps[1].reviewKind==='presentation'||r.status==='blocked')break;await wait(100)}
+  assert.equal(r.status,'approval');assert.equal(r.steps[0].status,'completed');assert.equal(r.steps[1].reviewKind,'presentation');assert.equal(r.steps[1].preview.slides.length,1);assert.ok(r.steps[1].preview.slides[0].points.some(x=>x.includes('100')));
   const edited={title:'Edited overview',slides:[{title:'Verified result',points:['Exact edited content & verified']}]};
   assert.equal((await api('/validate-preview',{stepId:'2',payload:{...edited,slides:[]}})).data.valid,false);
   assert.equal((await api('/validate-preview',{stepId:'2',payload:edited})).data.valid,true);
@@ -996,4 +996,53 @@ test('server workflow: export verified PDF, review actual download and edit emai
  assert.equal((await recover()).steps[1].output.artifact.kind,'pdf');assert.equal((await readFile(path.join(data,'trace'),'utf8')).trim(),'export\nsend\nexport');
 
  }finally{proc?.kill();await wait(100);await rm(data,{recursive:true,force:true})}
+});
+
+test('Search intent automatically replaces incorrect header mutation, never asks approval, and delivers document content',async()=>{
+ const crypto=await import('node:crypto'),data=await mkdtemp(path.join(os.tmpdir(),'aura-doc-intent-')),stub=path.join(data,'mock.mjs'),owner='u-'+'d'.repeat(64),enduser='astra-studio-'+owner,at=new Date().toISOString(),session=crypto.randomUUID();
+ const bad={op:'cp:header',key:'GOOGLEDOCS_CREATE_HEADER',provider:'composio',slug:'googledocs',configKey:'googledocs',tool:'Google Docs',title:'Create header',write:true,type:'dynamic',fields:[],schema:{type:'object',properties:{documentId:{type:'string'}},required:['documentId']}};
+ const read={...bad,op:'cp:read',key:'GOOGLEDOCS_GET_DOCUMENT_BY_ID',title:'Read document',write:false};
+ const run={id:'doc-run',name:'Find and read',prompt:'Find the document titled "Financial Report" and read the report',live:true,status:'approval',registry:{[bad.op]:bad,[read.op]:read},steps:[{id:'1',op:bad.op,title:'Search for Google Docs Report',instruction:'Find the document titled "Financial Report"',tool:'Google Docs',slug:'googledocs',provider:'composio',connectionId:'ca_docs',status:'approval',write:true,type:'dynamic',preview:{documentId:''}},{id:'2',op:read.op,title:'Read the report',instruction:'Read the report',tool:'Google Docs',slug:'googledocs',provider:'composio',connectionId:'ca_docs',status:'pending',write:false,type:'dynamic'}],createdAt:at,updatedAt:at,log:[]};
+ await writeFile(path.join(data,owner+'.json'),JSON.stringify({id:owner,live:true,user:{email:'qa@example.test',name:'QA',sub:'qa'},createdAt:at,runs:[run]}));
+ await writeFile(path.join(data,'auth-'+session+'.json'),JSON.stringify({workspaceId:owner,email:'qa@example.test',expiresAt:Date.now()+3600000}));
+ await writeFile(stub,`
+ import fs from 'node:fs';import assert from 'node:assert/strict';
+ const owner=${JSON.stringify(enduser)},dir=process.env.ASTRA_DATA_DIR,reply=x=>new Response(JSON.stringify(x),{headers:{'Content-Type':'application/json'}});
+ globalThis.fetch=async(url,opt={})=>{const u=new URL(String(url)),b=opt.body?JSON.parse(opt.body):{};
+ if(u.hostname==='backend.composio.dev'){
+  if(u.pathname.endsWith('/connected_accounts'))return reply({items:['googledrive','googledocs'].map((slug,i)=>({user_id:owner,id:i?'ca_docs':'ca_drive',status:'ACTIVE',toolkit:{slug},auth_config:{id:'ac_'+slug}}))});
+  if(u.pathname.endsWith('/tools/execute/proxy')){
+   assert.equal(b.user_id,owner);assert.equal(b.method,'GET');const dest=new URL(b.endpoint);
+   if(dest.pathname==='/drive/v3/files'){assert.equal(b.connected_account_id,'ca_drive');assert.match(dest.searchParams.get('q'),/name = 'Financial Report'/);fs.appendFileSync(dir+'/trace','search\\n');return reply({status:200,data:{files:[{id:'verified_doc_12345',name:'Financial Report',mimeType:'application/vnd.google-apps.document'}]}})}
+   if(dest.pathname==='/v1/documents/verified_doc_12345'){assert.equal(b.connected_account_id,'ca_docs');fs.appendFileSync(dir+'/trace','read\\n');return reply({status:200,data:{documentId:'verified_doc_12345',title:'Financial Report',body:{content:[{paragraph:{elements:[{textRun:{content:'Revenue 100, costs 40.'}}]}}]}}})}
+  }
+ }
+ if(u.hostname==='api.openai.com')return reply({choices:[{message:{content:JSON.stringify({title:'Report',body:'Revenue 100, costs 40.'})}}]});
+ throw Error('Unexpected request '+u.hostname+u.pathname);
+ };
+ `);
+ const extra={GOOGLE_CLIENT_ID:'test-id',GOOGLE_CLIENT_SECRET:'test-secret',ASTRA_PUBLIC_ORIGIN:'https://astra.example.com',ASTRA_ALLOW_PUBLIC_SIGNIN:'true',OPENAI_API_KEY:'mock',COMPOSIO_API_KEY:'mock'};
+ const cookie='astra_session='+session+'.'+crypto.createHmac('sha256','test-secret').update(session).digest('base64url');let proc;
+ try{const instance=await start(data,18990,extra,['--import',stub]);proc=instance.proc;let r;
+ for(let i=0;i<100;i++){r=await fetch(instance.base+'/api/runs/'+run.id,{headers:{cookie}}).then(x=>x.json());assert.notEqual(r.status,'approval');if(['completed','blocked'].includes(r.status))break;await wait(100)}
+ assert.equal(r.status,'completed',JSON.stringify(r.steps.map(x=>({status:x.status,error:x.error}))));
+ assert.equal(r.steps[0].write,false);assert.equal(r.steps[1].write,false);assert.equal(r.steps[1].output.body,'Revenue 100, costs 40.');assert.equal(r.steps[1].output.artifact.link,'https://docs.google.com/document/d/verified_doc_12345/edit');assert.equal((await readFile(path.join(data,'trace'),'utf8')).trim(),'search\nread');
+ }finally{proc?.kill();await wait(100);await rm(data,{recursive:true,force:true})}
+});
+test('No repair or attachment claim for a link-only email with optional empty attachments',async()=>{
+ const {attachmentGoal,needsDraftRepair}=await import('./workflow-intent.mjs');
+ const a={slug:'gmail',key:'GMAIL_SEND_EMAIL',write:true};const s={title:'Send executive summary email',instruction:'Send the summary with a link to the report',status:'approval',preview:{to:'qa@example.test',body:'Here is the report link.',attachments:[]}};
+ const r={live:true,prompt:'Send me a summary and link to the Google Docs report'};
+ assert.equal(attachmentGoal(r,s),false);assert.equal(needsDraftRepair(r,s,a),false);
+ assert.equal(needsDraftRepair({...r,prompt:'Email me the report as an attachment'},s,a),true);
+});
+
+test('Result screen contains only final verified deliverable and clear navigation, not the monitor or preparation controls',async()=>{
+ const vm=await import('node:vm'),html=await readFile(new URL('./index.html',import.meta.url),'utf8');
+ const run={name:'Analysis',live:true,status:'completed',steps:[{id:'1',status:'completed',title:'Search the source',output:{artifact:{kind:'document_link',link:'https://docs.google.com/document/d/source/edit'},body:'Source found'}},{id:'2',status:'completed',title:'Read and analyze',output:{artifact:{kind:'document_link',link:'https://docs.google.com/document/d/source/edit'},body:'Actual completed analysis'}}]};
+ const context=vm.createContext({run,e:x=>String(x??''),button:(id,label)=>'<button id="'+id+'">'+label+'</button>',icon:()=>'',friendlyNotice:x=>x});
+ vm.runInContext(html.slice(html.indexOf('function formatOutput('),html.indexOf('function execution(')),context);
+ const out=context.finalResult();assert.match(out,/Actual completed analysis/);assert.match(out,/Open Google Doc/);assert.doesNotMatch(out,/Source found|Search the source|Workflow progress|Activity log|Preview · Review|Prepare the actual attachment/);
+ assert.equal((out.match(/Open Google Doc/g)||[]).length,1);
+ assert.doesNotMatch(html.slice(html.indexOf('function approvalPanel('),html.indexOf('let reviewValidationTimer')),/App action:|Prepare verified attachment|Prepare editable preview/);
 });
