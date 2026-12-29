@@ -1,3 +1,4 @@
+import {presentationRequested} from './presentation-draft.mjs';
 // Execution data belongs to the server-side workflow context, never to the
 // default result card or the browser response. Keep exact pending approvals
 // separately: the user must still see precisely what they are authorizing.
@@ -45,22 +46,30 @@ export function publicRun(run){
  return {...run,...(privacy&&Array.isArray(run.log)?{log:run.log.map(x=>({...x,detail:redact(x.detail,values)}))}:{}),privateSummary:privacy,steps:steps.map(s=>{
   // Never send raw data, receipt IDs, model-added fields or previous action
   // parameters after completion. Keep pending previews editable and exact.
-  const {output,preview,inputDraft,suppliedParameters,readCheckpoint,writeIntent,...rest}=s;
+  const {output,preview,inputDraft,suppliedParameters,readCheckpoint,writeIntent,reviewSource,...rest}=s;
   const pendingPreview=!run.live||s.status==='approval'||s.status==='executing';
-  const displayed= { ...rest,...(privacy&&rest.error?{error:redact(rest.error,values)}:{}),preview:pendingPreview?preview??null:null,...(s.status==='blocked'&&inputDraft?{inputDraft}:{}),output:null};
+  const spec=run.registry?.[s.op];
+  const repair=pendingPreview&&s.status==='approval'&&spec?.provider==='nango'&&spec.slug==='canva'&&spec.key==='create-design'&&!spec.reviewKind&&presentationRequested(run.prompt+' '+s.title);
+  const hidden=spec?.provider==='nango'&&spec.fields?.some(f=>f.name==='input'&&f.type==='object')&&spec.fields?.some(f=>f.name==='goal'&&/overall task/i.test(f.description||''))&&spec.fields?.some(f=>f.name==='intent'&&/call helps/i.test(f.description||''))?['goal','intent']:[];
+  const reviewPreview=preview&&typeof preview==='object'?Object.fromEntries(Object.entries(preview).filter(([k])=>!hidden.includes(k))):preview;
+  const clean=privacy?(v=>redact(v,values)):text;
+  const displayed= { ...rest,...(privacy&&rest.error?{error:redact(rest.error,values)}:{}),preview:pendingPreview?(repair?{}:reviewPreview??null):null,...(repair?{reviewRepair:true}:{}),...(hidden.length?{reviewHidden:hidden}:{}),...(pendingPreview&&reviewSource?{reviewSource:{title:clean(reviewSource.title),note:clean(reviewSource.note),excerpt:clean(reviewSource.excerpt)}}:{}),...(s.status==='blocked'&&inputDraft?{inputDraft}:{}),output:null};
   if(!output)return displayed;
   if(run.live&&external(s)){
    displayed.output=receipt(s);
    // If the final operation itself fulfills a normal read request, show its
    // bounded generated answer (not the raw response). Privacy-explicit
    // workflows always use a compact receipt and separate synthesis.
-   if(!privacy&&!s.write&&s===steps.at(-1)&&s.status==='completed'&&typeof output.body==='string')displayed.output.body=text(output.body);
+   if(!privacy&&!s.write&&s.status==='completed'&&typeof output.body==='string')displayed.output.body=text(output.body);
+   if(!privacy&&s.write&&s.status==='completed'&&output.verified===true&&output.artifact?.kind==='presentation'){
+    // Explicit artifact projection only; never expose raw provider responses.
+    displayed.output.artifact={kind:'presentation',draft:output.artifact.draft,link:output.artifact.link||null};
+   }
    return displayed
   }
   if(run.live&&statusOnly){displayed.output={summary:readiness(steps),privateResult:true};return displayed}
   // A generated final deliverable stays useful. In privacy mode mask known
   // identifying data and common identifier forms as an additional safeguard.
-  const clean=privacy?(v=>redact(v,values)):text;
   displayed.output={...(output.simulated===true?{simulated:true}:{}),...(typeof output.title==='string'?{title:clean(output.title)}:{}),...(typeof output.body==='string'?{body:clean(output.body)}:{}),...(typeof output.summary==='string'?{summary:clean(output.summary)}:{})};
   return displayed;
  })};

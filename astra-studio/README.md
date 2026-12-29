@@ -83,3 +83,9 @@ volume-backed checkpoint queue to transactional shared PostgreSQL storage,
 use durable job leases and idempotency receipts, and validate restart/scale-out
 before increasing replica count. Never claim a successful external mutation
 based solely on the model's text.
+
+
+### Artifact-first review
+- Direct actions open a normal editable review screen; structured connector schemas render nested form fields instead of raw JSON. Transport-only metadata is supplied on the server. Save Draft validates and persists edits without dispatching an action; approval validates the exact edited values again. Completed steps display their safe summaries.
+- For the existing Canva REST-backed connection, create-design only creates a blank canvas. Presentation requests use a registered binary-design-import workflow. The review edits the actual slide text and the server encodes the approved draft as a PPTX with editable text elements, then calls the exact connected Canva import operation once and polls the returned job until Canva confirms a design. Import scopes and design availability still apply. A pending old blank-design preview can be repaired without rerunning completed steps; excerpts from the completed analysis are used, not the invalid JSON. Layout is a close local preview, not a screenshot of Canva's final import.
+- Do not replay an uncertain import. The artifact is displayed only after confirmation, with a safe Canva edit link if returned. Tests use a provider fixture and inspect exact generated slide content; production OAuth import must be authorized separately by the user.

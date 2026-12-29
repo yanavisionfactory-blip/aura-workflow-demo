@@ -58,7 +58,7 @@ function validateValue(s,v,path){
  if(Array.isArray(s.type)){for(const type of s.type)try{validateValue({...s,type},v,path);return}catch{}throw Error(path+' has an invalid type.')}
  if(s.enum&&!s.enum.some(x=>JSON.stringify(x)===JSON.stringify(v)))throw Error(path+' must use a listed value.');
  if(Object.hasOwn(s,'const')&&JSON.stringify(s.const)!==JSON.stringify(v))throw Error(path+' must match the required value.');
- if(s.type==='object'||s.properties){if(!object(v))throw Error(path+' must be an object.');for(const k of Object.keys(v))if(!Object.hasOwn(s.properties||{},k))throw Error(path+' has an unknown field.');for(const k of s.required||[])if(!Object.hasOwn(v,k))throw Error(path+'.'+k+' is required.');for(const [k,x] of Object.entries(v))validateValue(s.properties[k],x,path+'.'+k);return}
+ if(s.type==='object'||s.properties){if(!object(v))throw Error(path+' must be an object.');for(const k of Object.keys(v))if(!Object.hasOwn(s.properties||{},k))throw Error(path+'.'+k+' is not supported by this app.');for(const k of s.required||[])if(!Object.hasOwn(v,k))throw Error(path+'.'+k+' is required.');for(const [k,x] of Object.entries(v))validateValue(s.properties[k],x,path+'.'+k);return}
  if(s.type==='array'){if(!Array.isArray(v)||v.length<(s.minItems||0)||v.length>(s.maxItems??200))throw Error(path+' has an invalid list.');v.forEach(x=>validateValue(s.items,x,path+' item'));return}
  if(!s.type)return;
  if(s.type==='integer'?!Number.isSafeInteger(v):s.type==='null'?v!==null:typeof v!==s.type)throw Error(path+' has an invalid type.');
@@ -110,6 +110,16 @@ async function catalogAction(ng,account,entry){
  const tags=data.meta?.tags||{};
  const a=normalize({name:account.configKey+'__'+entry.name,description:data.description,inputSchema:data.input_json_schema,annotations:{readOnlyHint:tags.read_only_hint==='true'||tags.read_only_hint===true,destructiveHint:tags.destructive_hint==='true'||tags.destructive_hint===true}},account);
  return a?{...a,transport:'catalog'}:null;
+}
+// Retrieve a named catalog operation with its real enabled schema. No tool
+// call or credential export is performed.
+export async function getNangoCatalogAction(ng,account,key){
+ if(account.provider!=='nango'||!safeName.test(account.configKey)||!safeName.test(key))throw Error('Choose the connected app.');
+ const list=await ng('/integrations/'+encodeURIComponent(account.configKey)+'/functions?type=tool&search='+encodeURIComponent(key)+'&limit=100');
+ const entry=(list.data||[]).find(x=>x.name===key&&x.enabled!==false);
+ const action=entry&&await catalogAction(ng,account,entry);
+ if(!action)throw executionError('schema_changed');
+ return action;
 }
 export async function discoverNango(ng,account,goal,queries=[],fetcher=fetch){
  let found=[],candidateNames=[];

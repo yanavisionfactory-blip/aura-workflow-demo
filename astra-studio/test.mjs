@@ -609,3 +609,53 @@ test('V2 real server workflow with three fault-injected connector adapters, pers
   assert.deepEqual(calls.at(-1).p,{title:'Approved QA fixture',webflow:{authProvisionId:'pd_web'}});
  }finally{proc?.kill();await wait(100);await rm(data,{recursive:true,force:true})}
 });
+
+test('Presentation review imports exactly one edited slide from completed work; no Canva mutation during repair, save or validation',async()=>{
+ const crypto=await import('node:crypto'),{inflateRawSync}=await import('node:zlib'),{presentationAction,makePresentation,validatePresentation}=await import('./presentation-draft.mjs');
+ const account={provider:'nango',slug:'canva',providerSlug:'canva',configKey:'canva',name:'Canva',id:'ng_review'};
+ const a=presentationAction(account,1),sample={title:'Financial overview',slides:[{title:'Approved heading',points:['Revenue & costs: approved values','Actual user edit.']}]};
+ assert.throws(()=>validatePresentation(a,{...sample,slides:[...sample.slides,...sample.slides]}),/exactly 1/);
+ const unzip=b=>{const out={};for(let i=0;b.readUInt32LE(i)===0x04034b50;){const size=b.readUInt32LE(i+18),nameLen=b.readUInt16LE(i+26),extra=b.readUInt16LE(i+28),name=b.subarray(i+30,i+30+nameLen).toString(),start=i+30+nameLen+extra;out[name]=inflateRawSync(b.subarray(start,start+size)).toString();i=start+size}return out};
+ const files=unzip(makePresentation(a,sample));
+ assert.match(files['ppt/slides/slide1.xml'],/Revenue &amp; costs: approved values/);
+ assert.equal(Object.keys(files).filter(x=>/^ppt\/slides\/slide\d+\.xml$/.test(x)).length,1);
+ const data=await mkdtemp(path.join(os.tmpdir(),'aura-review-')),stub=path.join(data,'provider-stub.mjs'),owner='u-'+'b'.repeat(64),enduser='astra-studio-'+owner,at=new Date().toISOString(),session=crypto.randomUUID();
+ const legacy={op:'ng:legacy-canva',key:'create-design',sessionName:'canva__create-design',provider:'nango',slug:'canva',configKey:'canva',tool:'Canva',title:'create design',write:true,type:'dynamic',schema:{type:'object',properties:{input:{type:'object',properties:{title:{type:'string'}},required:['title']},goal:{type:'string'},intent:{type:'string'}},required:['input','goal','intent']},fields:[{name:'input',label:'input',type:'object',required:true},{name:'goal',label:'goal',type:'string',description:'The overall task the user asked you to do',required:true},{name:'intent',label:'intent',type:'string',description:'How this call helps toward the goal',required:true}]};
+ const run={id:'review-run',name:'Financial overview',prompt:'Create one-slide Canva presentation from financial analysis',live:true,status:'approval',registry:{[legacy.op]:legacy},steps:[{id:'1',op:'astra.analyze',title:'Analyze real results',tool:'AURA',status:'completed',write:false,output:{title:'Financial overview',body:'Revenue is 100 in the confirmed analysis.\nCosts are 40 in the confirmed analysis.'}},{id:'2',op:legacy.op,title:'Create One-Slide Canva Presentation',actionName:'create design',instruction:'Create the requested slide',tool:'Canva',slug:'canva',provider:'nango',connectionId:account.id,write:true,type:'dynamic',status:'approval',fields:legacy.fields,preview:{input:{title:'Wrong draft',slides:[{fabricated:'do not use'}]},goal:'Hidden metadata',intent:'Hidden metadata'}}],createdAt:at,updatedAt:at,log:[]};
+ await writeFile(path.join(data,owner+'.json'),JSON.stringify({id:owner,live:true,user:{email:'review@example.test',name:'Review',sub:'review'},createdAt:at,runs:[run]}));
+ await writeFile(path.join(data,'auth-'+session+'.json'),JSON.stringify({workspaceId:owner,email:'review@example.test',expiresAt:Date.now()+3600000}));
+ await writeFile(stub,`
+ import fs from 'node:fs';import assert from 'node:assert/strict';import {inflateRawSync} from 'node:zlib';
+ const owner=${JSON.stringify(enduser)},dir=process.env.ASTRA_DATA_DIR;
+ const body=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
+ const create={name:'create-design-import-job',type:'tool',description:'Start a binary design import job',input_json_schema:{type:'object',properties:{title:{type:'string'},file_content:{type:'string'},mime_type:{type:'string'}},required:['title','file_content'],additionalProperties:false}};
+ const poll={name:'get-design-import-job',type:'tool',description:'Retrieve design import job status',input_json_schema:{type:'object',properties:{jobId:{type:'string'}},required:['jobId'],additionalProperties:false}};
+ globalThis.fetch=async(url,opt={})=>{const u=new URL(String(url));if(u.hostname==='api.nango.dev'){
+  if(u.pathname==='/connections')return body({connections:[{connection_id:'ng_review',provider:'canva',provider_config_key:'canva',tags:{end_user_id:owner}}]});
+  if(u.pathname==='/integrations/canva/functions')return body({data:[create,poll].map(x=>({name:x.name,enabled:true,source:'tools-catalog'}))});
+  if(u.pathname.includes('/catalog/canva/functions/'))return body({data:u.pathname.endsWith(create.name)?create:poll});
+  if(u.pathname.endsWith('/tools/create-design-import-job/calls')){const p=JSON.parse(opt.body).input;assert.equal(p.title,'Edited overview');assert.equal(p.mime_type,'application/vnd.openxmlformats-officedocument.presentationml.presentation');const b=Buffer.from(p.file_content,'base64');let slides=0;for(let i=0;b.readUInt32LE(i)===0x04034b50;){const size=b.readUInt32LE(i+18),n=b.readUInt16LE(i+26),e=b.readUInt16LE(i+28),name=b.subarray(i+30,i+30+n).toString(),start=i+30+n+e;if(/^ppt\\/slides\\/slide\\d+\\.xml$/.test(name)){slides++;const xml=inflateRawSync(b.subarray(start,start+size)).toString();assert.match(xml,/Exact edited content &amp; verified/);assert.doesNotMatch(xml,/fabricated/)}i=start+size}assert.equal(slides,1);fs.appendFileSync(dir+'/mutations','import\\n');return body({job:{id:'job_qa',status:'in_progress'}})}
+  if(u.pathname.endsWith('/tools/get-design-import-job/calls')){assert.equal(JSON.parse(opt.body).input.jobId,'job_qa');return body({job:{id:'job_qa',status:'success',result:{designs:[{id:'DA_qa',urls:{edit_url:'https://www.canva.com/design/DA_qa/edit'}}]}}})}
+ }
+ throw Error('Unapproved request '+u.hostname+u.pathname);
+ };
+ `);
+ const extra={GOOGLE_CLIENT_ID:'test-id',GOOGLE_CLIENT_SECRET:'test-secret',ASTRA_PUBLIC_ORIGIN:'https://astra.example.com',ASTRA_ALLOW_PUBLIC_SIGNIN:'true',OPENAI_API_KEY:'mock',NANGO_API_KEY:'mock'};
+ const cookie='astra_session='+session+'.'+crypto.createHmac('sha256','test-secret').update(session).digest('base64url');let proc;
+ try{
+  const instance=await start(data,18982,extra,['--import',stub]);proc=instance.proc;const base=instance.base;
+  const api=async(p,body)=>{const res=await fetch(base+'/api/runs/'+run.id+p,{headers:{cookie,...(body?{'Content-Type':'application/json'}:{})},...(body?{method:'POST',body:JSON.stringify(body)}:{})});return {status:res.status,data:await res.json()}};
+  let r=(await api('')).data;assert.equal(r.steps[1].reviewRepair,true);assert.deepEqual(r.steps[1].preview,{});assert.ok(!JSON.stringify(r).includes('fabricated'));
+  const invalid=await api('/approve',{stepId:'2',payload:run.steps[1].preview});assert.equal(invalid.status,400);
+  r=(await api('/repair-preview',{stepId:'2'})).data;assert.equal(r.status,'approval');assert.equal(r.steps[0].status,'completed');assert.equal(r.steps[1].reviewKind,'presentation');assert.equal(r.steps[1].preview.slides.length,1);assert.ok(r.steps[1].preview.slides[0].points.some(x=>x.includes('100')));
+  const edited={title:'Edited overview',slides:[{title:'Verified result',points:['Exact edited content & verified']}]};
+  assert.equal((await api('/validate-preview',{stepId:'2',payload:{...edited,slides:[]}})).data.valid,false);
+  assert.equal((await api('/validate-preview',{stepId:'2',payload:edited})).data.valid,true);
+  assert.equal((await api('/save-preview',{stepId:'2',payload:edited})).data.valid,true);
+  assert.deepEqual((await api('')).data.steps[1].preview,edited);await assert.rejects(readFile(path.join(data,'mutations')));
+  assert.equal((await api('/approve',{stepId:'2',payload:edited})).status,200);
+  for(let i=0;i<100;i++){r=(await api('')).data;if(r.status==='completed'||r.status==='blocked')break;await wait(100)}
+  assert.equal(r.status,'completed');assert.equal(r.steps[1].output.verified,true);assert.deepEqual(r.steps[1].output.artifact.draft,edited);assert.equal(r.steps[1].output.artifact.link,'https://www.canva.com/design/DA_qa/edit');
+  assert.equal((await readFile(path.join(data,'mutations'),'utf8')).trim(),'import');
+ }finally{proc?.kill();await wait(100);await rm(data,{recursive:true,force:true})}
+});

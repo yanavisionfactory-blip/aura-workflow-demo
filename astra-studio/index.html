@@ -111,6 +111,55 @@ button{font-weight:500;border-radius:8px;border-color:#ffffff14;background:var(-
 .app-card .app-actions{flex-wrap:wrap}.app-card .picker-add{color:#e9e2ff;border-color:#7965d4;background:#35305a}
 .connected-app[data-pick-connected]{cursor:pointer;text-align:left}.connected-app[data-pick-connected]:hover{border-color:#8172e5}.connected-app[data-pick-connected][aria-pressed=true]{border-color:#8172e5;background:#32284e}
 @media(max-width:540px){.picker-bar{position:relative}.builder-tool-label{min-width:100%}.hint-row.builder-tools{padding:0 12px 12px}.picker-heading h2{font-size:15px}}
+
+ /* Artifact-first review: the page is the editor, not a provider payload. */
+ .shell[data-view=execution]:has(.review-panel){max-width:960px}
+ .review-panel{background:#0e1421;border:1px solid #2c3548;border-radius:16px;padding:22px}
+ .review-header{display:flex;align-items:flex-start;gap:14px;margin-bottom:18px}
+ .review-app-icon{width:44px;height:44px;display:grid;place-items:center;flex-shrink:0;border:1px solid #7968be66;background:#25213e;color:#b9a9ff;border-radius:12px}
+ .review-kicker{font-size:12px;color:#aaafd0;font-weight:600;margin-bottom:5px}
+ .review-meta h3{font-size:20px;line-height:1.3;margin:0;color:var(--text)}
+ .review-meta p{font-size:13px;color:var(--muted);margin:5px 0 0}
+ .review-inner{margin:0;background:#111827;border:1px solid #ffffff1a;border-radius:13px;overflow:hidden}
+ .review-inner-head{display:flex;align-items:center;gap:8px;padding:14px 18px;font-weight:600;border-bottom:1px solid #ffffff12;color:#e8e9f8}
+ .review-edit-label{margin-left:auto;font-size:11px;color:#a7b1c9;font-weight:400}
+ .preview-body{padding:18px;display:grid;gap:14px}
+ .review-field{margin:0;display:grid;gap:6px;min-width:0}
+ .review-field label,.review-group>label,.presentation-meta label{font-size:12px;color:#cbd4e5;font-weight:600}
+ .review-field input,.review-field textarea,.review-field select,.review-group>select,.presentation-meta input{color:#f0f4fb;background:#0b1120;border:1px solid #303b52;border-radius:8px;width:100%;padding:10px 12px;line-height:1.5}
+ .review-field textarea{min-height:76px;resize:vertical;white-space:pre-wrap}
+ .review-field input:focus,.review-field textarea:focus,.presentation-meta input:focus{outline:2px solid #8f7de9;outline-offset:1px}
+ .review-group{border:1px solid #ffffff15;border-radius:10px;padding:12px;display:grid;gap:10px}
+ .review-group h4{margin:0;font-size:13px;color:#d3daea}
+ .review-stack{display:grid;gap:13px}.review-fixed{display:flex;justify-content:space-between;gap:12px;font-size:12px;color:#b9c5d7}
+ .review-list-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:8px}
+ .review-warning{display:flex;align-items:center;justify-content:space-between;gap:8px;background:#3a2b19;color:#f0c989;border-radius:8px;padding:10px;font-size:12px}
+ .review-validation{font-size:12px;line-height:1.5;color:#9baac0;margin-top:14px;padding:10px 12px;border-radius:8px;background:#ffffff06}
+ .review-validation.valid{color:#64d8b2;background:#34d39910}
+ .review-validation.invalid{color:#f3bb82;background:#f4a34010}
+ .review-actions{border-top:1px solid #ffffff10;margin-top:18px;padding-top:14px;gap:9px;flex-wrap:wrap}
+ .review-actions #reject-step{margin-right:auto}.review-source{font-size:12px;color:#98a9c3;line-height:1.5}
+ .completed-context{margin-bottom:14px;border:1px solid #2b3548;border-radius:10px;background:#101726}
+ .completed-context summary{cursor:pointer;padding:12px 14px;color:#c1cddd;font-size:13px;font-weight:600}
+ .completed-context summary svg{vertical-align:middle;color:var(--green);margin-right:6px}
+ .completed-context-item{padding:12px 15px;border-top:1px solid #ffffff10}.completed-context-item .output{white-space:pre-wrap;line-height:1.6;max-height:320px;overflow:auto;font-size:12px}
+ .review-repair{border:1px solid #8270c84d;background:#17152b;padding:20px;border-radius:12px}.review-repair h3{margin:0 0 8px}.review-repair p{font-size:13px;line-height:1.5;color:#b6bed6}
+ .presentation-meta{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:end}.presentation-info{color:#afa5df;font-size:11px;display:flex;align-items:center;gap:6px;padding-bottom:12px}
+ .slide-deck{display:grid;gap:14px}.slide-unit{min-width:0}
+ .slide-preview{position:relative;aspect-ratio:16/9;padding:5.5% 5.4% 5%;background:#101827;color:#fff;border:1px solid #33435e;border-radius:10px;box-shadow:0 8px 18px #0003;overflow:hidden;display:flex;flex-direction:column;container-type:inline-size}
+ .slide-heading{font:700 clamp(18px,4.2cqw,35px)/1.12 Arial,sans-serif;color:#fff;min-height:17%;display:flex;align-items:center;overflow-wrap:anywhere}
+ .slide-heading textarea{border:1px dashed #7383a04c;border-radius:5px;background:transparent;color:#fff;font:inherit;line-height:inherit;min-height:0;resize:none;padding:0 3px;width:100%}
+ .slide-heading textarea:focus,.slide-point textarea:focus{outline:1px solid #65d2ef;border-color:#65d2ef;background:#152238}
+ .slide-accent{width:9%;height:3px;background:#65d2ef;flex-shrink:0;margin:3% 0 2.2%}
+ .slide-points{display:grid;grid-auto-rows:minmax(0,1fr);gap:2%;flex:1;min-height:0}
+ .slide-point{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:7px;font:400 clamp(10px,2.5cqw,20px)/1.22 Arial,sans-serif;min-height:0;color:#e9edf7;overflow-wrap:anywhere}
+ .slide-bullet{color:#65d2ef;font-weight:700}
+ .slide-point textarea{resize:none;background:transparent;border:1px dashed #7383a04c;border-radius:4px;min-height:0;width:100%;height:100%;color:inherit;font:inherit;line-height:inherit;padding:2px 3px}
+ .slide-delete{background:transparent;border:0;padding:2px;color:#aab7e2;font-size:15px;align-self:center}.slide-add{background:#1a2940;border:1px dashed #53647e;text-align:left;color:#aab7e2;padding:2px 10px;font-size:11px;height:24px;align-self:start}
+ .slide-count{position:absolute;bottom:2%;right:5.5%;color:#aab7e2;font:11px Arial,sans-serif}
+ .result-link{display:inline-flex;margin-top:12px;color:var(--cyan);text-decoration:none}
+ @media(max-width:600px){.review-panel{padding:14px}.preview-body{padding:12px}.presentation-meta{grid-template-columns:1fr}.presentation-info{padding:0}.slide-preview{aspect-ratio:auto;min-height:320px}.slide-point textarea{min-height:45px}.slide-heading textarea{min-height:48px}.slide-points{gap:8px}}
+
 </style>
 </head>
 <body>
@@ -277,9 +326,98 @@ function fields(preview,step){const labels={name:'Label name',to:'To',subject:'S
   return '<div class="field"><label for="payload-'+e(k)+'">'+e(p.label)+(p.required?' *':'')+'</label>'+input+(p.description?'<div class="hint">'+e(p.description)+'</div>':'')+'</div>'}).join('')||'<p class="subtle">No additional parameters. Approving invokes the listed action on the selected account.</p>';
  }
  return Object.entries(preview||{}).map(([k,v])=>'<div class="field"><label for="payload-'+e(k)+'">'+e(labels[k]||k)+'</label>'+(['body','text','description','rows'].includes(k)?'<textarea id="payload-'+e(k)+'" data-field="'+e(k)+'">'+e(v)+'</textarea>':'<input id="payload-'+e(k)+'" data-field="'+e(k)+'" value="'+e(v)+'" '+(run?.qa&&k==='to'?'readonly':'')+'>')+'</div>').join('')}
-function approvalPanel(s){return '<div class="review-panel"><div class="review-header"><div class="review-number">'+(run.steps.indexOf(s)+1)+'</div><div class="review-meta"><div class="subtle"><span class="tool-name">'+e(toolTitle(s.tool))+'</span><span style="color:var(--amber)">'+icon('shield',12)+' needs your review</span><span style="margin-left:auto;color:var(--muted)">'+icon('edit',12)+' editable</span></div><h3>'+e(s.title)+'</h3><p>'+ (run.live?'Review and edit the exact action before AURA executes it.':'Review this simulated action. Nothing will be sent or changed.')+'</p></div></div>'+(s.error?'<div class="error">'+e(friendlyNotice(s.error))+'</div>':'')+'<div class="review-inner"><div class="review-inner-head">'+icon(s.type==='email'?'mail':'sparkles',14)+' '+(s.type==='email'?'Email':e(s.actionName||s.tool+' action'))+'</div><div class="preview-body">'+fields({...s.preview,...approvalDrafts.get(run.id+':'+s.id)},s)+'</div></div><div class="action-row">'+button('reject-step','Skip this action','quiet')+button('approve-step',run.live?(s.type==='email'?'Approve & send '+icon('arrow',14):'Approve & execute '+icon('arrow',14)):'Approve & simulate '+icon('arrow',14),'primary')+'</div></div>'}
+function reviewLabel(k,label){const names={input:'Action details',title:'Title',name:'Name',to:'To',subject:'Subject',body:'Message',text:'Message',content:'Content',description:'Description',summary:'Title',start:'Start',end:'End',rows:'Rows',channel:'Channel',spreadsheetId:'Spreadsheet',range:'Cell range',file_content:'File content',design_type:'Design type',asset_id:'Asset',points:'Key points',slides:'Slides'};return names[k]||((!label||label===k?k:label).replace(/[_-]+/g,' ').replace(/([a-z])([A-Z])/g,'$1 $2').replace(/^./,x=>x.toUpperCase()))}
+const pathAttr=p=>e(JSON.stringify(p));
+const atPath=(o,p)=>p.reduce((v,k)=>v?.[k],o);
+function updatePath(o,p,v,remove=false){let n=o;for(let i=0;i<p.length-1;i++){const k=p[i];if(!n[k]||typeof n[k]!=='object')n[k]=typeof p[i+1]==='number'?[]:{};n=n[k]}const k=p.at(-1);if(remove){if(Array.isArray(n))n.splice(k,1);else delete n[k]}else n[k]=v}
+const reviewKey=s=>run.id+':'+s.id;
+function editableDraft(s){const key=reviewKey(s);if(!approvalDrafts.has(key))approvalDrafts.set(key,structuredClone(s.preview||{}));return approvalDrafts.get(key)}
+function schemaSeed(sc){if(Object.hasOwn(sc||{},'const'))return sc.const;if(sc?.enum?.length)return sc.enum[0];if(sc?.anyOf||sc?.oneOf)return schemaSeed((sc.anyOf||sc.oneOf)[0]);if(sc?.type==='object'||sc?.properties)return Object.fromEntries(Object.entries(sc.properties||{}).filter(([k,p])=>(sc.required||[]).includes(k)||Object.hasOwn(p,'const')).map(([k,p])=>[k,schemaSeed(p)]));if(sc?.type==='array')return [];if(sc?.type==='boolean')return false;if(['number','integer'].includes(sc?.type))return sc.minimum??0;return ''}
+function schemaMatch(sc,v){if(v===undefined||v===null)return false;if(Object.hasOwn(sc,'const'))return v===sc.const;if(sc.enum)return sc.enum.includes(v);if(sc.properties)return typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).every(k=>Object.hasOwn(sc.properties,k))&&Object.entries(sc.properties).every(([k,p])=>!Object.hasOwn(p,'const')||v[k]===p.const);return sc.type==='array'?Array.isArray(v):sc.type==='integer'?Number.isInteger(v):typeof v===sc.type}
+function reviewNode(sc,val,path,label,required=false,depth=0){
+ if(depth>8)return '<p class="review-warning">This field is too complex to review safely.</p>';
+ sc=sc||{};const id='review-'+path.join('-'),attr=' id="'+e(id)+'" data-review-path="'+pathAttr(path)+'"';
+ const variants=sc.anyOf||sc.oneOf;
+ if(variants?.length){const match=variants.findIndex(x=>schemaMatch(x,val)),ix=Math.max(0,match),v=variants[ix];return '<div class="review-group"><label for="'+e(id)+'-variant">'+e(label)+'</label><select id="'+e(id)+'-variant" data-review-variant="'+pathAttr(path)+'">'+variants.map((x,i)=>{const c=Object.entries(x.properties||{}).find(([,y])=>Object.hasOwn(y,'const'));return '<option value="'+i+'" '+(i===ix?'selected':'')+'>'+e(x.title||c?.[1]?.const||reviewLabel(x.type||'Option')+' '+(i+1))+'</option>'}).join('')+'</select>'+reviewNode(v,val,path,'',required,depth+1)+'</div>'}
+ if(sc.properties||sc.type==='object'){
+  const props=sc.properties||{},v=val&&typeof val==='object'&&!Array.isArray(val)?val:{},unknown=Object.keys(v).filter(k=>!Object.hasOwn(props,k));
+  return '<div class="'+(label?'review-group':'review-stack')+'">'+(label?'<h4>'+e(label)+'</h4>':'')+Object.entries(props).map(([k,p])=>reviewNode(p,v[k],path.concat(k),reviewLabel(k,p.title),(sc.required||[]).includes(k),depth+1)).join('')+unknown.map(k=>'<div class="review-warning"><span>Unsupported field: '+e(reviewLabel(k))+'</span><button type="button" class="secondary" data-review-remove="'+pathAttr(path.concat(k))+'">Remove field</button></div>').join('')+'</div>';
+ }
+ if(sc.type==='array'||Array.isArray(val)){
+  const arr=Array.isArray(val)?val:[],items=sc.items||{type:'string'};
+  return '<div class="review-group"><h4>'+e(label||'Items')+(required?' *':'')+'</h4>'+arr.map((item,i)=>'<div class="review-list-row"><div>'+reviewNode(items,item,path.concat(i),'Item '+(i+1),true,depth+1)+'</div><button type="button" class="quiet" aria-label="Remove item '+(i+1)+'" data-review-remove="'+pathAttr(path.concat(i))+'">×</button></div>').join('')+'<button type="button" class="secondary" data-review-add="'+pathAttr(path)+'" '+(arr.length>=Math.min(sc.maxItems||200,200)?'disabled':'')+'>＋ Add item</button></div>';
+ }
+ if(Object.hasOwn(sc,'const'))return '<div class="review-fixed"><span>'+e(label||'Type')+'</span><strong>'+e(sc.const)+'</strong></div>';
+ let type=sc.type;if(type==='any'||!type||Array.isArray(type))type=typeof val==='boolean'?'boolean':typeof val==='number'?'number':typeof val==='object'&&val!==null?'object':'string';
+ if(type==='object')return '<div class="review-warning">This app did not describe the fields in '+e(label)+'. Choose an action with a supported review format.</div>';
+ let html='';
+ if(sc.enum?.length){html='<select'+attr+' data-review-value="json"><option value="">Select…</option>'+sc.enum.map(v=>'<option value="'+e(JSON.stringify(v))+'" '+(v===val?'selected':'')+'>'+e(v)+'</option>').join('')+'</select>'}
+ else if(type==='boolean')html='<select'+attr+' data-review-value="json"><option value="">Select…</option><option value="true" '+(val===true?'selected':'')+'>Yes</option><option value="false" '+(val===false?'selected':'')+'>No</option></select>';
+ else if(type==='number'||type==='integer')html='<input'+attr+' data-review-value="number" type="number" step="'+(type==='integer'?'1':'any')+'" value="'+e(val??'')+'" '+(sc.minimum!==undefined?'min="'+e(sc.minimum)+'"':'')+' '+(sc.maximum!==undefined?'max="'+e(sc.maximum)+'"':'')+'>';
+ else if(/body|text|content|message|description|brief|caption|notes|comment|markdown|html/i.test(path.at(-1)||'')||String(val??'').length>100)html='<textarea'+attr+' data-review-value="text" rows="'+Math.min(12,Math.max(3,Math.ceil(String(val??'').length/85)))+'" '+(sc.maxLength?'maxlength="'+e(sc.maxLength)+'"':'')+'>'+e(val??'')+'</textarea>';
+ else html='<input'+attr+' data-review-value="text" value="'+e(val??'')+'" '+(sc.maxLength?'maxlength="'+e(sc.maxLength)+'"':'')+'>';
+ return '<div class="field review-field"><label for="'+e(id)+'">'+e(label||'Value')+(required?' *':'')+'</label>'+html+'</div>';
+}
+function reviewSchema(s){
+ const spec=specFor(s.op);if(spec?.schema)return spec.schema;
+ if(s.type==='dynamic'){return {type:'object',properties:Object.fromEntries((s.fields||[]).map(f=>[f.name,{type:f.type.endsWith('[]')?'array':f.type,...(f.type.endsWith('[]')?{items:{type:f.type.slice(0,-2)}}:{}),title:f.label,...(f.options?.length?{enum:f.options.map(x=>x.value)}:{})}])),required:(s.fields||[]).filter(f=>f.required).map(f=>f.name)}}
+ return null;
+}
+function schemaAt(sc,path,draft){
+ let v=draft;for(const k of path){while(sc?.anyOf||sc?.oneOf){const variants=sc.anyOf||sc.oneOf;sc=variants.find(x=>schemaMatch(x,v))||variants[0]}sc=typeof k==='number'?sc?.items:sc?.properties?.[k];v=v?.[k]}return sc;
+}
+function reviewGeneric(s,draft){
+ const schema=reviewSchema(s);if(!schema)return fields(draft,s);
+ const hidden=new Set(s.reviewHidden||[]),props=schema.properties||{},out=[];
+ for(const [k,sc] of Object.entries(props)){if(hidden.has(k))continue;out.push(reviewNode(sc,draft[k],[k],k==='input'&&sc.type==='object'?'':reviewLabel(k,sc.title),(schema.required||[]).includes(k)))}
+ for(const k of Object.keys(draft))if(!hidden.has(k)&&!Object.hasOwn(props,k))out.push('<div class="review-warning"><span>Unsupported field: '+e(reviewLabel(k))+'</span><button class="secondary" data-review-remove="'+pathAttr([k])+'">Remove field</button></div>');
+ return out.join('')||'<p class="subtle">No additional information is required for this action.</p>';
+}
+function slideCard(slide,index,count,edit=false){
+ const title=slide?.title||'',points=Array.isArray(slide?.points)?slide.points:[],path=['slides',index];
+ return '<div class="slide-preview"><div class="slide-heading">'+(edit?'<textarea aria-label="Slide '+(index+1)+' heading" data-review-path="'+pathAttr(path.concat('title'))+'" data-review-value="text" rows="2" maxlength="84" placeholder="Slide heading">'+e(title)+'</textarea>':e(title))+'</div><div class="slide-accent"></div><div class="slide-points">'+points.map((point,j)=>'<div class="slide-point"><span class="slide-bullet">•</span>'+(edit?'<textarea aria-label="Slide '+(index+1)+' point '+(j+1)+'" data-review-path="'+pathAttr(path.concat('points',j))+'" data-review-value="text" maxlength="145" rows="2" placeholder="Enter a factual point">'+e(point)+'</textarea><button class="slide-delete" title="Remove point" aria-label="Remove point '+(j+1)+'" data-review-remove="'+pathAttr(path.concat('points',j))+'">×</button>':'<span>'+e(point)+'</span>')+'</div>').join('')+(edit&&points.length<4?'<button class="slide-add" data-review-add-point="'+index+'">＋ Add point</button>':'')+'</div>'+(count>1?'<span class="slide-count">'+(index+1)+' / '+count+'</span>':'')+'</div>';
+}
+function presentationEditor(s,draft){
+ const slides=Array.isArray(draft.slides)?draft.slides:[],count=specFor(s.op)?.slideCount;
+ return '<div class="presentation-meta"><div class="field"><label for="presentation-title">Presentation name</label><input id="presentation-title" data-review-path="'+pathAttr(['title'])+'" data-review-value="text" maxlength="50" value="'+e(draft.title||'')+'"></div><div class="presentation-info">'+icon('edit',14)+' Edit the slide directly</div></div><div class="slide-deck">'+slides.map((slide,i)=>'<div class="slide-unit">'+slideCard(slide,i,slides.length,true)+(!count&&slides.length>1?'<button type="button" class="quiet" data-review-remove="'+pathAttr(['slides',i])+'">Remove slide</button>':'')+'</div>').join('')+(!count&&slides.length<5?'<button class="secondary" id="add-slide">＋ Add slide</button>':'')+'</div><p class="hint">The approved text will be imported as editable slide elements. Canva may adjust the layout slightly when importing.</p>';
+}
+function completedDuringReview(s){
+ const done=run.steps.slice(0,run.steps.indexOf(s)).filter(x=>x.status==='completed');
+ if(!done.length)return '';
+ return '<details class="completed-context"><summary>'+icon('check',15)+' Completed work · '+done.length+' step'+(done.length===1?'':'s')+'</summary>'+done.map(x=>'<div class="completed-context-item"><div class="workspace"><strong>'+e(x.title)+'</strong>'+statusBadge(x.status)+'</div><div class="output">'+formatOutput(x.output)+'</div></div>').join('')+'</details>';
+}
+function approvalPanel(s){
+ const type=s.reviewKind==='presentation'?'Presentation':s.type==='email'?'Email':s.type==='message'?'Message':s.type==='event'?'Calendar event':s.type==='table'?'Spreadsheet rows':'Action details';
+ const draft=editableDraft(s),repair=s.reviewRepair;
+ return '<div class="review-panel"><div class="review-header"><span class="review-app-icon">'+icon(s.type==='email'?'mail':s.reviewKind==='presentation'||repair?'file':'edit',20)+'</span><div class="review-meta"><div class="review-kicker">'+e(toolTitle(s.tool))+' · Step '+(run.steps.indexOf(s)+1)+' of '+run.steps.length+'</div><h3>'+e(s.title)+'</h3><p>'+(run.live?'Draft — nothing has been sent or created yet.':'Demo preview — no live action will be taken.')+'</p></div></div>'+completedDuringReview(s)+(s.error?'<div class="error">'+e(friendlyNotice(s.error))+'</div>':'')+(repair?'<div class="review-repair"><h3>Prepare an editable presentation</h3><p>The previous draft used a blank-design action that cannot create slides. Build a new slide preview using the completed analysis. The original completed steps will be kept.</p>'+button('repair-preview','Prepare editable preview','primary')+'</div>':'<div class="review-inner"><div class="review-inner-head">'+icon(s.type==='email'?'mail':'edit',15)+' '+type+'<span class="review-edit-label">Editable draft</span></div><div class="preview-body">'+(s.reviewKind==='presentation'?presentationEditor(s,draft):reviewGeneric(s,draft))+'</div></div>'+(s.reviewSource?.note?'<p class="review-source">'+e(s.reviewSource.note)+'</p>':'')+'<div class="review-validation" id="review-validation" role="status">Checking draft…</div>')+'<div class="action-row review-actions">'+button('reject-step','Skip this action','quiet')+(repair?'':button('save-preview','Save draft','secondary')+button('approve-step',run.live?(s.type==='email'?'Approve & send '+icon('arrow',14):s.reviewKind==='presentation'?'Approve & create in Canva '+icon('arrow',14):'Approve & execute '+icon('arrow',14)):'Approve & simulate '+icon('arrow',14),'primary'))+'</div></div>';
+}
+let reviewValidationTimer,reviewValidationSeq=0;
+function bindReview(s){
+ const draft=editableDraft(s),key=reviewKey(s),runId=run.id;
+ const status=()=>$('#review-validation'),btn=()=>$('#approve-step'),saveBtn=()=>$('#save-preview');
+ function schedule(){
+  if(!status())return;
+  clearTimeout(reviewValidationTimer);const seq=++reviewValidationSeq;status().textContent='Checking draft…';status().className='review-validation';if(btn())btn().disabled=true;if(saveBtn())saveBtn().disabled=true;
+  reviewValidationTimer=setTimeout(async()=>{if(view!=='execution'||tab!=='preview'||run?.id!==runId||!status())return;try{const result=await api('/runs/'+runId+'/validate-preview',{stepId:s.id,payload:structuredClone(draft)});if(seq!==reviewValidationSeq||view!=='execution'||tab!=='preview'||run?.id!==runId||reviewKey(s)!==key||!status())return;status().textContent=result.valid?'Ready to approve. Your edits will be used exactly.':friendlyNotice(result.message||'Review the required fields.');status().className='review-validation '+(result.valid?'valid':'invalid');if(btn())btn().disabled=!result.valid;if(saveBtn())saveBtn().disabled=!result.valid}catch(err){if(seq===reviewValidationSeq&&status()){status().textContent='Could not check the draft. Edit a field or reopen the review to try again.';status().className='review-validation invalid'}}},250)
+ }
+ if(s.reviewRepair){handle('repair-preview',()=>decision('repair-preview',s.id));return}
+ document.querySelectorAll('[data-review-path]').forEach(n=>{n.oninput=()=>{const p=JSON.parse(n.dataset.reviewPath);let v=n.value;if(n.dataset.reviewValue==='number')v=v===''?undefined:Number(v);else if(n.dataset.reviewValue==='json')v=v===''?undefined:JSON.parse(v);updatePath(draft,p,v,v===undefined);schedule()}});
+ document.querySelectorAll('[data-field]').forEach(n=>{n.oninput=()=>{draft[n.dataset.field]=n.value;schedule()}});
+ document.querySelectorAll('[data-review-remove]').forEach(n=>n.onclick=()=>{updatePath(draft,JSON.parse(n.dataset.reviewRemove),null,true);render()});
+ document.querySelectorAll('[data-review-add]').forEach(n=>n.onclick=()=>{const p=JSON.parse(n.dataset.reviewAdd),arr=atPath(draft,p)||[],sc=schemaAt(reviewSchema(s),p,draft);updatePath(draft,p,[...arr,schemaSeed(sc?.items||{type:'string'})]);render()});
+ document.querySelectorAll('[data-review-variant]').forEach(n=>n.onchange=()=>{const p=JSON.parse(n.dataset.reviewVariant),sc=schemaAt(reviewSchema(s),p,draft);updatePath(draft,p,schemaSeed((sc.anyOf||sc.oneOf)[Number(n.value)]));render()});
+ document.querySelectorAll('[data-review-add-point]').forEach(n=>n.onclick=()=>{const p=['slides',Number(n.dataset.reviewAddPoint),'points'],arr=atPath(draft,p)||[];updatePath(draft,p,[...arr,'']);render()});
+ handle('add-slide',()=>{draft.slides.push({title:'',points:['']});render()});
+ handle('save-preview',async()=>{if(loading||saveBtn()?.disabled)return;loading=true;try{const result=await api('/runs/'+run.id+'/save-preview',{stepId:s.id,payload:structuredClone(draft)});if(!result.valid){status().textContent=friendlyNotice(result.message);status().className='review-validation invalid';return}run=result.run;approvalDrafts.set(key,structuredClone(run.steps.find(x=>x.id===s.id).preview));notify('Draft saved. Nothing was executed.');render()}catch(err){error(err)}finally{loading=false}});
+ handle('approve-step',()=>{if(!btn()?.disabled)decision('approve',s.id,structuredClone(draft))});
+ schedule();
+}
 function formatOutput(o){
  if(!o)return '';
+ if(o.artifact?.kind==='presentation'){
+  const draft=o.artifact.draft,link=o.artifact.link;
+  return '<p>'+e(o.summary||'Canva confirmed the presentation.')+'</p><div class="slide-deck">'+(draft?.slides||[]).map((slide,i)=>slideCard(slide,i,draft.slides.length,false)).join('')+'</div>'+(typeof link==='string'&&/^https:\/\/(?:www\.)?canva\.com\/design\//.test(link)?'<a class="secondary result-link" href="'+e(link)+'" target="_blank" rel="noopener noreferrer">Open in Canva ↗</a>':'');
+ }
  // Output is an explicit presentation projection, not a raw provider payload.
  // Never fall back to serializing a response object into the result card.
  if(typeof o.body==='string')return e(o.body);
@@ -302,12 +440,12 @@ function execution(){
  handle('preview-tab',()=>{if(!awaitingReview())return;lastApproval=awaitingReview().id;tab='preview';render()});handle('monitor-tab',()=>{tab='monitor';if(awaitingReview())lastApproval=awaitingReview().id;render()});handle('new-workflow',()=>{resetBuilder();navigate('home')});handle('run-history',()=>navigate('history'));handle('market-fix',()=>navigate('market'));
  handle('choose-reconnect',async()=>{try{const spec=specFor(current.op);connected=(await api('/connections')).list||[];const candidates=connected.filter(c=>sameTool(c,current.slug)&&(!current.provider||c.provider===current.provider)&&(!spec?.configKey||c.configKey===spec.configKey));if(!candidates.length){notify('Connect this app first, then return to this workflow.');navigate('market');return}modal('Choose the account to resume with','<p class="subtle">AURA will keep the completed steps and resume only the blocked step using the account you select.</p><div class="field"><select id="resume-account">'+candidates.map((c,i)=>'<option value="'+i+'">'+e(c.name+(candidates.length>1?' · Account '+(i+1):''))+'</option>').join('')+'</select></div>'+button('confirm-resume-account','Use account and resume','primary'));handle('confirm-resume-account',()=>{const c=candidates[Number($('#resume-account').value)];if(c){closeModal();decision('retry',current.id,{connectionId:c.id})}})}catch(err){error(err)}});
 
- if(current?.status==='approval'){const k=run.id+':'+current.id;document.querySelectorAll('[data-field]').forEach(n=>n.oninput=()=>{const v={};document.querySelectorAll('[data-field]').forEach(f=>v[f.dataset.field]=f.value);approvalDrafts.set(k,v)})}
+ if(current?.status==='approval'&&tab==='preview')bindReview(current);
  const readParams=()=>{const payload={};document.querySelectorAll('[data-field]').forEach(n=>payload[n.dataset.field]=n.value);return payload};
- handle('approve-step',()=>decision('approve',current.id,readParams()));handle('provide-input',()=>decision('provide-input',current.id,readParams()));
+ handle('provide-input',()=>decision('provide-input',current.id,readParams()));
  handle('reject-step',()=>decision('reject',current.id));handle('retry-step',()=>decision('retry',current.id));handle('skip-step',()=>decision('skip',current.id));
 }
-async function decision(cmd,id,payload){if(loading)return;loading=true;stopPoll();try{run=await api('/runs/'+run.id+'/'+cmd,{stepId:id,payload});approvalDrafts.delete(run.id+':'+id);monitorFirst();render()}catch(err){error(err)}finally{loading=false;if(view==='execution')startPoll()}}
+async function decision(cmd,id,payload){if(loading)return;loading=true;stopPoll();try{run=await api('/runs/'+run.id+'/'+cmd,{stepId:id,payload});approvalDrafts.delete(run.id+':'+id);if(cmd==='repair-preview'){tab='preview';lastApproval=id}else monitorFirst();render()}catch(err){error(err)}finally{loading=false;if(view==='execution')startPoll()}}
 function startPoll(){
  stopPoll();if(!run||run.status==='completed')return;const epoch=pollEpoch;let fetching=false;
  poll=setInterval(async()=>{
@@ -321,7 +459,7 @@ function startPoll(){
    // Only ready, prepared direct actions open Preview. Keep Monitor visible briefly at the start and after a decision, even if preparation is instantaneous.
    if(review&&lastApproval!==review.id&&Date.now()-monitorSince>=MIN_MONITOR_MS){tab='preview';lastApproval=review.id;changed=true}
    else if(!review&&tab==='preview'){tab='monitor';changed=true}
-   if(changed&&!(tab==='preview'&&previous.status==='approval'&&previous.steps.find(x=>x.status==='approval')?.id===review?.id&&lastApproval===review?.id&&document.querySelector('#approve-step')))render();
+   if(changed&&!(tab==='preview'&&previous.status==='approval'&&previous.steps.find(x=>x.status==='approval')?.id===review?.id&&lastApproval===review?.id&&(document.querySelector('#approve-step')||document.querySelector('#repair-preview'))&&previous.steps.find(x=>x.status==='approval')?.reviewKind===review?.reviewKind))render();
    if(run.status==='completed')stopPoll();
   }catch(err){if(epoch===pollEpoch)error(err)}finally{fetching=false}
  },650)
