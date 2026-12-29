@@ -69,6 +69,20 @@ export async function completeCanvaListing(fetchPage,{maxPages=10}={}){
  }
  throw fail('Canva returned an incomplete list. AURA will not risk creating a duplicate.');
 }
+// Search a complete owned listing before every import. Exact titles are used
+// to avoid accidentally substituting an unrelated design with similar words.
+export function exactCanvaCandidates(result,title){
+ const listing=canvaListing(result);
+ if(listing.continuation)throw fail('Canva returned an incomplete list. AURA will not risk creating a duplicate.');
+ const target=String(title).normalize('NFC').trim().toLocaleLowerCase('en-US');
+ return [...new Map(listing.items.filter(x=>resourceId(x?.id)&&typeof x.title==='string'&&x.title.normalize('NFC').trim().toLocaleLowerCase('en-US')===target).map(x=>[x.id,x])).values()];
+}
+export function canvaReuseCandidate(result,title,knownIds){
+ const exact=exactCanvaCandidates(result,title);
+ if(!exact.length)return {kind:'absent'};
+ if(exact.length===1&&knownIds.includes(exact[0].id))return {kind:'verified_prior',id:exact[0].id,item:exact[0]};
+ return {kind:'conflict',items:exact};
+}
 export function canvaOwnedCandidates(result,{title,dispatchedAt,id}){
  const listing=canvaListing(result);
  if(listing.continuation||!Number.isFinite(dispatchedAt)||dispatchedAt<=0)throw fail('Canva did not return a complete matching design list.');
