@@ -203,18 +203,21 @@ export async function fixedDocsTool(cp,user,account,key,makeArgs){
 }
 
 // A native Drive search uses an allowlisted registered read, not a privileged proxy.
-export async function fixedDriveSearch(cp,user,account,query,title){
+export async function fixedDriveSearch(cp,user,account,query,title,{mimeType="application/vnd.google-apps.document",pageToken=null,strictQuery=false}={}){
  if(account?.provider!=='composio'||account.providerSlug!=='googledrive')throw executionError('connection_required');
  const tools=await discoverComposio(cp,account,['GOOGLEDRIVE_FIND_FILE','GOOGLEDRIVE_LIST_FILES']);
- const a=tools.find(x=>x.key==='GOOGLEDRIVE_FIND_FILE'&&!x.write)||tools.find(x=>x.key==='GOOGLEDRIVE_LIST_FILES'&&!x.write);
+ const ordered=strictQuery?['GOOGLEDRIVE_LIST_FILES','GOOGLEDRIVE_FIND_FILE']:['GOOGLEDRIVE_FIND_FILE','GOOGLEDRIVE_LIST_FILES'];
+ const a=ordered.map(key=>tools.find(x=>x.key===key&&!x.write&&(!strictQuery||['q','query','search_query'].some(k=>x.schema.properties[k]?.type==='string'))&&(!pageToken||['page_token','pageToken','next_page_token'].some(k=>x.schema.properties[k]?.type==='string')))).find(Boolean);
  if(!a)throw executionError('schema_changed');
  const props=a.schema.properties,args={};
  const k=['q','query','search_query'].find(k=>props[k]?.type==='string');
  if(k)args[k]=query;
- else{const name=['name','file_name','fileName','filename'].find(k=>props[k]?.type==='string');if(!name)throw executionError('schema_changed');args[name]=title}
+ else{if(strictQuery)throw executionError('schema_changed');const name=['name','file_name','fileName','filename'].find(k=>props[k]?.type==='string');if(!name)throw executionError('schema_changed');args[name]=title}
  for(const k of ['page_size','pageSize','max_results','limit'])if(['integer','number'].includes(props[k]?.type))args[k]=25;
- if(props.fields?.type==='string')args.fields='nextPageToken,files(id,name,mimeType,webViewLink)';
- if(props.mime_type?.type==='string')args.mime_type='application/vnd.google-apps.document';
+ if(props.fields?.type==='string')args.fields=strictQuery?'nextPageToken,incompleteSearch,files(id,name,mimeType,parents,webViewLink)':'nextPageToken,files(id,name,mimeType,webViewLink)';
+ if(mimeType&&props.mime_type?.type==='string')args.mime_type=mimeType;
+ if(pageToken){const k=['page_token','pageToken','next_page_token'].find(k=>props[k]?.type==='string');if(!k)throw executionError('schema_changed');args[k]=pageToken}
+ for(const k of ['supports_all_drives','supportsAllDrives','include_items_from_all_drives','includeItemsFromAllDrives'])if(props[k]?.type==='boolean')args[k]=true;
  return executeComposio(cp,user,a,args,account,x=>x);
 }
 // Ground cell reads in provider-returned spreadsheet metadata, never in

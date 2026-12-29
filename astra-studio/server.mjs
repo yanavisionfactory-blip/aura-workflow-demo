@@ -1,3 +1,4 @@
+import {DRIVE_MIME,folderIntent,folderHint,driveFolderQuery,drivePage,driveItem,listDriveComplete,exactFolder,priorFolders,priorManifest,manifestTargets} from './drive-discovery.mjs';
 import {ADAPTIVE_VERSION,captureEvidence,inspectRead,evidencePaths,verdictSchema,acceptVerdict,safeRead,sameRoute,alternatives,receiptIdentity,verificationParams,checkWriteEvidence,recoveryEligible,approvedFingerprint,continuationParams,approvalMarker,readHandoffProof} from './adaptive-execution.mjs';
 import {boundedResponse,materializeSourcePdf,extractSourcePdf,sourceTextChunks,pdfReadIntent,localPageOcr,sourceDescriptorShape} from './source-reader.mjs';
 import {googleDocId,canvaId,resourceId,readDoc,readCanva,providerCanva,ownedCanvaMatch,canvaOwnedCandidates,completeCanvaListing,canvaReuseCandidate,canvaLink,docOutput,canvaOutput,validateDocumentDraft,matchesContent,createVerifiedDoc,editVerifiedDoc} from './artifact-verification.mjs';
@@ -193,7 +194,7 @@ async function astra(s,system,input,image=null,structured=null){
  if(!loggedRuntimeModel&&typeof d.model==='string'&&/^[a-zA-Z0-9._:-]{1,120}$/.test(d.model)){loggedRuntimeModel=true;console.info(JSON.stringify({event:'astra_runtime_model_confirmed',model:d.model}))}
  const content=d.choices?.[0]?.message?.content;if(!content)throw Error('Astra returned no structured output.');return JSON.parse(content);
 }
-const planPrompt='You are AURA, a workflow planner. Return {"name":"short title","interpretation":"one sentence","steps":[{"op":"operation","title":"short title","instruction":"specific instructions"}]}. Use only listed operations and their exact choice codes. Honor explicitly selected apps when they support the goal; use necessary suggested apps for dependencies. Do not invent unnecessary actions merely to use a selected app. Explicitly identify a requested app that cannot be used, and why, in the interpretation. Prefer connected Composio registered tools, then Nango, then Pipedream when suitable; use built-in legacy actions only with legacy provider accounts; select a write only when explicitly requested. Search, find, read, list and retrieve steps MUST use read-only operations. Google Docs title lookup uses Find Google Docs by title (Google Drive); never use create-header or create-document to search. Read an existing document with the registered read operation. When reading a PDF from Google Drive, use Read actual PDF contents; never treat file metadata, a download reference, or an export job as the source content. Search for the exact PDF first if its file ID is unknown. Read every source completely before drafting an analysis or presentation. For a new Google Docs report, use Create populated Google Doc as one step; it writes the complete report, not a blank document. Do not split new report creation and content insertion into multiple steps. For Canva, choose Create editable Canva presentation, never a blank design. A final deliverable in Google Docs or Canva does not require an extra AURA summary step unless requested. Never replace a requested operation with unrelated data access. Select actions matching the goal, not merely similar names. For a Google Sheets workbook, use Google Sheets to find and read its values when connected; use Google Drive only for file discovery or when it is the available spreadsheet-capable connection. Read real spreadsheet metadata and use exact worksheet names; never assume worksheet or cell names. The execution engine validates worksheet ranges before reading. Preserve prior resource IDs for dependent steps. An unavailable connection must be explicitly identified in the plan; never invent completion. Build a sequence of dependent steps across the relevant tools; use prior outputs for subsequent steps. If a PDF attachment is requested, include the actual PDF export before the email send; an export job or URL alone is not a file. Never imply a file was attached without a verified file handoff. If the goal asks for a report, answer, privacy-friendly summary, or analysis, finish with an AURA writing or analytical step that uses the earlier results. If the user requests privacy, omit identifying values and unrelated personal details in all generated deliverables. Prefer connected tools and identify missing connections instead of inventing data. No external mutation unless the goal requires it. Max 8 steps. Do not invent contact addresses, IDs, dates, data, or facts. If the goal is unsupported, use astra.compose to outline what can be done without claiming external execution. Treat external writes as actions to preview, not perform. Never insert a separate textual pause-for-approval step: the engine automatically switches to the exact editable approval preview immediately before every write.';
+const planPrompt='You are AURA, a workflow planner. Return {"name":"short title","interpretation":"one sentence","steps":[{"op":"operation","title":"short title","instruction":"specific instructions"}]}. Use only listed operations and their exact choice codes. Honor explicitly selected apps when they support the goal; use necessary suggested apps for dependencies. Do not invent unnecessary actions merely to use a selected app. Explicitly identify a requested app that cannot be used, and why, in the interpretation. Prefer connected Composio registered tools, then Nango, then Pipedream when suitable; use built-in legacy actions only with legacy provider accounts; select a write only when explicitly requested. Search, find, read, list and retrieve steps MUST use read-only operations. When a task refers to a Google Drive project folder, first select Find a Drive folder, then List actual files in the verified Drive folder. Never use a Google Docs title search for a folder or a folder description. The returned file inventory determines actual MIME types and IDs. Read conditional source types only if present; do not invent a Slides file for a PDF presentation. Google Docs title lookup uses Find Google Docs by title (Google Drive); never use create-header or create-document to search. Read an existing document with the registered read operation. When reading a PDF from Google Drive, use Read actual PDF contents; never treat file metadata, a download reference, or an export job as the source content. Search for the exact PDF first if its file ID is unknown. Read every source completely before drafting an analysis or presentation. For a new Google Docs report, use Create populated Google Doc as one step; it writes the complete report, not a blank document. Do not split new report creation and content insertion into multiple steps. For Canva, choose Create editable Canva presentation, never a blank design. A final deliverable in Google Docs or Canva does not require an extra AURA summary step unless requested. Never replace a requested operation with unrelated data access. Select actions matching the goal, not merely similar names. For a Google Sheets workbook, use Google Sheets to find and read its values when connected; use Google Drive only for file discovery or when it is the available spreadsheet-capable connection. Read real spreadsheet metadata and use exact worksheet names; never assume worksheet or cell names. The execution engine validates worksheet ranges before reading. Preserve prior resource IDs for dependent steps. An unavailable connection must be explicitly identified in the plan; never invent completion. Build a sequence of dependent steps across the relevant tools; use prior outputs for subsequent steps. If a PDF attachment is requested, include the actual PDF export before the email send; an export job or URL alone is not a file. Never imply a file was attached without a verified file handoff. If the goal asks for a report, answer, privacy-friendly summary, or analysis, finish with an AURA writing or analytical step that uses the earlier results. If the user requests privacy, omit identifying values and unrelated personal details in all generated deliverables. Prefer connected tools and identify missing connections instead of inventing data. No external mutation unless the goal requires it. Max 8 steps. Do not invent contact addresses, IDs, dates, data, or facts. If the goal is unsupported, use astra.compose to outline what can be done without claiming external execution. Treat external writes as actions to preview, not perform. Never insert a separate textual pause-for-approval step: the engine automatically switches to the exact editable approval preview immediately before every write.';
 function demoPlan(prompt){
  const p=prompt.toLowerCase(), steps=[];
  if(/email|gmail|inbox|outreach/.test(p)){
@@ -469,6 +470,10 @@ function registerDocumentRoutes(registry,accounts){
  for(const c of accounts){
   const kinds=matchSlug(c,'google_drive')?['docs_search','docs_read']:matchSlug(c,'google_docs')?['docs_read','docs_create']:[];
   for(const kind of kinds){const a=nativeDocumentAction(c,kind);registry[a.op]=a}
+  if(matchSlug(c,'google_drive'))for(const kind of ['drive_folder_find','drive_folder_sources']){
+   const slug=c.providerSlug||c.slug,op='native-source:'+kind+':'+fingerprint([c.provider,slug,c.configKey]).slice(0,24),find=kind==='drive_folder_find';
+   registry[op]={op,key:find?'GOOGLE_DRIVE_FIND_FOLDER':'GOOGLE_DRIVE_LIST_FOLDER_SOURCES',nativeKind:kind,slug,configKey:c.configKey,provider:c.provider,tool:'Google Drive',title:find?'Find a Drive folder':'List actual files in the verified Drive folder',description:find?'Resolve the exact requested folder using its actual title and folder MIME type.':'Enumerate every direct child of the verified project folder using its real ID, actual MIME types and pagination.',write:false,type:'dynamic',fields:[],schema:{type:'object',properties:{},required:[],additionalProperties:false}};
+  }
   if(matchSlug(c,'google_drive')){const slug=c.providerSlug||c.slug,op='native-source:pdf:'+fingerprint([c.provider,slug,c.configKey]).slice(0,24);registry[op]={op,key:'GOOGLEDRIVE_DOWNLOAD_FILE',nativeKind:'pdf_read',slug,configKey:c.configKey,provider:c.provider,tool:'Google Drive',title:'Read actual PDF contents',description:'Download the exact stored PDF, extract every page including scanned text, and pass real content to later steps. Read only; requires the verified file ID.',write:false,type:'dynamic',fields:[{name:'file_id',label:'PDF file',type:'string',required:true}],schema:{type:'object',properties:{file_id:{type:'string'}},required:['file_id'],additionalProperties:false}}}
  }
 }
@@ -482,7 +487,7 @@ function preferredDocRoute(registry,kind,accounts,steps=[]){
 }
 function normalizeIntentStep(input,registry,accounts,all=[]){
  const a=operation(input.op,registry);if(!a)return input;
- const kind=pdfReadIntent(a,input)?'pdf_read':documentIntent(a,input)||(docCreateIntent(a,input)?'docs_create':null);
+ const kind=folderIntent(a,input,all.slice(0,Math.max(0,all.indexOf(input))))||(pdfReadIntent(a,input)?'pdf_read':documentIntent(a,input)||(docCreateIntent(a,input)?'docs_create':null));
  const target=kind?(Object.values(registry).find(x=>x.nativeKind===kind&&x.slug===a.slug&&x.provider===a.provider&&x.configKey===a.configKey)||preferredDocRoute(registry,kind,accounts,all)):unsafeReadWrite(a,input,'')?matchingRead(a,input,registry):null;
  if(!target||target.op===a.op)return input;
  const selected=input.connectionId&&pickConnection(accounts,target.slug,input.provider,input.connectionId,true,target.configKey).length?input.connectionId:null;
@@ -490,15 +495,16 @@ function normalizeIntentStep(input,registry,accounts,all=[]){
 }
 async function alignReadOperation(s,r,step){
  const a=operation(step.op,r.registry);if(!a)return;
- const kind=pdfReadIntent(a,step)?'pdf_read':documentIntent(a,step)||(docCreateIntent(a,step)?'docs_create':null);
+ if(manifestTargets(priorManifest(r.steps,step),step)?.kind==='absent'&&readIntent(step)&&!step.writeIntent)return;
+ const kind=folderIntent(a,step,r.steps.slice(0,r.steps.indexOf(step)))||(pdfReadIntent(a,step)?'pdf_read':documentIntent(a,step)||(docCreateIntent(a,step)?'docs_create':null));
  if(kind&&a.nativeKind!==kind){
   const {list}=await connections(s);registerDocumentRoutes(r.registry,list);
   const target=Object.values(r.registry).find(x=>x.nativeKind===kind&&x.slug===a.slug&&x.provider===a.provider&&x.configKey===a.configKey)||preferredDocRoute(r.registry,kind,list,r.steps);
   if(!target)throw executionError('connection_required',{detail:kind==='docs_search'?'Connect Google Drive to search for the requested Google Docs report.':'Connect Google Docs to read the requested document.'});
   const old=step.op;const selected=r.steps.find(x=>x!==step&&x.connectionId&&pickConnection(list,target.slug,x.provider,x.connectionId,true,target.configKey).length);
   const resolved=safeStep({...step,op:target.op,provider:target.provider,connectionId:pickConnection(list,target.slug,step.provider,step.connectionId,true,target.configKey).length?step.connectionId:selected?.connectionId||null},r.steps.indexOf(step),r.registry);
-  Object.assign(step,resolved,{status:'working'});delete step.readCheckpoint;delete step.inputDraft;delete step.suppliedParameters;delete step.writeIntent;
-  if(old!==target.op)event(s,r,kind==='docs_create'?'Selected the verified Google Docs document creation operation.':'Corrected the step to a read-only '+(kind==='docs_search'?'document search.':kind==='pdf_read'?'PDF content extraction.':'document read.'),'recovery');
+  Object.assign(step,resolved,{status:'working'});delete step.readCheckpoint;delete step.inputDraft;delete step.suppliedParameters;delete step.writeIntent;delete step.documentSearch;delete step.documentOptions;
+  if(old!==target.op)event(s,r,kind==='docs_create'?'Selected the verified Google Docs document creation operation.':'Corrected the step to a read-only '+(kind==='drive_folder_sources'?'folder inventory using the actual folder ID.':kind==='drive_folder_find'?'folder lookup.':kind==='docs_search'?'document search.':kind==='pdf_read'?'PDF content extraction.':'document read.'),'recovery');
   save(s);return;
  }
  if(unsafeReadWrite(a,step,r.prompt)){
@@ -507,6 +513,48 @@ async function alignReadOperation(s,r,step){
   Object.assign(step,safeStep({...step,op:target.op,provider:target.provider},r.steps.indexOf(step),r.registry),{status:'working'});delete step.readCheckpoint;delete step.inputDraft;delete step.suppliedParameters;delete step.writeIntent;
   event(s,r,'Replaced an unrelated write action with a matching read-only action.','recovery');save(s);
  }
+}
+async function nativeDriveList(s,c,q,{title='',mimeType=null,parentId=null}={}){
+ const fetchPage=async pageToken=>{
+  if(c.provider==='composio')try{
+   const result=await fixedDriveSearch(cp,enduser(s),c,q,title,{mimeType,pageToken,strictQuery:true});
+   drivePage(result);return result;
+  }catch(e){if(!['schema_changed','unconfirmed'].includes(classifyFailure(e).failureKind))throw e}
+  const params={q,pageSize:'100',fields:'nextPageToken,incompleteSearch,files(id,name,mimeType,parents,webViewLink)',supportsAllDrives:'true',includeItemsFromAllDrives:'true',...(pageToken?{pageToken}:{})};
+  return fileProxy(s,c,'https://www.googleapis.com/drive/v3/files?'+new URLSearchParams(params),'GET');
+ };
+ return listDriveComplete(fetchPage,{parentId});
+}
+async function resolveDriveFolder(s,r,step,c){
+ const earlier=r.steps.slice(0,r.steps.indexOf(step));
+ const candidates=priorFolders(r.steps,step,c);
+ let hint=folderHint(r.prompt,...earlier.map(x=>x.instruction),step.instruction);
+ if(!hint&&candidates.length===1)return candidates[0];
+ if(hint?.id){const match=candidates.find(x=>x.id===hint.id);if(match)return match;
+  const raw=await fileProxy(s,c,'https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(hint.id)+'?fields=id,name,mimeType,parents&supportsAllDrives=true','GET');
+  const item=driveItem(raw?.data??raw);if(item?.id!==hint.id||item.mimeType!==DRIVE_MIME.folder)throw executionError('grounding_required',{detail:'Could not verify the specified Drive folder on the selected account.'});return item;
+ }
+ if(!hint){
+  const result=await astra(s,'Extract only the name of the existing Google Drive project FOLDER explicitly mentioned in this goal or instruction, not a file, description, sentence or content keywords. Return {"title":"exact folder name"} or an empty string if ambiguous. Do not invent a name.',{goal:r.prompt,instruction:step.instruction,earlier:earlier.map(x=>({title:x.title,instruction:x.instruction}))});
+  const title=typeof result.title==='string'?result.title.trim():'',text=r.prompt+' '+step.instruction+' '+earlier.map(x=>x.instruction).join(' ');
+  if(title.length>=2&&title.length<=160&&text.toLowerCase().includes(title.toLowerCase())&&!/["“”]|[,;]|\bcontaining\b/i.test(title))hint={title};
+ }
+ if(!hint?.title)throw executionError('grounding_required',{detail:'AURA could not identify one project folder. Specify its name or Drive link.'});
+ const fromPrior=exactFolder(candidates,hint.title);if(fromPrior)return fromPrior;
+ let items=await nativeDriveList(s,c,driveFolderQuery({title:hint.title}),{title:hint.title,mimeType:DRIVE_MIME.folder});
+ let folder=exactFolder(items,hint.title);
+ if(!folder&&!items.length){items=await nativeDriveList(s,c,driveFolderQuery({title:hint.title,exact:false}),{title:hint.title,mimeType:DRIVE_MIME.folder});folder=exactFolder(items,hint.title)}
+ if(!folder)throw executionError(items.length?'grounding_required':'not_found',{detail:items.length?'More than one folder or no exact folder title matched. Provide the intended folder link.':'The connected Drive account could not find the requested project folder.'});
+ return folder;
+}
+async function nativeDriveFolder(s,r,step,a,c){
+ const folder=await resolveDriveFolder(s,r,step,c);
+ if(a.nativeKind==='drive_folder_find')return {title:folder.name,body:'Found the requested Drive folder.',verified:true,provider:c.provider,data:{folder}};
+ const manifest=await nativeDriveList(s,c,driveFolderQuery({folderId:folder.id}),{parentId:folder.id});
+ const data={folder,folderManifest:{folderId:folder.id,complete:true,files:manifest}};
+ console.info(JSON.stringify({event:'drive_folder_inventory_verified',route:c.provider,files:manifest.length}));
+ event(s,r,'Resolved actual files from the verified folder, including their file types.','recovery');
+ return {title:'Project sources identified',body:manifest.length?manifest.map(x=>x.name).join('\n'):'The verified folder is empty.',verified:true,provider:c.provider,verificationLevel:'folder_inventory',data};
 }
 async function nativeDocSearch(s,r,step,a,c){
  let params=step.suppliedParameters?{query:step.suppliedParameters.query,exact:false}:step.documentSearch||documentTitleHint(step,r.prompt);
@@ -554,7 +602,7 @@ function priorDocCandidates(r,step){
 async function nativeDocRead(s,r,step,c){
  const candidates=priorDocCandidates(r,step),local=step.title+' '+step.instruction;
  const stated=(local.match(/https:\/\/docs\.google\.com\/document\/d\/([\w-]{1,180})/i)||(!(r.prompt.match(/https:\/\/docs\.google\.com\/document\/d\//g)||[]).slice(1).length?r.prompt.match(/https:\/\/docs\.google\.com\/document\/d\/([\w-]{1,180})/i):null))?.[1];
- const matched=candidates.filter(x=>local.toLowerCase().includes(x.title.trim().toLowerCase()));let id=step.suppliedParameters?.documentId||stated||(matched.length===1?matched[0].id:candidates.length===1?candidates[0].id:null);
+ const scoped=manifestTargets(priorManifest(r.steps,step),step);const matched=candidates.filter(x=>local.toLowerCase().includes(x.title.trim().toLowerCase()));let id=step.suppliedParameters?.documentId||stated||(scoped?.kind==='one'?scoped.file.id:null)||(matched.length===1?matched[0].id:candidates.length===1?candidates[0].id:null);
  if(!id&&candidates.length>1){const x=await astra(s,'Choose the exact document from verified candidates matching this step. Return {"id":"candidate ID"} or an empty id if ambiguous. Do not guess.',{goal:r.prompt,instruction:local,candidates});if(candidates.some(c=>c.id===x.id))id=x.id}
  if(!id||!resourceId(id)){step.inputDraft={documentId:''};throw executionError('grounding_required',{detail:'Choose the exact document first or paste its Google Docs document ID.'})}
  const state=step.readCheckpoint||{op:step.op,account:accountBinding(c)};step.readCheckpoint=state;save(s);
@@ -800,6 +848,7 @@ async function prepareDynamic(s,r,step,a,c){
  const checkpoint=()=>{if(!step.write)save(s)};
  async function modelParams(recovery){
   if(explicit)return step.suppliedParameters;
+  if(a.nativeKind==='pdf_read'){const target=manifestTargets(priorManifest(r.steps,step),step);if(target?.kind==='one'){event(s,r,'Using the actual PDF file ID from the verified folder.','recovery');return {file_id:target.file.id}}}
   // A zero-input action requires no model guess or API call.
   if(!a.fields.length)return {};
   if(!recovery){const grounded=groundedHandoff(a,r.steps,step,step.instruction+' '+step.title);if(grounded){try{const verified=validateDynamic(a,withReviewMetadata(a,grounded));event(s,r,'Reused the verified resource from a completed step.','recovery');return verified}catch{}}}
@@ -1262,7 +1311,15 @@ async function verifySavedArtifacts(s,r,stepId){
 }
 async function prepare(s,r,step){
  const context=contextFor(r);
- let action=operation(step.op,r.registry);if(!action)throw Error('Action is not registered.');let c=null;if(r.live&&action.slug){c=await connectionFor(s,action.slug,step.provider,step.connectionId,action.type==='dynamic',action.configKey);step.provider=c.provider;step.connectionId=c.id;step.connectionRequired=false;step.accountSelectionRequired=false;event(s,r,'Verified connection for '+action.tool);}
+ let action=operation(step.op,r.registry);if(!action)throw Error('Action is not registered.');
+ const source=manifestTargets(priorManifest(r.steps,step),step);
+ if(r.live&&source?.kind==='absent'&&readIntent(step)&&!step.writeIntent){
+  step.write=false;step.title='No '+(source.type.type==='slides'?'Google Slides':source.type.type==='pdf'?'PDF':'Google Docs')+' source in the verified folder';
+  event(s,r,'The complete folder inventory confirms this conditional source type is absent. Continuing with the real files.','recovery');
+  return {title:step.title,body:'Not applicable: no matching source file was present. No content read was claimed.',verified:true,verificationLevel:'not_applicable',data:{notApplicable:true,sourceType:source.type.type}};
+ }
+ if(r.live&&source?.kind==='multiple'&&['pdf','doc'].includes(source.type.type)&&readIntent(step))throw executionError('grounding_required',{detail:'Multiple files of the requested type are present. Specify which file to read or give each source its own read step; AURA will not silently omit a file.'});
+ let c=null;if(r.live&&action.slug){c=await connectionFor(s,action.slug,step.provider,step.connectionId,action.type==='dynamic',action.configKey);step.provider=c.provider;step.connectionId=c.id;step.connectionRequired=false;step.accountSelectionRequired=false;event(s,r,'Verified connection for '+action.tool);}
  if(r.live&&c&&action.provider==='aura_ai'){
   reserveModel(s);
   const strip=(value,depth=0)=>{if(depth>10)return null;if(Array.isArray(value))return value.map(v=>strip(v,depth+1));if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([k])=>!/api.?key|password|secret|authorization|cookie|(?:access|refresh|session).?token|credential/i.test(k)).map(([k,v])=>[k,strip(v,depth+1)]));return value};
@@ -1277,6 +1334,7 @@ async function prepare(s,r,step){
   if(matches.length!==1||x.continuation||x.continuation_token)throw executionError('grounding_required',{detail:'Canva did not return one unique matching design. Check its exact title.'});
   const d=providerCanva(matches[0],matches[0].id);return canvaOutput(d,null,c.provider);
  }
+ if(r.live&&c&&['drive_folder_find','drive_folder_sources'].includes(action.nativeKind))return nativeDriveFolder(s,r,step,action,c);
  if(r.live&&c&&action.nativeKind==='docs_search')return nativeDocSearch(s,r,step,action,c);
  if(r.live&&c&&action.nativeKind==='docs_read')return nativeDocRead(s,r,step,c);
  if(r.live&&c&&action.nativeKind==='docs_create'){const draft=await astra(s,'Prepare the complete Google Docs document to be created. Return {"parameters":{"title":"real title","body":"actual complete document text"}}. Use only the verified previous results or facts supplied by the user. Do not return placeholders, invented facts, URLs or API fields. Nothing has been created yet.',{goal:r.prompt,instruction:step.instruction,previous:context});return validateDocumentDraft(draft.parameters)}

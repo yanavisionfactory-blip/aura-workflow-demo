@@ -51,3 +51,26 @@ test('intent distinguishes PDF analysis from file metadata and native docs from 
  const drive={slug:'googledrive',key:'GOOGLEDRIVE_GET_FILE_METADATA'};assert.equal(pdfReadIntent(drive,{title:'Download pitch-deck PDF',instruction:'Read actual slides'}),true);assert.equal(pdfReadIntent(drive,{title:'Get PDF metadata',instruction:'Check the file size'}),false);assert.equal(pdfReadIntent(drive,{title:'Find pitch deck PDF',instruction:'Find it'}),false);
  assert.equal(documentIntent(drive,{title:'Read problem validation document',instruction:'Read the actual Google Docs content'}),'docs_read');assert.equal(documentIntent(drive,{title:'Read pitch deck PDF',instruction:'Read PDF document'}),null);
 });
+
+test('a located folder with two mixed-format sources is not a Google Docs title search',async()=>{
+ const {folderIntent,folderHint,driveFolderQuery,DRIVE_MIME,priorFolders,priorManifest,manifestTargets,exactFolder,listDriveComplete}=await import('./drive-discovery.mjs');
+ const a={provider:'composio',slug:'googledrive',nativeKind:'docs_search'};
+ const find={title:'Find the project folder',instruction:'Find folder "Project demand validation", containing a pitch deck',provider:'composio',connectionId:'ca_drive',status:'completed',output:{verified:true,data:{files:[{id:'folder-1',name:'Project demand validation',mimeType:DRIVE_MIME.folder}]}}};
+ const identify={title:'Identify the two project sources',instruction:'List the files in the folder'};
+ assert.equal(folderIntent(a,find,[]),'drive_folder_find');assert.equal(folderIntent(a,identify,[find]),'drive_folder_sources');
+ assert.deepEqual(folderHint(find.instruction),{title:'Project demand validation'});
+ assert.equal(priorFolders([find,identify],identify,{provider:'composio',id:'ca_other'}).length,0);
+ const folder=exactFolder(priorFolders([find,identify],identify,{provider:'composio',id:'ca_drive'}),'Project demand validation');
+ assert.equal(folder.id,'folder-1');
+ assert.equal(driveFolderQuery({folderId:folder.id}),"trashed = false and 'folder-1' in parents");
+ const calls=[],files=await listDriveComplete(async token=>{calls.push(token);return token?{files:[{id:'doc-2',name:'problem validation ',mimeType:DRIVE_MIME.doc,parents:['folder-1']}]}:{data:{files:[{id:'pdf-1',name:'Pitch deck.pdf',mimeType:DRIVE_MIME.pdf,parents:['folder-1']}],nextPageToken:'next'}}},{parentId:'folder-1'});
+ assert.deepEqual(calls,[null,'next']);assert.equal(files.length,2);
+ identify.status='completed';identify.output={verified:true,data:{folderManifest:{folderId:folder.id,complete:true,files}}};
+ const pdf={title:'Read any PDF sources'},slides={title:'Read any Google Slides source'},docs={title:'Read any Google Docs source'};
+ const m=priorManifest([find,identify,pdf,slides,docs],pdf);
+ assert.equal(manifestTargets(m,pdf).file.id,'pdf-1');assert.equal(manifestTargets(m,slides).kind,'absent');assert.equal(manifestTargets(m,docs).file.id,'doc-2');
+ assert.equal(manifestTargets(m,{title:'Read Google Slides source'}),null);
+ await assert.rejects(listDriveComplete(async()=>({files:[{id:'wrong',name:'Other file',mimeType:DRIVE_MIME.doc,parents:['different-folder']}]}),{parentId:'folder-1'}),/outside/);
+ await assert.rejects(listDriveComplete(async()=>({files:[],nextPageToken:'same'})),/pagination/);
+ assert.equal(exactFolder([folder,{...folder,id:'folder-2'}],folder.name),null);
+});
