@@ -118,9 +118,9 @@ test('Google OIDC, Nango-first multi-tool execution, Pipedream fallback, and ext
   assert.equal(r.status,'plan');assert.equal(r.steps[0].provider,'nango');assert.equal(r.steps[1].provider,'pipedream');assert.equal(r.steps[3].provider,'nango');assert.ok(r.steps.every(x=>x.preview===null));
   assert.equal((await call('/api/runs/'+r.id+'/approve',{stepId:'4',payload:{}})).status,400);
   r=(await call('/api/runs/'+r.id+'/approve-plan',{steps:r.steps})).data;assert.equal(r.status,'running');r=await poll(call,r,'approval');assert.equal(r.status,'approval');
-  assert.deepEqual(r.steps.map(x=>x.status),['completed','completed','completed','approval']);assert.equal(r.steps[0].output.provider,'nango');assert.equal(r.steps[1].output.provider,'pipedream');assert.equal(r.steps[3].preview.channel,'C_TEST');
+  assert.deepEqual(r.steps.map(x=>x.status),['completed','completed','completed','approval']);assert.equal(r.steps[0].output.verified,true);assert.equal(r.steps[1].output.verified,true);assert.ok(!Object.hasOwn(r.steps[0].output,'data'));assert.equal(r.steps[3].preview.channel,'C_TEST');
   await assert.rejects(readFile(path.join(data,'writes.log'),'utf8'));
-  r=(await call('/api/runs/'+r.id+'/approve',{stepId:'4',payload:{channel:'C_TEST',text:'Edited approved report'}})).data;r=await poll(call,r,'completed');assert.equal(r.steps[3].output.provider,'nango');assert.equal(r.steps[3].output.receipt,'mock-receipt');
+  r=(await call('/api/runs/'+r.id+'/approve',{stepId:'4',payload:{channel:'C_TEST',text:'Edited approved report'}})).data;r=await poll(call,r,'completed');assert.equal(r.steps[3].output.verified,true);assert.ok(!Object.hasOwn(r.steps[3].output,'receipt'));
   assert.equal((await call('/api/runs/'+r.id+'/approve',{stepId:'4',payload:{}})).status,400);
   const writes=(await readFile(path.join(data,'writes.log'),'utf8')).trim().split('\n').map(JSON.parse);assert.equal(writes.length,1);assert.equal(writes[0].provider,'nango');assert.equal(writes[0].payload.text,'Edited approved report');
   let dynamic=(await call('/api/runs',{prompt:'dynamic workflow: read Notion project and create Linear issue, then summarize'})).data;
@@ -128,12 +128,12 @@ test('Google OIDC, Nango-first multi-tool execution, Pipedream fallback, and ext
   const tampered=dynamic.steps.map(x=>({...x}));tampered[0].op='pd:fake-action';assert.equal((await call('/api/runs/'+dynamic.id+'/approve-plan',{steps:tampered})).status,400);
   const wrongAccount=dynamic.steps.map(x=>({...x}));wrongAccount[1].connectionId='apn_notion';assert.equal((await call('/api/runs/'+dynamic.id+'/approve-plan',{steps:wrongAccount})).status,400);
   dynamic=(await call('/api/runs/'+dynamic.id+'/approve-plan',{steps:dynamic.steps})).data;assert.equal(dynamic.status,'running');
-  dynamic=await poll(call,dynamic,'approval');assert.equal(dynamic.status,'approval');assert.equal(dynamic.steps[0].status,'completed');assert.equal(dynamic.steps[0].output.data.result[0].id,'page-real-1');assert.ok(!JSON.stringify(dynamic).includes('MUST_NOT_LEAK'));assert.deepEqual(dynamic.steps[1].preview.tags,['test']);assert.equal(dynamic.steps[1].preview.title,'Follow up on Project Apollo');
+  dynamic=await poll(call,dynamic,'approval');assert.equal(dynamic.status,'approval');assert.equal(dynamic.steps[0].status,'completed');assert.equal(dynamic.steps[0].output.verified,true);assert.ok(!JSON.stringify(dynamic.steps[0].output).includes('page-real-1'));assert.ok(!Object.hasOwn(dynamic.steps[0].output,'data'));assert.ok(!JSON.stringify(dynamic).includes('MUST_NOT_LEAK'));assert.deepEqual(dynamic.steps[1].preview.tags,['test']);assert.equal(dynamic.steps[1].preview.title,'Follow up on Project Apollo');
   let recorded=(await readFile(path.join(data,'dynamic.log'),'utf8')).trim().split('\n').map(JSON.parse);assert.equal(recorded.length,1);assert.equal(recorded[0].id,'notion-list-pages');
   assert.equal((await call('/api/runs/'+dynamic.id+'/approve',{stepId:'2',payload:{...dynamic.steps[1].preview,linear:{authProvisionId:'unauthorized'}}})).status,400);
   assert.equal((await call('/api/runs/'+dynamic.id+'/approve',{stepId:'2',payload:{...dynamic.steps[1].preview,title:''}})).status,400);
   dynamic=(await call('/api/runs/'+dynamic.id+'/approve',{stepId:'2',payload:{...dynamic.steps[1].preview,title:'Edited follow-up',priority:'2',tags:'["test","edited"]'}})).data;dynamic=await poll(call,dynamic,'completed');
-  assert.equal(dynamic.status,'completed');assert.equal(dynamic.steps[1].output.data.result.id,'issue-real-1');assert.equal(dynamic.steps[2].status,'completed');
+  assert.equal(dynamic.status,'completed');assert.equal(dynamic.steps[1].output.verified,true);assert.ok(!JSON.stringify(dynamic.steps[1].output).includes('issue-real-1'));assert.equal(dynamic.steps[2].status,'completed');
   recorded=(await readFile(path.join(data,'dynamic.log'),'utf8')).trim().split('\n').map(JSON.parse);assert.equal(recorded.length,2);assert.equal(recorded[1].configured_props.title,'Edited follow-up');assert.equal(recorded[1].configured_props.linear.authProvisionId,'apn_linear');assert.deepEqual(recorded[1].configured_props.tags,['test','edited']);
   assert.equal((await call('/api/runs/'+dynamic.id+'/approve',{stepId:'2',payload:{}})).status,400);
   const other=client(base);assert.equal((await login(other,'user-two','other@example.com','?next=https%3A%2F%2Fevil.example&app=canva')).runs.length,0);assert.deepEqual((await other('/api/connections')).data.list,[]);assert.equal((await other('/api/runs/'+r.id)).status,404);assert.equal((await guest('/api/runs/'+r.id)).status,404);
@@ -417,4 +417,27 @@ test('Clerk production refuses missing or invalid credentials for an expected si
   const wrongHost=await fetch(base+'/api/state',{headers:{cookie:'__session=abc.def.ghi'}});assert.equal(wrongHost.status,401);
   const csrf=await fetch(base+'/api/connect',{method:'POST',headers:{'x-forwarded-host':'studio.example.com','Content-Type':'application/json',cookie:'__session=abc.def.ghi'},body:'{"slug":"gmail"}'});assert.equal(csrf.status,401);
  }finally{proc.kill();await wait(100);await rm(data,{recursive:true,force:true})}
+});
+
+test('privacy projection redacts historical provider data and generated private readiness results without changing execution context',async()=>{
+ const {publicRun,privateSummaryRequested}=await import('./workflow-results.mjs');
+ const prompt='Run a read-only connection readiness check, without exposing account IDs, names, profile details, or other private content.';
+ assert.equal(privateSummaryRequested(prompt),true);
+ const run={live:true,prompt,status:'completed',steps:[
+  {id:'1',slug:'metaads',tool:'Meta Ads',status:'completed',output:{verified:true,body:'Account act_123456789012 returned.',data:{result:{id:'act_123456789012',name:'Private Business',website_url:'https://private.example'}}}},
+  {id:'2',slug:'pinterest',tool:'Pinterest',status:'completed',output:{verified:true,body:'username private_user',data:{result:{username:'private_user',id:'1234567890123'}}}},
+  {id:'3',tool:'AURA',status:'completed',output:{body:'Private Business private_user act_123456789012',data:{unexpected:'RAW'}}}
+ ]};
+ const view=publicRun(run),json=JSON.stringify(view.steps);
+ for(const secret of ['act_123456789012','Private Business','private_user','1234567890123','https://private.example','RAW'])assert.ok(!json.includes(secret),secret);
+ assert.match(view.steps[2].output.summary,/Meta Ads: authenticated read confirmed/);assert.match(view.steps[2].output.summary,/Pinterest: authenticated read confirmed/);
+ assert.equal(run.steps[0].output.data.result.id,'act_123456789012');
+ const pending={live:true,prompt:'Create a private board',steps:[{id:'1',tool:'Pinterest',write:true,status:'approval',preview:{name:'QA',privacy:'SECRET'},output:null,suppliedParameters:{hidden:'no'}}]};
+ assert.deepEqual(publicRun(pending).steps[0].preview,{name:'QA',privacy:'SECRET'});assert.ok(!Object.hasOwn(publicRun(pending).steps[0],'suppliedParameters'));
+ const done=publicRun({...pending,steps:[{...pending.steps[0],status:'completed',output:{verified:true,data:{id:'secret-id'},receipt:'secret-receipt'}}]});
+ assert.equal(done.steps[0].preview,null);assert.equal(done.steps[0].output.verified,true);assert.ok(!JSON.stringify(done).includes('secret-id'));
+ const normal=publicRun({live:true,prompt:'List recent campaign performance',steps:[{tool:'AURA',status:'completed',output:{body:'Report: 3 conversions and $12 spend',data:{private:'raw'}}}]});
+ assert.equal(normal.steps[0].output.body,'Report: 3 conversions and $12 spend');assert.ok(!Object.hasOwn(normal.steps[0].output,'data'));
+ const privateReport=publicRun({...run,prompt:'Summarize results without revealing account names or IDs.'});
+ assert.match(privateReport.steps[2].output.body,/\[hidden\]/);assert.ok(!privateReport.steps[2].output.body.includes('Private Business'));
 });
