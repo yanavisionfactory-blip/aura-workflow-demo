@@ -129,7 +129,7 @@ export function normalizeComposioTool(raw,account){
  const schema=shape(input.type==='object'||input.properties?input:{type:'object',properties:input,required:Object.entries(input).filter(([,v])=>v?.required===true).map(([k])=>k)});
  if(!schema||!schema.properties||JSON.stringify(schema).length>40000)return null;
  const fields=Object.entries(schema.properties).map(([name,v])=>({name,label:v.title||name,description:v.description||'',type:['string','number','integer','object','array','boolean'].includes(v.type)?v.type:'any',required:schema.required.includes(name),...(Array.isArray(v.enum)&&v.enum.every(x=>['string','number','boolean'].includes(typeof x))?{options:v.enum.map(value=>({value,label:String(value)}))}:{})}));
- const read=raw.tags?.includes('readOnlyHint')===true&&!raw.tags?.includes('destructiveHint')&&/_(GET|LIST|SEARCH|FIND|RETRIEVE|READ|FETCH|LOOKUP|CHECK|DESCRIBE|COUNT|VIEW|DOWNLOAD)_/i.test(key)&&!/(?:DELETE|SEND|CREATE|UPDATE|POST|EXECUTE|WRITE|UPLOAD|PURCHASE|CHARGE|TRANSFER|GRANT|REVOKE)/i.test(key);
+ const read=raw.tags?.includes('readOnlyHint')===true&&!raw.tags?.includes('destructiveHint')&&/_(GET|LIST|SEARCH|FIND|RETRIEVE|READ|FETCH|LOOKUP|CHECK|DESCRIBE|COUNT|VIEW|DOWNLOAD)(?:_|$)/i.test(key)&&!/(?:DELETE|SEND|CREATE|UPDATE|POST|EXECUTE|WRITE|UPLOAD|PURCHASE|CHARGE|TRANSFER|GRANT|REVOKE)/i.test(key);
  return {op:'cp:'+crypto.createHash('sha256').update(slug+'\0'+key).digest('hex').slice(0,32),key,slug,configKey:slug,tool:account.name,title:str(raw.human_name||key.replace(/_/g,' '),120),description:str(raw.human_description||raw.description,650),schema,fields,write:!read,type:'dynamic',provider:'composio'};
 }
 export async function discoverComposio(cp,account,queries=[]){
@@ -142,14 +142,124 @@ export async function discoverComposio(cp,account,queries=[]){
  return [...out.values()];
 }
 export const composioPayload=(a,p)=>nangoPayload(a,p);
-export async function executeComposio(cp,user,a,params,account){
+// A failed provider call must carry a safe, actionable category, not a raw
+// response containing account identifiers, data, request URLs or credentials.
+export function providerFailure(error){
+ const raw=typeof error==='string'?error:(String(error?.message||'')+' '+JSON.stringify(error||{})).slice(0,24000);
+ const code=Number(error?.providerStatus||error?.status_code||error?.status||error?.code)||Number(raw.match(/"(?:status_code|statusCode|code)"\s*:\s*(400|401|403|404|408|409|422|429|5\d\d)/)?.[1])||Number(raw.match(/\b(400|401|403|404|408|409|422|429|5\d\d) (?:Client|Server|Bad|Unauthorized|Forbidden|Not Found|Too Many)/i)?.[1])||0;
+ const kind=/unable to parse range|invalid (?:a1 |spreadsheet )?range|range.*(?:not found|does not exist)/i.test(raw)?'invalid_range':code===401||code===403||/insufficient.*(?:permission|scope)|unauthenticated|permission.denied|invalid.grant/i.test(raw)?'authorization':code===404||/resource not found/i.test(raw)?'not_found':code===429||/rate.limit|too many requests/i.test(raw)?'rate_limit':code===408||code>=500||/timeout|timed out|temporarily unavailable|ECONNRESET|fetch failed/i.test(raw)?'transient':code===400||code===422||/invalid.argument|validation error/i.test(raw)?'invalid_input':'unknown';
+ const messages={invalid_range:'The spreadsheet range does not match an actual worksheet. Check the sheet name or range.',authorization:'The app rejected this account’s authorization. Check its access to the requested resource or reconnect it.',not_found:'The requested resource could not be found in this connected account. Check that it still exists and that this account can access it.',rate_limit:'The app is temporarily rate-limiting requests. Try again shortly.',transient:'The app is temporarily unavailable or did not respond. Try again shortly.',invalid_input:'The app rejected the action parameters. Check the required input and try again.',unknown:'The app did not confirm a successful result. Check the connection or try again.'};
+ return Object.assign(Error(messages[kind]),{failureKind:kind,providerStatus:code||undefined});
+}
+export async function executeComposio(cp,user,a,params,account,projectReadResult=null){
  if(account?.provider!=='composio'||account.providerSlug!==a.slug||account.configKey!==a.configKey)throw Error('Select the exact authorized Composio account.');
  const payload=composioPayload(a,params);
  const d=await cp('/tool_router/session',{method:'POST',body:JSON.stringify(sessionBody(user,a.slug,account,a.key))});
  if(!id.test(d.session_id))throw Error('Composio did not confirm an account-scoped execution session.');
  try{
   const r=await cp('/tool_router/session/'+d.session_id+'/execute',{method:'POST',timeout:90000,body:JSON.stringify({tool_slug:a.key,arguments:payload,account:account.id})});
-  if(r.result_type!=='completed'||r.error||r.data?.success===false||r.data?.successful===false||r.data?.ok===false||r.data?.error)throw Error('Composio did not confirm successful execution.');
-  return safeResult({result:r.data,logId:r.log_id||null});
+  if(r.result_type!=='completed'||r.error||r.data?.success===false||r.data?.successful===false||r.data?.ok===false||r.data?.error){
+   const failure=providerFailure(r);console.warn('Connected action failed:',a.key,failure.failureKind,failure.providerStatus||'unknown');throw failure;
+  }
+  return projectReadResult&&a.write===false?projectReadResult(r.data):safeResult({result:r.data,logId:r.log_id||null});
  }finally{try{await cp('/tool_router/session/'+d.session_id,{method:'DELETE'})}catch{}}
+}
+
+// Ground cell reads in provider-returned spreadsheet metadata, never in
+// predicted worksheet names. No account switch or extra write is permitted.
+const spreadsheetActions=new Set(['GOOGLEDRIVE_BATCH_GET_SPREADSHEET_VALUES','GOOGLEDRIVE_GET_SPREADSHEET_VALUES','GOOGLEDRIVE_READ_SPREADSHEET_VALUES','GOOGLESHEETS_VALUES_GET','GOOGLESHEETS_GET_BATCH_VALUES']);
+export const isSpreadsheetRead=a=>a?.provider==='composio'&&a.write===false&&spreadsheetActions.has(a.key);
+const safeSpreadsheetId=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{15,150}$/.test(v);
+function containsId(value,id,depth=0){
+ if(depth>9||value==null)return false;
+ if(typeof value==='string')return value===id||value.includes('/spreadsheets/d/'+id+'/')||value.endsWith('/spreadsheets/d/'+id);
+ if(typeof value==='object')return Object.values(value).some(v=>containsId(v,id,depth+1));
+ return false;
+}
+function locate(value,predicate,depth=0){
+ if(!value||typeof value!=='object'||depth>8)return null;
+ if(predicate(value))return value;
+ for(const v of Object.values(value)){const hit=locate(v,predicate,depth+1);if(hit)return hit}
+ return null;
+}
+const quoteTab=title=>"'"+title.replace(/'/g,"''")+"'";
+const colName=n=>{let s='';for(;n>0;n=Math.floor((n-1)/26))s=String.fromCharCode(65+(n-1)%26)+s;return s};
+const metadataKey=slug=>slug==='googlesheets'?'GOOGLESHEETS_GET_SPREADSHEET_INFO':'GOOGLEDRIVE_GET_SPREADSHEET';
+const hasExplicitRange=goal=>/\b(?:worksheet|tab|range|cells?|column[s]?|row[s]?)\b|(?<!Google )\bsheet\s+(?:named|called|titled)\b|\b[A-Z]{1,3}\d+:[A-Z]{1,3}\d+\b/i.test(goal);
+function boundedCells(raw){
+ const rows=[];
+ function visit(v,depth=0){
+  if(!v||typeof v!=='object'||depth>8)return;
+  if(typeof v.range==='string'&&('values' in v||'majorDimension' in v||'major_dimension' in v)){rows.push({range:v.range,values:Array.isArray(v.values)?v.values:[],more:!!(v.next_page_token||v.nextPageToken||v.truncated||v.has_more)});return}
+  for(const x of Object.values(v))visit(x,depth+1);
+ }
+ visit(raw);
+ if(!rows.length)throw Error('The app did not return confirmed spreadsheet values.');
+ return rows;
+}
+function compactCells(groups,coverage){
+ let remaining=70000;const results=[];let truncated=false;
+ for(const g of groups){
+  const values=[];let clipped=false;
+  for(const row of g.values){
+   if(!Array.isArray(row)){clipped=true;continue}
+   const clean=row.map(v=>typeof v==='string'?v.slice(0,2000):typeof v==='number'||typeof v==='boolean'||v===null?v:null);
+   if(row.some(v=>typeof v==='string'&&v.length>2000))clipped=true;
+   const len=JSON.stringify(clean).length;if(len>remaining){clipped=true;break}remaining-=len;values.push(clean);
+  }
+  truncated ||= clipped||g.more;
+  results.push({range:g.range,values,...(clipped||g.more?{incomplete:true}:{})});
+ }
+ return {spreadsheetResults:results,coverage:{...coverage,partial:coverage.partial||truncated,notice:coverage.partial||truncated?'Read is bounded; additional rows, columns, tabs or values may exist. Do not treat this as the entire workbook or invent missing figures.':'The requested verified ranges were read.'}};
+}
+export async function readGroundedSpreadsheet({a,account,params,goal,previous=[],explicitInput=false,discover,execute,onProgress=()=>{}}){
+ if(!isSpreadsheetRead(a)||account.provider!=='composio'||account.providerSlug!==a.slug)throw Error('Spreadsheet read is not registered for this account.');
+ const id=params.spreadsheet_id;
+ if(!safeSpreadsheetId(id)||!explicitInput&&!containsId(previous,id)&&!goal.includes(id))throw Error('Choose the exact spreadsheet from the search results or enter its spreadsheet ID. AURA will not guess it.');
+ const registry=await discover(account,['spreadsheet info','get spreadsheet']);
+ const meta=registry.find(x=>x.key===metadataKey(a.slug)&&x.write===false&&x.slug===a.slug);
+ if(!meta)throw Error('The spreadsheet metadata action is not available. AURA cannot safely guess worksheet names.');
+ onProgress('Checking actual spreadsheet tabs and grid dimensions.');
+ const fields='spreadsheetId,properties(title),sheets(properties(sheetId,title,hidden,gridProperties(rowCount,columnCount)))';
+ const metadata=await execute(meta,{spreadsheet_id:id,...(meta.fields.some(f=>f.name==='fields')?{fields}:{}),...(meta.fields.some(f=>f.name==='include_grid_data')?{include_grid_data:false}:{})},account);
+ const root=locate(metadata,o=>Array.isArray(o.sheets)&&o.sheets.some(x=>typeof x?.properties?.title==='string'));
+ if(!root)throw Error('The app did not return verified worksheet names. AURA will not guess ranges.');
+ if(root.spreadsheetId&&root.spreadsheetId!==id)throw Error('The returned workbook did not match the requested spreadsheet.');
+ const tabs=root.sheets.map(x=>x.properties).filter(x=>typeof x?.title==='string'&&x.title.length&&x.title.length<=200);
+ if(!tabs.length)throw Error('The workbook contains no accessible worksheets.');
+ const batch=a.fields.some(f=>f.name==='ranges');
+ const requested=batch?params.ranges:[params.range].filter(Boolean);
+ const broad=!explicitInput&&!hasExplicitRange(goal)&&/\b(?:analy[sz]\w*|summari[sz]\w*|review|report|read|financial projections|inspect|extract)\b/i.test(goal);
+ const visible=tabs.filter(x=>!x.hidden);let ranges=[],partial=false;
+ if(broad){
+  // Scan bounded real tabs, not the model’s speculative range list.
+  const selected=visible.slice(0,12);partial=visible.length!==tabs.length||visible.length>selected.length;
+  for(const tab of selected){
+   const rows=Number(tab.gridProperties?.rowCount)||200,cols=Number(tab.gridProperties?.columnCount)||40;
+   const r=Math.max(1,Math.min(200,rows)),c=Math.max(1,Math.min(40,cols));
+   partial ||= r<rows||c<cols||!tab.gridProperties;
+   ranges.push(quoteTab(tab.title)+'!A1:'+colName(c)+r);
+  }
+ }else{
+  // Only normalize the exact requested scope; never broaden an explicit tab
+  // or cell range when it is invalid or ambiguous.
+  for(const input of Array.isArray(requested)?requested:[]){
+   if(typeof input!=='string'||input.length>350)throw Error('Enter a valid spreadsheet range.');
+   const pos=input.lastIndexOf('!');const name=pos<0?input:input.slice(0,pos);
+   const bare=name.startsWith("'")&&name.endsWith("'")?name.slice(1,-1).replace(/''/g,"'"):name;
+   const tab=tabs.find(x=>x.title===bare);
+   if(!tab)throw Object.assign(Error('The requested worksheet does not exist. Choose an actual worksheet and range.'),{failureKind:'invalid_range'});
+   const suffix=pos<0?'':input.slice(pos+1);
+   if(suffix&&!/^[A-Za-z]+[0-9]*(?::[A-Za-z]+[0-9]*)?$/.test(suffix))throw Error('Enter a valid A1 cell range.');
+   ranges.push(quoteTab(tab.title)+(suffix?'!'+suffix:''));
+  }
+ }
+ ranges=[...new Set(ranges)];if(!ranges.length)throw Error('No accessible worksheet range was selected.');
+ if(ranges.length>12)throw Error('Select at most 12 worksheet ranges in one read.');
+ onProgress('Reading '+ranges.length+' verified worksheet range'+(ranges.length===1?'':'s')+'.');
+ const base={...params,spreadsheet_id:id};delete base.ranges;delete base.range;delete base.start_row;delete base.end_row;delete base.next_page_token;
+ const groups=[];
+ if(batch){for(let i=0;i<ranges.length;i+=6)groups.push(...await execute(a,{...base,ranges:ranges.slice(i,i+6)},account,boundedCells))}
+ else for(const range of ranges)groups.push(...await execute(a,{...base,range},account,boundedCells));
+ return compactCells(groups,{partial,rangeCount:ranges.length,worksheetCount:tabs.length,limits:broad?'Up to 12 visible worksheets, first 200 rows and 40 columns per worksheet.':'User-selected ranges only.'});
 }

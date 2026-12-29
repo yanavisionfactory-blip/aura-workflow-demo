@@ -458,3 +458,38 @@ test('composer infers exact Google file dependencies, named tools beyond the old
   assert.equal((await call('/api/runs',{prompt:'Plan a report',selectedTools:['not_a_real_catalog_tool']})).status,400);
  }finally{proc.kill();await wait(100);await rm(data,{recursive:true,force:true})}
 });
+
+test('spreadsheet reads discover the real worksheets, escape names, retain actual cell values and reject guessed explicit ranges',async()=>{
+ const {normalizeComposioTool,readGroundedSpreadsheet,providerFailure,executeComposio}=await import('./composio.mjs');
+ const account={provider:'composio',providerSlug:'googledrive',slug:'googledrive',configKey:'googledrive',name:'Google Drive',id:'ca_owner'};
+ const spreadsheet_id='verified-spreadsheet-file-123456';
+ const schema=(slug,properties,required)=>normalizeComposioTool({slug,toolkit:{slug:'googledrive'},tags:['readOnlyHint'],input_parameters:{type:'object',properties,required}},account);
+ const batch=schema('GOOGLEDRIVE_BATCH_GET_SPREADSHEET_VALUES',{spreadsheet_id:{type:'string'},ranges:{type:'array',items:{type:'string'}}},['spreadsheet_id','ranges']);
+ const metadata=schema('GOOGLEDRIVE_GET_SPREADSHEET',{spreadsheet_id:{type:'string'},fields:{type:'string'},include_grid_data:{type:'boolean'}},['spreadsheet_id']);
+ const calls=[];
+ const execute=async(a,p,c,projection)=>{
+  calls.push({key:a.key,p,account:c.id});assert.equal(c.id,'ca_owner');
+  if(a===metadata){assert.equal(p.include_grid_data,false);return {result:{data:{spreadsheetId:spreadsheet_id,sheets:[{properties:{title:"Actual 2026",gridProperties:{rowCount:45,columnCount:7}}},{properties:{title:"Owner's assumptions",gridProperties:{rowCount:1000,columnCount:26}}},{properties:{title:'Hidden',hidden:true,gridProperties:{rowCount:10,columnCount:10}}}]}}}}
+  assert.equal(a,batch);assert.deepEqual(p.ranges,["'Actual 2026'!A1:G45","'Owner''s assumptions'!A1:Z200"]);
+  return projection({data:{valueRanges:[{range:p.ranges[0],values:[['Revenue',120000]]},{range:p.ranges[1],values:[['Price',99]]}]}});
+ };
+ const opts={a:batch,account,params:{spreadsheet_id,ranges:['Financial Projections!A1:G20','AI Strategy!A1:B10']},goal:'Find the Google Sheets document titled "Financial Projections" and analyze it.',previous:[{output:{data:{files:[{id:spreadsheet_id}]}}}],discover:async()=>[metadata,batch],execute};
+ const out=await readGroundedSpreadsheet(opts);
+ assert.equal(calls.length,2);assert.equal(calls[0].key,'GOOGLEDRIVE_GET_SPREADSHEET');assert.equal(out.spreadsheetResults[0].values[0][1],120000);assert.equal(out.coverage.partial,true);
+ await assert.rejects(()=>readGroundedSpreadsheet({...opts,goal:'Read the worksheet named Financial Projections',explicitInput:true}),/does not exist/);
+ assert.equal(calls.length,3,'invalid range never gets sent to provider');
+ await assert.rejects(()=>readGroundedSpreadsheet({...opts,params:{...opts.params,spreadsheet_id:'invented-spreadsheet-987654'},previous:[]}),/will not guess/);
+ assert.equal(calls.length,3,'unverified resource ID does not leave the server');
+ const error=providerFailure({error:'{ "error": { "code": 400, "message": "Unable to parse range: Financial Projections!A1:G20" }}'});
+ assert.equal(error.failureKind,'invalid_range');assert.ok(!error.message.includes('Financial Projections'));
+ assert.equal(providerFailure({providerStatus:403}).failureKind,'authorization');
+ assert.equal(providerFailure({providerStatus:429}).failureKind,'rate_limit');
+ assert.equal(providerFailure({providerStatus:503}).failureKind,'transient');
+ let executed=0;const fake=async(path,opt)=>{
+  if(path==='/tool_router/session')return {session_id:'trs_qa'};
+  if(path.endsWith('/execute')){executed++;return {result_type:'completed',data:{successful:false,error:'Unable to parse range: private worksheet'}}}
+  return {};
+ };
+ await assert.rejects(()=>executeComposio(fake,'qa',batch,{spreadsheet_id,ranges:['invalid']},account),e=>e.failureKind==='invalid_range'&&!e.message.includes('private worksheet'));
+ assert.equal(executed,1);
+});
