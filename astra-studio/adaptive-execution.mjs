@@ -149,3 +149,7 @@ export function continuationParams(e,action,previous){
  const unique=[...new Map(options.map(x=>[fingerprint(x),x])).values()];
  return unique.length===1?unique[0]:null;
 }
+
+// A redundant standalone approval marker is navigation, not evidence of
+// consent. The following write still requires a hash-bound user approval.
+export function approvalMarker(step,next){return !step.slug&&!step.write&&next?.write===true&&/^(?:pause|wait|stop|ask|request|review|confirm)\s+(?:(?:for|the|user's|your|explicit)\s+)*(?:approval|confirmation|consent)(?:\s|$)/i.test(String(step.title||''))&&/\b(?:approval|approve|consent|confirm)\b/i.test(step.instruction||'')}

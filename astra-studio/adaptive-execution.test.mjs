@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {captureEvidence,inspectRead,acceptVerdict,evidencePaths,alternatives,safeRead,receiptIdentity,verificationParams,checkWriteEvidence,approvedFingerprint,recoveryEligible,continuationParams} from './adaptive-execution.mjs';
+import {captureEvidence,inspectRead,acceptVerdict,evidencePaths,alternatives,safeRead,receiptIdentity,verificationParams,checkWriteEvidence,approvedFingerprint,recoveryEligible,continuationParams,approvalMarker} from './adaptive-execution.mjs';
 import {recoverRead,executionError} from './execution-engine.mjs';
 const target={title:'Read the PDF content',instruction:'Extract full text from the document'};
 const route=(provider,key,over={})=>({provider,slug:'example',configKey:'example-live',op:provider+':'+key,key,title:key.replace(/_/g,' '),fields:[],write:false,...over});
@@ -47,3 +47,5 @@ test('evidence failure triggers bounded corrective read; failed input is never r
 test('pagination only follows exact returned tokens with matching registered fields',()=>{const a=route('composio','LIST_ITEMS',{fields:[{name:'page_token',type:'string'}]});assert.deepEqual(continuationParams(captureEvidence({nextPageToken:'next',items:[]}),a,{filter:'same'}),{filter:'same',page_token:'next'});assert.equal(continuationParams(captureEvidence({nextPageToken:'https://evil.example/x'}),a,{}),null);assert.equal(continuationParams(captureEvidence({nextPageToken:'next'}),a,{page_token:'next'}),null)});
 
 test('live Pinterest profile metadata is not mistaken for file content',()=>{const e=captureEvidence({data:{username:'private',account_type:'business'}});assert.equal(inspectRead(e,{title:'Check Pinterest access',instruction:'Read the connected Pinterest profile. Record only whether the authenticated request succeeded; omit profile values and content counts.'}).ok,true);assert.equal(inspectRead(captureEvidence({id:'file',title:'report'}),{title:'Read actual PDF contents',instruction:'Extract full text, omit unrelated values.'}).ok,false)});
+
+test('redundant approval marker advances only to the real write review, never counts as consent',()=>{const marker={title:'Pause for approval',instruction:'Wait for explicit approval',write:false};assert.equal(approvalMarker(marker,{write:true}),true);assert.equal(approvalMarker(marker,{write:false}),false);assert.equal(approvalMarker({...marker,slug:'gmail'},{write:true}),false);assert.equal(approvalMarker({...marker,title:'Analyze data'},{write:true}),false)});
