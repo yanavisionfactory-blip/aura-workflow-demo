@@ -6,14 +6,16 @@ import {executionError,assertConfirmed} from './execution-engine.mjs';
 const MAX_BYTES=24*1024*1024, MAX_TEXT=250000, MAX_PAGES=180;
 const bad=detail=>executionError('invalid_input',{detail});
 const missing=detail=>executionError('unconfirmed',{detail});
-export function signedStorageUrl(value){
+export function signedStorageUrl(value,{providerDescriptor=false}={}){
  try{const u=new URL(value);const host=u.hostname.toLowerCase();
   // Only a provider-issued, HTTPS, presigned S3/R2 object URL is fetched.
   // Never follow redirects, accept arbitrary web links or attach credentials.
   const aws=/(?:^|\.)s3(?:[.-][a-z0-9-]+)*\.amazonaws\.com$/.test(host);
-  // Composio stages tool results in its temporary R2 bucket; constrain the
-  // host and the fixed Drive download action's object path.
-  const r2=/^temp\.[a-f0-9]{32}\.r2\.cloudflarestorage\.com$/.test(host)&&/^\/\d+\/googledrive\/GOOGLEDRIVE_DOWNLOAD_FILE\/response\//.test(u.pathname);
+  // Composio's fixed Drive download result contains a signed R2 descriptor.
+  // Its regional bucket/object naming can change; only accept an official
+  // HTTPS R2 endpoint from that exact provider response wrapper, never from
+  // ordinary file metadata or model inputs. Validate bytes after retrieval.
+  const r2=providerDescriptor&&/^(?:[a-z0-9][a-z0-9-]{0,62}\.){1,3}r2\.cloudflarestorage\.com$/.test(host)&&u.pathname.length>1;
   if(u.protocol!=='https:'||u.port||u.username||u.password||!(aws||r2))return null;
   if(!u.searchParams.get('X-Amz-Signature')&&!u.searchParams.get('Signature'))return null;
   return u.href;
@@ -36,7 +38,7 @@ function locatePdf(v,depth=0,downloadDescriptor=false){
  if(typeof v!=='object')return null;
  const mime=v.mimetype||v.mime_type||v.mimeType||v.content_type, name=v.name||v.file_name||v.filename;
  if(mime==='application/pdf'||(!mime||mime==='application/octet-stream')&&(downloadDescriptor||typeof name==='string'&&/\.pdf$/i.test(name))){
-  const url=signedStorageUrl(v.s3url||v.s3_url||v.download_url||v.downloadUrl);if(url)return {url,name:typeof name==='string'?name:null};
+  const url=signedStorageUrl(v.s3url||v.s3_url||v.download_url||v.downloadUrl,{providerDescriptor:downloadDescriptor});if(url)return {url,name:typeof name==='string'?name:null};
  }
  for(const key of ['base64','b64_string','content_base64','file_content','data','result','response','file','downloaded_file','downloaded_file_content','downloadedFile','output','content','body','structuredContent','text','files','returnValue'])if(v[key]){const x=locatePdf(v[key],depth+1,key==='downloaded_file_content');if(x)return {...x,name:x.name||(typeof name==='string'?name:null)}}
  if(Array.isArray(v))for(const x of v.slice(0,30)){const found=locatePdf(x,depth+1);if(found)return found}
@@ -55,7 +57,7 @@ export function sourceDescriptorShape(value){
  function walk(v,p='',depth=0){if(depth>7||found.length>45||v===null||v===undefined)return;
   if(Array.isArray(v)){found.push(p+':array:'+v.length);if(v.length)walk(v[0],p+'.item',depth+1);return}
   if(typeof v==='object'){const keys=Object.keys(v);found.push(p+':object:'+keys.length+':'+keys.filter(k=>allowed.has(k)).join(','));for(const k of keys.filter(k=>allowed.has(k)))walk(v[k],p+'.'+k,depth+1);return}
-  if(typeof v==='string'){if(/^(?:https?):\/\//.test(v)){try{const u=new URL(v);const host=u.hostname;const zone=host.endsWith('.r2.cloudflarestorage.com')?'r2':host.endsWith('.amazonaws.com')?'s3':host.endsWith('.googleapis.com')?'google':host.endsWith('.composio.dev')?'composio':'other';found.push(p+':url:'+zone+':signed='+!!(u.searchParams.get('X-Amz-Signature')||u.searchParams.get('Signature'))+':allowed='+!!signedStorageUrl(v))}catch{};return}found.push(p+':string:'+v.length);if(/^[\s]*[\[{]/.test(v)&&v.length<500000){try{walk(JSON.parse(v),p+'.json',depth+1)}catch{}}}
+  if(typeof v==='string'){if(/^(?:https?):\/\//.test(v)){try{const u=new URL(v);const host=u.hostname;const zone=host.endsWith('.r2.cloudflarestorage.com')?'r2':host.endsWith('.amazonaws.com')?'s3':host.endsWith('.googleapis.com')?'google':host.endsWith('.composio.dev')?'composio':'other';found.push(p+':url:'+zone+':signed='+!!(u.searchParams.get('X-Amz-Signature')||u.searchParams.get('Signature'))+':allowed='+!!signedStorageUrl(v,{providerDescriptor:p.includes('.downloaded_file_content.')}))}catch{};return}found.push(p+':string:'+v.length);if(/^[\s]*[\[{]/.test(v)&&v.length<500000){try{walk(JSON.parse(v),p+'.json',depth+1)}catch{}}}
  }
  walk(value,'root');return found;
 }

@@ -18,9 +18,11 @@ test('Composio stages actual Drive PDF content in its signed temporary R2 descri
  const ref={data:{downloaded_file_content:{s3url:path,mimetype:'application/pdf',filename:'test.pdf'}}};
  const file=await materializeSourcePdf(ref,async(url,opts)=>{assert.equal(url,path);assert.equal(opts.redirect,'error');assert.equal(opts.headers,undefined);return new Response(fixture)});
  assert.equal(file.name,'test.pdf');assert.equal(file.bytes.length,fixture.length);
- assert.equal(signedStorageUrl(path.replace('/googledrive/','/gmail/')),null);
- assert.equal(signedStorageUrl(path.replace('temp.','untrusted.')),null);
- assert.equal(signedStorageUrl(path.split('?')[0]),null);
+ assert.equal(signedStorageUrl(path),null);
+ const alternate=path.replace('/12345/googledrive/GOOGLEDRIVE_DOWNLOAD_FILE/response/file.pdf','/provider-staging/tenant/file.pdf');
+ assert.equal(signedStorageUrl(alternate,{providerDescriptor:true}),alternate);
+ assert.equal(signedStorageUrl(path.replace('.r2.cloudflarestorage.com','.r2.cloudflarestorage.com.attacker.example'),{providerDescriptor:true}),null);
+ assert.equal(signedStorageUrl(path.split('?')[0],{providerDescriptor:true}),null);
 });
 test('metadata alone, arbitrary URLs and corrupt file bytes fail closed',async()=>{
  const meta={id:'file_qa',name:'QA.pdf',mimeType:'application/pdf',webViewLink:'https://drive.google.com/file/d/file_qa/view'};
