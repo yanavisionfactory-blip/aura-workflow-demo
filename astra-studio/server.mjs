@@ -1162,7 +1162,7 @@ const server=http.createServer(async(req,res)=>{
   }
   const reportMatch=p.match(/^\/api\/qa-report\/([A-Za-z0-9_-]{43})$/);
   if(reportMatch&&m==='GET'){try{const report=JSON.parse(fs.readFileSync(path.join(DATA,'qa-report-'+hashValue(reportMatch[1])+'.json'),'utf8'));if(report.expiresAt<Date.now())return json(res,404,{error:'Report expired.'});return json(res,200,report)}catch{return json(res,404,{error:'Report not found.'})}}
-  const match=p.match(/^\/api\/runs\/([\w-]+)(?:\/(approve-plan|approve|reject|retry|skip|provide-input|repair-preview|validate-preview|save-preview|validate-input))?$/);
+  const match=p.match(/^\/api\/runs\/([\w-]+)(?:\/(check-plan|approve-plan|approve|reject|retry|skip|provide-input|repair-preview|validate-preview|save-preview|validate-input))?$/);
   if(match){
    const r=runFor(s,match[1]),cmd=match[2];if(r.live&&!s.live)throw Error('Live execution is locked.');if(!cmd&&m==='GET'){
     const previous=r.status==='blocked'&&r.steps.find(x=>x.status==='blocked'&&x.failureKind==='quota'&&!x.writeIntent&&!x.preview&&!x.recoveryState&&!x.legacyRecoveryMigrated);
@@ -1174,6 +1174,21 @@ const server=http.createServer(async(req,res)=>{
     recover(s,r);return json(res,200,publicRun(r,s))
    }
    if(m!=='POST')return json(res,405,{error:'Method not allowed'});const b=await reqBody(req);
+   if(cmd==='check-plan'){
+    if(r.status!=='plan')throw Error('Plan has already been approved.');
+    if(!Array.isArray(b.steps)||!b.steps.length||b.steps.length>8)throw Error('Provide 1–8 steps.');
+    const {list,errors}=r.live?await connections(s):{list:[],errors:[]};
+    const steps=b.steps.map((input,i)=>{
+     const step=safeStep(input,i,r.registry),a=operation(step.op,r.registry);
+     if(!r.live||!a.slug)return {status:'none',accounts:[]};
+     const exact=a.type==='dynamic',route=a.provider||step.provider;
+     // Same eligibility and provider precedence as approve-plan; never return accounts outside this workspace.
+     const candidates=pickConnection(list,a.slug,route,null,exact,a.configKey).sort((a,b)=>String(a.id).localeCompare(String(b.id)));
+     const selected=step.connectionId?candidates.find(c=>c.id===step.connectionId&&(!step.provider||c.provider===step.provider)):candidates.length===1?candidates[0]:null;
+     return {status:selected?'ready':candidates.length?'choose':errors.length?'unknown':'connect',accounts:candidates.map((c,n)=>({id:c.id,provider:c.provider,label:step.tool+(candidates.length>1?' · Account '+(n+1):'' )})),selected:selected?{id:selected.id,provider:selected.provider}:null};
+    });
+    return json(res,200,{steps,partial:!!errors.length})
+   }
    if(cmd==='approve-plan'){
     if(r.status!=='plan')throw Error('Plan has already been approved.');
     if(!Array.isArray(b.steps)||!b.steps.length||b.steps.length>8)throw Error('Provide 1–8 steps.');

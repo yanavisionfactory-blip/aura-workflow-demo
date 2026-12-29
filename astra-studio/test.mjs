@@ -66,7 +66,7 @@ test('Google OIDC, Nango-first multi-tool execution, Pipedream fallback, and ext
    if(p.id==='notion-list-pages'){if(p.configured_props.notion.authProvisionId!=='apn_notion'||p.configured_props.limit!==2)throw Error('Bad read account or type');return respond({ret:[{id:'page-real-1',name:'Project Apollo',access_token:'MUST_NOT_LEAK'}],exports:{}})}
    if(p.id==='linear-create-issue'){if(p.configured_props.linear.authProvisionId!=='apn_linear'||p.configured_props.priority!==2||!Array.isArray(p.configured_props.tags))throw Error('Bad write account or typed value');return respond({ret:{id:'issue-real-1',title:p.configured_props.title},exports:{}})}throw Error('Unknown action');}
 
-  if(u.includes('api.nango.dev/connections?')){const id=ownerId;return respond({connections:[{connection_id:'ng-mock',provider:'google-mail',provider_config_key:'google-mail',tags:{end_user_id:id}},{connection_id:'slack-ng',provider:'slack',provider_config_key:'slack',tags:{end_user_id:id}},{connection_id:'unowned',provider:'gmail',provider_config_key:'gmail',tags:{end_user_id:'someone-else'}}]})}
+  if(u.includes('api.nango.dev/connections?')){const id=ownerId;return respond({connections:[{connection_id:'ng-mock',provider:'google-mail',provider_config_key:'google-mail',tags:{end_user_id:id}},{connection_id:'slack-ng',provider:'slack',provider_config_key:'slack',tags:{end_user_id:id}},{connection_id:'unowned',provider:'gmail',provider_config_key:'gmail',tags:{end_user_id:'someone-else'}},...(fs.existsSync(process.env.ASTRA_DATA_DIR+'/second-gmail')?[{connection_id:'ng-second',provider:'google-mail',provider_config_key:'google-mail',tags:{end_user_id:id}}]:[])]})}
   if(u.endsWith('api.nango.dev/integrations')){if(opt.method==='POST'){const p=JSON.parse(opt.body);if(p.provider!=='notion-mcp'||p.unique_key!=='notion-mcp')throw Error('Unexpected provisioned integration');integrations.push({unique_key:p.unique_key,provider:p.provider});return respond({data:{unique_key:p.unique_key}})}return respond({data:integrations});}
   if(u.includes('api.nango.dev/connect/sessions')){if(fs.existsSync(process.env.ASTRA_DATA_DIR+'/cap-connect'))return new Response(JSON.stringify({error:{code:'resource_capped',message:'Reached maximum number of allowed connections.'}}),{status:400});const p=JSON.parse(opt.body);if(p.allowed_integrations.length!==1||!p.tags.end_user_id.startsWith('astra-studio-u-'))throw Error('Connection session not pinned');fs.appendFileSync(process.env.ASTRA_DATA_DIR+'/connect.log',JSON.stringify(p)+'\\n');return respond({data:{connect_link:'https://connect.nango.dev/test-link'}});}
   if(u.includes('/tokens')){const p=JSON.parse(opt.body);if(!p.external_user_id.startsWith('astra-studio-u-')||p.scope!=='connect:accounts:write'||!p.app_id||p.oauth_app_id||p.expires_in!==900)throw Error('Connect token scope is wrong');
@@ -116,6 +116,20 @@ test('Google OIDC, Nango-first multi-tool execution, Pipedream fallback, and ext
   assert.equal((await call('/api/qa-test',{provider:'nango'})).status,410);
   let r=(await call('/api/runs',{prompt:'Check Gmail and GitHub, summarize, then post to Slack after approval'})).data;
   assert.equal(r.status,'plan');assert.equal(r.creditQuote,11);assert.equal(r.creditBalance.available,50);assert.equal(r.steps[0].provider,'nango');assert.equal(r.steps[1].provider,'pipedream');assert.equal(r.steps[3].provider,'nango');assert.ok(r.steps.every(x=>x.preview===null));
+  // Connection preflight uses the same account eligibility as execution; it
+  // never reserves credits or changes a plan. Duplicate accounts must be chosen.
+  const preflight='/api/runs/'+r.id+'/check-plan';
+  let check=await call(preflight,{steps:r.steps});assert.equal(check.status,200);assert.deepEqual(check.data.steps.map(x=>x.status),['ready','ready','none','ready']);
+  await writeFile(path.join(data,'second-gmail'),'1');
+  const unselected=r.steps.map((x,i)=>i===0?{...x,connectionId:null}:x);
+  check=await call(preflight,{steps:unselected});assert.equal(check.data.steps[0].status,'choose');assert.deepEqual(check.data.steps[0].accounts.map(a=>a.id),['ng-mock','ng-second']);
+  assert.equal((await call('/api/runs/'+r.id+'/approve-plan',{steps:unselected})).status,400);
+  const selected=unselected.map((x,i)=>i===0?{...x,connectionId:'ng-second',provider:'nango'}:x);
+  check=await call(preflight,{steps:selected});assert.equal(check.data.steps[0].status,'ready');assert.equal(check.data.steps[0].selected.id,'ng-second');
+  check=await call(preflight,{steps:unselected.map((x,i)=>i===0?{...x,connectionId:'unowned'}:x)});assert.equal(check.data.steps[0].status,'choose');assert.ok(!check.data.steps[0].accounts.some(x=>x.id==='unowned'));
+  check=await call(preflight,{steps:[{op:'calendar.list',title:'Read calendar'}]});assert.equal(check.data.steps[0].status,'connect');
+  assert.equal((await call('/api/state')).data.credits.available,50);
+  await rm(path.join(data,'second-gmail'));
   assert.equal((await call('/api/runs/'+r.id+'/approve',{stepId:'4',payload:{}})).status,400);
   r=(await call('/api/runs/'+r.id+'/approve-plan',{steps:r.steps})).data;assert.equal(r.status,'running');assert.equal(r.creditCharge,11);assert.equal(r.creditBalance.available,39);r=await poll(call,r,'approval');assert.equal(r.status,'approval');
   assert.deepEqual(r.steps.map(x=>x.status),['completed','completed','completed','approval']);assert.equal(r.steps[0].output.verified,true);assert.equal(r.steps[1].output.verified,true);assert.ok(!Object.hasOwn(r.steps[0].output,'data'));assert.equal(r.steps[3].preview.channel,'C_TEST');
