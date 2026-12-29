@@ -153,3 +153,19 @@ export function continuationParams(e,action,previous){
 // A redundant standalone approval marker is navigation, not evidence of
 // consent. The following write still requires a hash-bound user approval.
 export function approvalMarker(step,next){return !step.slug&&!step.write&&next?.write===true&&/^(?:pause|wait|stop|ask|request|review|confirm)\s+(?:(?:for|the|user's|your|explicit)\s+)*(?:approval|confirmation|consent)(?:\s|$)/i.test(String(step.title||''))&&/\b(?:approval|approve|consent|confirm)\b/i.test(step.instruction||'')}
+// Bind a subsequent direct read to a previously verified resource from the
+// exact same account. No model-generated ID or receipt is accepted as proof.
+export function readHandoffProof(action,params,data,previous,step){
+ const requested=Object.entries(params||{}).filter(([k,v])=>resourceField(k)&&scalar(v)&&typeof v!=='boolean');
+ if(requested.length!==1)return null;
+ const [field,value]=requested[0];
+ const matches=[];
+ for(const p of previous||[]){
+  if(p.status!=='completed'||p.output?.verified!==true||p.output?.verificationLevel==='receipt_only'||p.slug!==step.slug||p.provider!==step.provider||p.connectionId!==step.connectionId)continue;
+  let found=false;walk(p.output.data,o=>{if(Object.entries(o).some(([k,v])=>idKey(k)&&scalar(v)&&String(v)===String(value)))found=true});
+  if(found)matches.push(p.title);
+ }
+ const identity=receiptIdentity(data,{},action);
+ if(!identity)return {field,requested:String(value),returned:null,matched:false,priorVerified:matches.length>0};
+ return {field,requested:String(value),returned:String(identity.value),matched:String(value)===String(identity.value),priorVerified:matches.length>0};
+}
