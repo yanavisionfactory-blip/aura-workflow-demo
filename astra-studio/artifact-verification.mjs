@@ -1,0 +1,82 @@
+// Provider readback is the evidence. Never use model-generated URLs, labels
+// or the success wrapper as proof that a saved object exists.
+import {executionError} from './execution-engine.mjs';
+const fail=detail=>executionError('unconfirmed',{detail});
+export const resourceId=x=>typeof x==='string'&&/^[\w-]{1,200}$/.test(x)?x:null;
+const docURL=id=>'https://docs.google.com/document/d/'+encodeURIComponent(id)+'/edit';
+function locate(o,p,depth=0){
+ if(depth>8||!o||typeof o!=='object')return null;
+ if(p(o))return o;
+ for(const k of ['data','result','document','design','response','output','exports','job','designs'])if(o[k]){const v=locate(o[k],p,depth+1);if(v)return v}
+ if(Array.isArray(o))for(const x of o.slice(0,30)){const v=locate(x,p,depth+1);if(v)return v}
+ return null;
+}
+export function googleDocId(data){return resourceId(locate(data,o=>resourceId(o.documentId||o.document_id))?.documentId||locate(data,o=>resourceId(o.documentId||o.document_id))?.document_id)}
+export function canvaId(data){const d=locate(data,o=>resourceId(o.id)&&typeof o.title==='string'&&(o.urls||o.edit_url||o.thumbnail||o.page_count!==undefined));return resourceId(d?.id)}
+export function canvaLink(url){
+ try{const u=new URL(url);return u.protocol==='https:'&&['canva.com','www.canva.com'].includes(u.hostname)&&!u.username&&!u.password&&/^\/(?:design|d)\/[\w-]+(?:\/|$)/.test(u.pathname)?u.href:null}catch{return null}
+}
+export function providerDocument(result,id){
+ const d=locate(result,o=>o.documentId===id&&typeof o.title==='string'&&(o.body||o.tabs));
+ if(!d)throw fail('Google Docs did not return the saved document.');
+ let content='',complex=false,clipped=false;
+ const walk=(v,n=0)=>{
+  if(n>18||v==null||typeof v!=='object')return;
+  if(content.length>100000){clipped=true;return}
+  if(v.table||v.tableOfContents||v.sectionBreak||v.inlineObjectElement||v.footnoteReference)complex=true;
+  if(v.textRun&&typeof v.textRun.content==='string'){content+=v.textRun.content;return}
+  for(const x of Object.values(v))if(typeof x==='object')walk(x,n+1);
+ };
+ if(d.tabs?.length>1)complex=true;walk(d.body||d.tabs);
+ if(!d.body?.content&&!d.tabs?.length)throw fail('Google Docs returned metadata but not document content.');
+ const end=d.body?.content?.at(-1)?.endIndex;
+ return {documentId:id,title:d.title,content:content.slice(0,100000),link:docURL(id),revisionId:typeof d.revisionId==='string'?d.revisionId:null,editable:!complex&&!clipped&&!!d.revisionId&&Number.isInteger(end)&&end===content.length+1,endIndex:end,clipped,verifiedAt:new Date().toISOString()};
+}
+export async function readDoc(call,id){if(!resourceId(id))throw fail('No real Google document ID was returned.');return providerDocument(await call('GET','https://docs.googleapis.com/v1/documents/'+encodeURIComponent(id)),id)}
+export async function readCanva(call,id){
+ if(!resourceId(id))throw fail('No real Canva design ID was returned.');
+ const result=await call('GET','https://api.canva.com/rest/v1/designs/'+encodeURIComponent(id));
+ const d=locate(result,o=>o.id===id&&typeof o.title==='string'&&o.urls);
+ const link=canvaLink(d?.urls?.edit_url)||canvaLink(d?.urls?.view_url);
+ if(!d||!link)throw fail('Canva did not return a saved design with a usable link.');
+ return {id,title:d.title,link,pageCount:Number.isInteger(d.page_count)?d.page_count:null,thumbnail:d.thumbnail?.url||null,verifiedAt:new Date().toISOString()};
+}
+export function validateDocumentDraft(p){
+ if(!p||typeof p!=='object'||Array.isArray(p)||Object.keys(p).some(k=>!['title','body'].includes(k))||typeof p.title!=='string'||!p.title.trim()||p.title.length>150||typeof p.body!=='string'||!p.body.trim()||p.body.length>30000||/[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(p.body))throw Error('Enter a document title and actual content (up to 30,000 characters).');
+ return {title:p.title.trim(),body:p.body.replace(/\r\n?/g,'\n')};
+}
+export function matchesContent(actual,wanted){return actual===wanted||actual===wanted+'\n'}
+export async function createVerifiedDoc(call,draft,checkpoint=()=>{}){
+ const p=validateDocumentDraft(draft);
+ const created=await call('POST','https://docs.googleapis.com/v1/documents',{title:p.title}),id=googleDocId(created);
+ if(!id)throw fail('Google did not return a new document ID. Do not create another copy automatically.');
+ await checkpoint({kind:'document',id});
+ const initial=await readDoc(call,id);
+ if(initial.title!==p.title||initial.content.trim()||!initial.revisionId)throw fail('The new Google Doc was not a verified empty document.');
+ await call('POST','https://docs.googleapis.com/v1/documents/'+encodeURIComponent(id)+':batchUpdate',{writeControl:{requiredRevisionId:initial.revisionId},requests:[{insertText:{location:{index:1},text:p.body}}]});
+ const actual=await readDoc(call,id);
+ if(actual.title!==p.title||!matchesContent(actual.content,p.body))throw fail('The document exists, but Google did not return the exact approved content.');
+ return actual;
+}
+// Only a text-only, single-tab document with revision and exact indices can be
+// edited in AURA. Keep formatting and any native edits outside the replaced span.
+export async function editVerifiedDoc(call,id,expectedRevision,body){
+ if(typeof body!=='string'||!body.trim()||body.length>30000||/[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(body))throw Error('Enter the revised document content.');
+ const current=await readDoc(call,id),next=body.replace(/\r\n?/g,'\n');
+ if(!current.editable||current.revisionId!==expectedRevision)throw Error('The document changed or has an unsupported structure. Refresh the real document before editing.');
+ const original=current.content.endsWith('\n')?current.content.slice(0,-1):current.content;
+ if(original===next)return current;
+ // UTF-16 offsets match Docs indices; avoid splitting surrogate pairs.
+ let prefix=0,suffix=0;while(prefix<original.length&&prefix<next.length&&original[prefix]===next[prefix])prefix++;
+ if(prefix&&/[\uD800-\uDBFF]/.test(original[prefix-1]))prefix--;
+ while(suffix<original.length-prefix&&suffix<next.length-prefix&&original[original.length-1-suffix]===next[next.length-1-suffix])suffix++;
+ if(suffix&&/[\uDC00-\uDFFF]/.test(original[original.length-suffix]))suffix--;
+ const requests=[],end=original.length-suffix+1,insert=next.slice(prefix,next.length-suffix);
+ if(end>prefix+1)requests.push({deleteContentRange:{range:{startIndex:prefix+1,endIndex:end}}});
+ if(insert)requests.push({insertText:{location:{index:prefix+1},text:insert}});
+ await call('POST','https://docs.googleapis.com/v1/documents/'+encodeURIComponent(id)+':batchUpdate',{writeControl:{requiredRevisionId:expectedRevision},requests});
+ const checked=await readDoc(call,id);if(!matchesContent(checked.content,next))throw fail('Google did not return the revised content. Refresh before trying again.');
+ return checked;
+}
+export function docOutput(d,provider){return {summary:'Google Docs returned the saved document and its contents.',title:d.title,verified:true,verificationLevel:'readback',provider,receipt:d.documentId,data:{document:{documentId:d.documentId,title:d.title,link:d.link},content:d.content},artifact:{kind:'document_link',title:d.title,link:d.link,text:d.content,verifiedAt:d.verifiedAt,editable:d.editable,revisionId:d.revisionId}}}
+export function canvaOutput(d,draft,provider){return {summary:'Canva returned the saved design and native edit link.',title:d.title,verified:true,verificationLevel:'readback',provider,receipt:d.id,data:{design:{id:d.id,title:d.title,edit_url:d.link,page_count:d.pageCount}},artifact:{kind:'presentation',title:d.title,link:d.link,pageCount:d.pageCount,verifiedAt:d.verifiedAt,...(draft?{draft}:{})}}}

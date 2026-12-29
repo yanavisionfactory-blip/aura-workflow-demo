@@ -664,6 +664,7 @@ test('Presentation review imports exactly one edited slide from completed work; 
   if(u.pathname==='/integrations/canva/functions')return body({data:[create,poll].map(x=>({name:x.name,enabled:true,source:'tools-catalog'}))});
   if(u.pathname.includes('/catalog/canva/functions/'))return body({data:u.pathname.endsWith(create.name)?create:poll});
   if(u.pathname.endsWith('/tools/create-design-import-job/calls')){const p=JSON.parse(opt.body).input;assert.equal(p.title,'Edited overview');assert.equal(p.mime_type,'application/vnd.openxmlformats-officedocument.presentationml.presentation');const b=Buffer.from(p.file_content,'base64');let slides=0;for(let i=0;b.readUInt32LE(i)===0x04034b50;){const size=b.readUInt32LE(i+18),n=b.readUInt16LE(i+26),e=b.readUInt16LE(i+28),name=b.subarray(i+30,i+30+n).toString(),start=i+30+n+e;if(/^ppt\\/slides\\/slide\\d+\\.xml$/.test(name)){slides++;const xml=inflateRawSync(b.subarray(start,start+size)).toString();assert.match(xml,/Exact edited content &amp; verified/);assert.doesNotMatch(xml,/fabricated/)}i=start+size}assert.equal(slides,1);fs.appendFileSync(dir+'/mutations','import\\n');return body({job:{id:'job_qa',status:'in_progress'}})}
+  if(u.pathname==='/proxy/rest/v1/designs/DA_qa'){assert.equal(opt.method,'GET');return body({design:{id:'DA_qa',title:'Edited overview',urls:{edit_url:'https://www.canva.com/design/DA_qa/edit'},page_count:1}})}
   if(u.pathname.endsWith('/tools/get-design-import-job/calls')){assert.equal(JSON.parse(opt.body).input.jobId,'job_qa');return body({job:{id:'job_qa',status:'success',result:{designs:[{id:'DA_qa',urls:{edit_url:'https://www.canva.com/design/DA_qa/edit'}}]}}})}
  }
  throw Error('Unapproved request '+u.hostname+u.pathname);
@@ -1039,11 +1040,11 @@ test('No repair or attachment claim for a link-only email with optional empty at
 
 test('Result screen contains only final verified deliverable and clear navigation, not the monitor or preparation controls',async()=>{
  const vm=await import('node:vm'),html=await readFile(new URL('./index.html',import.meta.url),'utf8');
- const run={name:'Analysis',live:true,status:'completed',steps:[{id:'1',status:'completed',title:'Search the source',output:{artifact:{kind:'document_link',link:'https://docs.google.com/document/d/source/edit'},body:'Source found'}},{id:'2',status:'completed',title:'Read and analyze',output:{artifact:{kind:'document_link',link:'https://docs.google.com/document/d/source/edit'},body:'Actual completed analysis'}}]};
- const context=vm.createContext({run,e:x=>String(x??''),button:(id,label)=>'<button id="'+id+'">'+label+'</button>',icon:()=>'',friendlyNotice:x=>x});
+ const run={name:'Analysis',live:true,status:'completed',steps:[{id:'1',status:'completed',title:'Search the source',output:{artifact:{kind:'document_link',link:'https://docs.google.com/document/d/source/edit'},body:'Source found'}},{id:'2',status:'completed',title:'Read and analyze',output:{artifact:{kind:'document_link',link:'https://docs.google.com/document/d/source/edit',title:'Report',text:'Actual completed analysis',verifiedAt:'2026-12-29',editable:false},body:'Actual completed analysis'}}]};
+ const context=vm.createContext({run,e:x=>String(x??''),badge:()=>'',button:(id,label)=>'<button id="'+id+'">'+label+'</button>',icon:()=>'',friendlyNotice:x=>x});
  vm.runInContext(html.slice(html.indexOf('function formatOutput('),html.indexOf('function execution(')),context);
- const out=context.finalResult();assert.match(out,/Actual completed analysis/);assert.match(out,/Open Google Doc/);assert.doesNotMatch(out,/Source found|Search the source|Workflow progress|Activity log|Preview · Review|Prepare the actual attachment/);
- assert.equal((out.match(/Open Google Doc/g)||[]).length,1);
+ const out=context.finalResult();assert.match(out,/Actual completed analysis/);assert.match(out,/Open in Google Docs/);assert.doesNotMatch(out,/Source found|Search the source|Workflow progress|Activity log|Preview · Review|Prepare the actual attachment/);
+ assert.equal((out.match(/Open in Google Docs/g)||[]).length,1);
  assert.doesNotMatch(html.slice(html.indexOf('function approvalPanel('),html.indexOf('let reviewValidationTimer')),/App action:|Prepare verified attachment|Prepare editable preview/);
 });
 
@@ -1076,4 +1077,16 @@ test('Saved link-only Gmail draft automatically becomes a real three-field email
  for(let i=0;i<100;i++){r=await api('');if(['completed','blocked'].includes(r.status))break;await wait(100)}
  assert.equal(r.status,'completed',JSON.stringify(r.steps.map(x=>({status:x.status,error:x.error}))));assert.equal(await readFile(path.join(data,'trace'),'utf8'),'send');
  }finally{proc?.kill();await wait(100);await rm(data,{recursive:true,force:true})}
+});
+
+test('Artifact proof: a create receipt alone is insufficient; exact Google Doc content and revision-based edits are read back, and Canva must return a real design link',async()=>{
+ const {createVerifiedDoc,editVerifiedDoc,readCanva}=await import('./artifact-verification.mjs');
+ const id='doc_qa',url='https://docs.googleapis.com/v1/documents/'+id;let body='\n',revision=1;const trace=[];
+ const call=async(method,u,p)=>{trace.push(method+' '+u);if(method==='POST'&&u==='https://docs.googleapis.com/v1/documents')return {documentId:id};if(method==='GET'&&u===url)return {documentId:id,title:'Real report',revisionId:String(revision),body:{content:[{endIndex:body.length+1,paragraph:{elements:[{textRun:{content:body}}]}}]}};if(method==='POST'&&u===url+':batchUpdate'){assert.equal(p.writeControl.requiredRevisionId,String(revision));for(const r of p.requests){if(r.deleteContentRange){const {startIndex,endIndex}=r.deleteContentRange.range;body=body.slice(0,startIndex-1)+body.slice(endIndex-1)}if(r.insertText){const i=r.insertText.location.index-1;body=body.slice(0,i)+r.insertText.text+body.slice(i)}}revision++;return {documentId:id}}throw Error('unexpected '+method+' '+u)};
+ const d=await createVerifiedDoc(call,{title:'Real report',body:'Original content.'});assert.equal(d.content,'Original content.\n');assert.equal(d.editable,true);assert.equal(d.revisionId,'2');assert.equal(trace.filter(x=>x.startsWith('GET')).length,2);
+ const edit=await editVerifiedDoc(call,id,d.revisionId,'Approved edited content.');assert.equal(edit.content,'Approved edited content.\n');
+ await assert.rejects(editVerifiedDoc(call,id,d.revisionId,'stale'),/changed/);
+ await assert.rejects(createVerifiedDoc(async()=>({documentId:id}),{title:'Real report',body:'Report'}),/did not return the saved document/);
+ await assert.rejects(readCanva(async()=>({job:{id:'job',status:'success'}}),'DA_real'),/usable link/);
+ const c=await readCanva(async(method,u)=>{assert.equal(method,'GET');assert.match(u,/DA_real$/);return {design:{id:'DA_real',title:'Real slide',urls:{edit_url:'https://www.canva.com/design/DA_real/edit'},page_count:1}}},'DA_real');assert.equal(c.link,'https://www.canva.com/design/DA_real/edit');assert.equal(c.pageCount,1);
 });

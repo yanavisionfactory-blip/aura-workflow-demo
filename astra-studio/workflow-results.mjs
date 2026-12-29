@@ -30,10 +30,10 @@ function redact(s,values){
  return result.replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi,'[hidden]').replace(/https?:\/\/[^\s<>"']+/gi,'[hidden]').replace(/\b(?:act_\d+|ca_[a-z0-9_-]{8,}|[0-9]{10,})\b/gi,'[hidden]');
 }
 function receipt(s){
- const actual=s.output?.verified===true;
+ const actual=s.output?.verified===true&&s.artifactCheck?.state!=='unverified';
  if(s.status==='skipped')return {summary:'Skipped. No external action was performed.'};
  if(s.status!=='completed')return null;
- return {summary:actual?(s.write?'The approved external action was confirmed.':'Authenticated request completed successfully.'):s.write?'Action completed; a verified provider receipt was not recorded.':'Step completed; a verified provider receipt was not recorded.',verified:actual,privateResult:true};
+ return {summary:actual?(s.write?(s.output?.verificationLevel==='receipt_only'?'App accepted the action. Saved effect has not been independently verified.':'The approved external action returned a provider result.'):'Authenticated request completed successfully.'):s.write?'Action completed; a verified provider receipt was not recorded.':'Step completed; a verified provider receipt was not recorded.',verified:actual,privateResult:true};
 }
 function readiness(steps){
  const reads=steps.filter(external);
@@ -45,10 +45,11 @@ export function publicRun(run){
  const privacy=privateSummaryRequested(run.prompt);
  const values=privacy?privateValues(steps):[];
  const statusOnly=privacy&&readinessGoal(run.prompt);
- return {...run,...(privacy&&Array.isArray(run.log)?{log:run.log.map(x=>({...x,detail:redact(x.detail,values)}))}:{}),privateSummary:privacy,steps:steps.map(s=>{
+ const {artifactRevisionIntent,...visibleRun}=run;
+ return {...visibleRun,...(privacy&&Array.isArray(run.log)?{log:run.log.map(x=>({...x,detail:redact(x.detail,values)}))}:{}),privateSummary:privacy,steps:steps.map(s=>{
   // Never send raw data, receipt IDs, model-added fields or previous action
   // parameters after completion. Keep pending previews editable and exact.
-  const {output,preview,inputDraft,suppliedParameters,readCheckpoint,writeIntent,reviewSource,recoveryState,contractRefreshAttempted,formatRepairAttempted,legacyRecoveryMigrated,fileExportState,attachmentFiles,attachmentRepairRequested,documentSearch,documentOptions,previousDraft,...rest}=s;
+  const {output,preview,inputDraft,suppliedParameters,readCheckpoint,writeIntent,reviewSource,recoveryState,contractRefreshAttempted,formatRepairAttempted,legacyRecoveryMigrated,fileExportState,attachmentFiles,attachmentRepairRequested,documentSearch,documentOptions,previousDraft,writeResource,artifactVersions,...rest}=s;
   const pendingPreview=!run.live||s.status==='approval'||s.status==='executing';
   const spec=run.registry?.[s.op];
   const repair=needsDraftRepair(run,s,spec);
@@ -62,15 +63,21 @@ export function publicRun(run){
   const displayed= { ...rest,...(pendingPreview&&attachmentFiles?.length?{attachments:attachmentFiles.map(download)}:{}),...(s.status==='waiting'&&recoveryState?{recovery:{attempt:recoveryState.attempts,retryAt:recoveryState.retryAt}}:{}),...(privacy&&rest.error?{error:redact(rest.error,values)}:{}),preview:pendingPreview&&!repair&&preview?reviewPreview:null,...(repair?{preparingReview:true}:{}),...(contract&&(s.status==='approval'||s.status==='executing'||s.status==='blocked'&&inputDraft||!run.live&&s.write)?{review:contract}:{}),...(hidden.length?{reviewHidden:hidden}:{}),...(pendingPreview&&reviewSource?{reviewSource:{title:clean(reviewSource.title),note:clean(reviewSource.note),excerpt:clean(reviewSource.excerpt)}}:{}),...(s.status==='blocked'&&inputDraft?{inputDraft:reviewPayload(inputDraft,hidden)}:{}),output:null};
   if(!output)return displayed;
   if(run.live&&external(s)){
-   displayed.output=receipt(s);
+   displayed.output=receipt(s);if(output.verificationLevel)displayed.output.verificationLevel=output.verificationLevel;
    if(!privacy&&run.live&&run.status==='completed'&&s.status==='completed'&&pdfExport(spec,s,run.prompt)&&output.artifact?.kind!=='pdf'){displayed.output.recoverPdf=true;displayed.output.summary='The previous export did not record a verified PDF. Recover the original presentation file without resending any email.'}
-   if(!privacy&&output.verified===true&&(output.artifact?.kind==='document_link'||spec?.slug==='googledocs')){
-    const doc=output.artifact?.kind==='document_link'?output.artifact.link:null;
-    const id=output.data?.documentId||output.data?.document_id||output.data?.data?.documentId||output.data?.result?.documentId;
-    const link=doc||((typeof id==='string'&&/^[a-zA-Z0-9_-]{10,200}$/.test(id))?'https://docs.google.com/document/d/'+id+'/edit':null);
-    if(typeof link==='string'&&/^https:\/\/docs\.google\.com\/document\/d\/[a-zA-Z0-9_-]+\//.test(link))displayed.output.artifact={kind:'document_link',link};
+   const verifiedArtifact=output.verificationLevel==='readback'||output.verificationLevel==='resource_readback';
+   const artifactError=s.artifactCheck?.state==='unverified';
+   const savedDoc=output.artifact?.kind==='document_link'||/^(?:googledocs|google_docs|google-docs)$/.test(spec?.slug||s.slug||'')&&s.write;
+   if(!privacy&&savedDoc&&s.status==='completed'){
+    const doc=output.artifact;
+    if(!artifactError&&verifiedArtifact&&doc?.kind==='document_link'){
+     displayed.output.artifact={kind:'document_link',title:text(doc.title,150),link:doc.link,text:text(doc.text,100000),verifiedAt:doc.verifiedAt,editable:doc.editable===true,revisionId:doc.revisionId};
+     displayed.output.summary='Saved document verified in Google Docs.';
+    }else if(!s.write&&doc?.kind==='document_link'&&!artifactError){
+     displayed.output.artifact={kind:'document_link',link:doc.link,title:doc.title};
+    }else displayed.output.artifact={kind:'document_unverified',title:'Google Docs document',message:artifactError?'Could not verify the saved document in the original account.':'Previous result has not been independently checked in Google Docs.'};
    }
-   if(!privacy&&output.verified===true&&output.artifact?.kind==='canva_link'){displayed.output.artifact={kind:'canva_link',link:output.artifact.link};displayed.output.summary='Existing presentation link verified.'}
+   if(!privacy&&output.verified===true&&output.artifact?.kind==='canva_link'){if(s.artifactCheck?.state==='verified'||output.verificationLevel==='readback')displayed.output.artifact={kind:'canva_link',link:output.artifact.link};else displayed.output.summary='Previous link not independently verified.'}
    if(!privacy&&output.verified===true&&output.artifact?.kind==='pdf'){const {name,mime,size}=output.artifact.file;displayed.output.artifact={kind:'pdf',file:download({name,mime,size},0)};displayed.output.summary=output.recoveredAfterCompletion?'Original PDF recovered. No email was resent.':'PDF downloaded and verified.'}
    if(!privacy&&s.status==='completed'&&emailSend(spec||s,s)&&attachmentGoal(run,s)&&!output.attachments?.length)displayed.output.summary='The original email action was confirmed, but no verified attachment was recorded.';
    if(!privacy&&output.verified===true&&output.attachments?.length){displayed.output.attachments=output.attachments.map(download);displayed.output.summary=output.attachmentConfirmed===true?'Gmail confirmed the message and the exact PDF attachment.':'Gmail accepted the message with the reviewed PDF; attachment readback was unavailable.'}
@@ -78,12 +85,17 @@ export function publicRun(run){
    // bounded generated answer (not the raw response). Privacy-explicit
    // workflows always use a compact receipt and separate synthesis.
    if(!privacy&&!s.write&&s.status==='completed'&&typeof output.body==='string')displayed.output.body=text(output.body);
-   if(!privacy&&s.write&&s.status==='completed'&&output.verified===true&&preview&&writeIntent?.state==='confirmed'&&output.artifact?.kind!=='presentation'){
+   if(!privacy&&s.write&&s.status==='completed'&&output.verified===true&&preview&&writeIntent?.state==='confirmed'&&output.artifact?.kind!=='presentation'&&!savedDoc){
     const reviewed=reviewedResult(contract,reviewPreview);if(reviewed&&!(emailSend(spec||s,s)&&attachmentGoal(run,s)&&!output.attachments?.length))displayed.output.reviewed=reviewed;
    }
-   if(!privacy&&s.write&&s.status==='completed'&&output.verified===true&&output.artifact?.kind==='presentation'){
-    // Explicit artifact projection only; never expose raw provider responses.
-    displayed.output.artifact={kind:'presentation',draft:output.artifact.draft,link:output.artifact.link||null};
+   if(!privacy&&s.status==='completed'&&output.artifact?.kind==='presentation'){
+    if(!artifactError&&verifiedArtifact&&output.artifact.link){
+     displayed.output.artifact={kind:'presentation',title:text(output.artifact.title,150),link:output.artifact.link,verifiedAt:output.artifact.verifiedAt,pageCount:output.artifact.pageCount,thumbnail:'/api/runs/'+encodeURIComponent(run.id)+'/artifact-thumbnail?step='+encodeURIComponent(s.id),...(output.artifact.draft?{draft:output.artifact.draft}:{})};
+     displayed.output.summary='Saved design verified in Canva.';
+    }else{
+     displayed.output.artifact={kind:'presentation_unverified',title:'Canva design',message:artifactError?'Canva could not confirm the saved design in the original account.':'Previous result has not been independently checked in Canva.'};
+     displayed.output.summary=displayed.output.artifact.message;
+    }
    }
    return displayed
   }
