@@ -343,3 +343,47 @@ test('Clerk production mode redirects the old hostname to the canonical domain w
   assert.ok(html.indexOf('recordPending(null)',i)<html.indexOf('clerkClient.signOut(',i));
  }finally{proc.kill();await wait(100);await rm(data,{recursive:true,force:true})}
 });
+
+
+test('Clerk same-origin cookie fallback preserves strict token, origin, and host checks',async()=>{
+ const {clerkRequestToken}=await import('./clerk-identity.mjs');
+ const origin='https://studio.example.com',host='studio.example.com',token='abc.def.ghi',cookie='other=1; __session='+token;
+ assert.equal(clerkRequestToken({host,cookie},origin,'GET'),'Bearer '+token);
+ assert.equal(clerkRequestToken({host,cookie,origin},origin,'POST'),'Bearer '+token);
+ assert.equal(clerkRequestToken({host,authorization:'Bearer '+token,cookie:'__session=invalid'},origin,'GET'),'Bearer '+token);
+ assert.equal(clerkRequestToken({host},origin,'GET'),null);
+ for(const headers of [{host,cookie,origin:'https://elsewhere.example.com'},{host:'wrong.example.com',cookie},{host,cookie:'__session=bad'},{host,cookie:cookie+'; __session='+token},{host,cookie,authorization:'Bearer invalid'}])assert.throws(()=>clerkRequestToken(headers,origin,'GET'),{status:401});
+ assert.throws(()=>clerkRequestToken({host,cookie},origin,'POST'),{status:401});
+});
+
+test('Clerk account bootstrap recovers from missing cookie and transient token failure without entering demo',async()=>{
+ const vm=await import('node:vm');const html=await readFile(new URL('index.html',import.meta.url),'utf8'),js=html.split('<script>').at(-1).split('</script>')[0];
+ const nodes=new Map(),node=()=>({hidden:false,dataset:{},classList:{toggle(){},add(){},remove(){}},value:'',scrollLeft:0,clientWidth:100,scrollWidth:100,style:{},innerHTML:'',focus(){},remove(){}}),get=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id)};
+ let tokenCalls=0,requests=[];
+ const mock={user:{id:'user_test'},session:{getToken:async()=>{tokenCalls++;if(tokenCalls===1)throw Error('Transient session refresh');return 'abc.def.ghi'}},load:async()=>{},mountSignIn(){},unmountSignIn(){},signOut:async()=>{}};
+ const context={document:{querySelector:get,getElementById:get,createElement(){return {...node(),setAttribute(){}}},head:{appendChild(script){queueMicrotask(script.onload)}},querySelectorAll(){return []}},window:{history:{replaceState(){}},Clerk:mock,__internal_ClerkUICtor:{}},location:{origin:'https://studio.example.com',search:''},sessionStorage:{getItem(){return null},setItem(){},removeItem(){}},setTimeout:(f,ms)=>setTimeout(f,Math.min(ms,5)),clearTimeout,setInterval,clearInterval,URLSearchParams,console,fetch:async(p,o)=>{
+ if(p==='/api/auth/config')return {ok:true,json:async()=>({mode:'clerk',ready:true,publishableKey:'pk_live_mock',frontendDomain:'clerk.studio.example.com'})};
+ assert.equal(p,'/api/state');requests.push(o.headers);
+ if(!o.headers.Authorization)return {ok:false,status:401,json:async()=>({error:'Session missing'})};
+ return {ok:true,json:async()=>({authMode:'clerk',authReady:true,live:true,user:{name:'Test',email:'test@example.com'},runs:[]})};
+ }};
+ vm.createContext(context);vm.runInContext(js,context);
+ for(let attempt=0;attempt<50&&!(get('#app').innerHTML||'').includes('What would you like');attempt++)await wait(10);
+ assert.match(get('#app').innerHTML,/What would you like/);
+ assert.equal(requests.length,3);assert.ok(requests.every(h=>h['X-AURA-Account']==='required'));assert.equal(requests[2].Authorization,'Bearer abc.def.ghi');
+ assert.equal(vm.runInContext('state.user.email',context),'test@example.com');
+ assert.equal(vm.runInContext('demoEnabled',context),false);
+});
+
+test('Clerk production refuses missing or invalid credentials for an expected signed-in workspace',async()=>{
+ const data=await mkdtemp(path.join(os.tmpdir(),'astra-clerk-guard-'));
+ const key='pk_live_'+Buffer.from('clerk.studio.example.com$').toString('base64');
+ const {proc,base}=await start(data,18978,{ASTRA_AUTH_MODE:'clerk',ASTRA_PUBLIC_ORIGIN:'https://studio.example.com',ASTRA_ALLOW_PUBLIC_SIGNIN:'true',CLERK_PUBLISHABLE_KEY:key,CLERK_SECRET_KEY:'sk_live_test'});
+ try{
+  const r=await fetch(base+'/api/state',{headers:{'x-aura-account':'required'}});assert.equal(r.status,401);
+  const guest=await fetch(base+'/api/state');assert.equal(guest.status,200);assert.equal((await guest.json()).user,null);
+  const bad=await fetch(base+'/api/state',{headers:{Authorization:'Bearer invalid',cookie:'__session=abc.def.ghi'}});assert.equal(bad.status,401);
+  const wrongHost=await fetch(base+'/api/state',{headers:{cookie:'__session=abc.def.ghi'}});assert.equal(wrongHost.status,401);
+  const csrf=await fetch(base+'/api/connect',{method:'POST',headers:{'x-forwarded-host':'studio.example.com','Content-Type':'application/json',cookie:'__session=abc.def.ghi'},body:'{"slug":"gmail"}'});assert.equal(csrf.status,401);
+ }finally{proc.kill();await wait(100);await rm(data,{recursive:true,force:true})}
+});

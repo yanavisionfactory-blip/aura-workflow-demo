@@ -1,4 +1,4 @@
-import {clerkIdentity,chooseWorkspace,clerkFrontendDomain} from './clerk-identity.mjs';
+import {clerkIdentity,chooseWorkspace,clerkFrontendDomain,clerkRequestToken} from './clerk-identity.mjs';
 import {safeLogoUrl,seedLogos,scanRegistryLogos} from './app-logos.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -74,19 +74,31 @@ function clerkWorkspace(identity){
 }
 async function readSession(req,res){
  if(!clerkMode)return readLegacySession(req,res);
- const token=req.headers.authorization;
- if(!token)return readLegacySession(req,res);
- if(!clerkReady||typeof token!=='string'||!/^Bearer [A-Za-z0-9_.-]{20,16000}$/.test(token))throw Object.assign(Error('Sign in to your AURA account.'),{status:401});
+ const rejected=()=>Object.assign(Error('Your session could not be verified. Please sign in again.'),{status:401});
+ if(!clerkReady)throw Object.assign(Error('Account sign-in is temporarily unavailable.'),{status:503});
+ const token=clerkRequestToken(req.headers,origin,req.method);
+ if(!token){if(req.headers['x-aura-account']==='required'){console.warn('Clerk session missing: no credential received');throw rejected()}return readLegacySession(req,res)}
+ let stage='sdk';
  try{
   const client=await getClerkBackend();
-  const authRequest=new Request(origin+req.url,{method:req.method,headers:{Authorization:token}});
+  stage='verify';
+  // Keep the actual request context required by Clerk. Verify the signed
+  // session token whether it arrived in a same-origin cookie or via Bearer.
+  const headers=new Headers({Authorization:token,Host:new URL(origin).host,'X-Forwarded-Host':new URL(origin).host,'X-Forwarded-Proto':'https'});
+  for(const name of ['accept','origin','referer','sec-fetch-dest','sec-fetch-site','user-agent'])if(typeof req.headers[name]==='string')headers.set(name,req.headers[name]);
+  const authRequest=new Request(origin+req.url,{method:req.method,headers});
   const result=await client.authenticateRequest(authRequest,{acceptsToken:'session_token',authorizedParties:[origin]});
-  if(!result.isAuthenticated)throw Error('Invalid session.');
+  if(!result.isAuthenticated){const reason=String(result.reason||'');if(/^[a-zA-Z0-9_-]{1,100}$/.test(reason))console.warn('Clerk verification reason: '+reason);throw Error('Invalid session.')}
+  stage='claims';
   const auth=result.toAuth();if(!auth.userId||!auth.sessionId||auth.sessionClaims?.azp!==origin||auth.sessionClaims?.sts==='pending')throw Error('Invalid session.');
+  stage='identity';
   let cached=clerkProfiles.get(auth.userId);
   if(!cached||cached.until<Date.now()){const identity=clerkIdentity(await client.users.getUser(auth.userId));if(!identity||!eligible(identity.email))throw Error('Verified email required.');cached={identity,until:Date.now()+30000};clerkProfiles.set(auth.userId,cached);if(clerkProfiles.size>2000)for(const [k,v] of clerkProfiles)if(v.until<Date.now())clerkProfiles.delete(k)}
-  return {s:clerkWorkspace(cached.identity),sessionId:auth.sessionId,authenticated:true,clerk:true};
- }catch(e){console.warn('Clerk session rejected');throw Object.assign(Error('Your session could not be verified. Please sign in again.'),{status:401})}
+  stage='workspace';
+  const s=clerkWorkspace(cached.identity);
+  if(req.url==='/api/state')console.info('Clerk session restored: '+(req.headers.authorization?'bearer':'cookie'));
+  return {s,sessionId:auth.sessionId,authenticated:true,clerk:true};
+ }catch(e){console.warn('Clerk session rejected at '+stage);throw rejected()}
 }
 function establishSession(req,res,identity){
  const workspaceId='u-'+hashValue('google:'+identity.sub+':'+secret);

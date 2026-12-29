@@ -84,6 +84,7 @@ button{font-weight:500;border-radius:8px;border-color:#ffffff14;background:var(-
  .clerk-welcome h1{font-size:32px;line-height:1.13;letter-spacing:-.045em;margin:0 0 10px}
  .clerk-welcome>p{font-size:14px;color:#aab6cd;margin:0 0 24px}
  .clerk-auth-mount{width:100%;display:flex;justify-content:center;min-height:120px;margin:auto}
+ .clerk-recovery{width:100%;display:grid;gap:12px;justify-items:stretch}.clerk-recovery .error{margin:0}.clerk-recovery .recovery-actions{display:flex;gap:10px;justify-content:center}.clerk-recovery button{min-height:42px}
  .clerk-welcome .account-demo{margin-top:14px;color:#aab6cd}
 
 </style>
@@ -97,15 +98,35 @@ button{font-weight:500;border-radius:8px;border-color:#ffffff14;background:var(-
 const $=s=>document.querySelector(s), app=$('#app'), overlay=$('#overlay');
 let state={},view='account',run=null,tab='monitor',draftPlan=[],catalog=[],connected=[],category='All tools',search='',loading=false,poll=null,lastApproval='',toastTimer,pollEpoch=0,monitorSince=0,marketNext=null,marketTotal=null,marketDynamic=false,marketError='',marketEpoch=0,marketTimer=null,marketLoading=false,marketCategories=new Set(),pendingConnection=null,connectionMessage='',connectionTimer=null,connectionChecking=false,connectionStarting=false;
 const MIN_MONITOR_MS=1800;
-let clerkClient=null,clerkConfig=null,clerkMounted=null;let accountIntent=null,accountError='',demoEnabled=false;try{demoEnabled=sessionStorage.getItem('auraDemo')==='1';accountIntent=JSON.parse(sessionStorage.getItem('astraMarketIntent')||'null')}catch{}
+let clerkClient=null,clerkConfig=null,clerkMounted=null,accountBootStage='config';let accountIntent=null,accountError='',demoEnabled=false;try{demoEnabled=sessionStorage.getItem('auraDemo')==='1';accountIntent=JSON.parse(sessionStorage.getItem('astraMarketIntent')||'null')}catch{}
 const e=t=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-async function api(path,body){
- const headers={};if(body!==undefined)headers['Content-Type']='application/json';
- if(clerkClient?.session){const token=await clerkClient.session.getToken();if(!token)throw Object.assign(Error('Your session expired. Sign in again.'),{status:401});headers.Authorization='Bearer '+token}
- const r=await fetch('/api'+path,{headers,...(body===undefined?{}:{method:'POST',body:JSON.stringify(body)})});const d=await r.json();if(!r.ok)throw Object.assign(Error(d.error||'Request failed'),{status:r.status});return d;
+// Clerk's session cookie is available to same-origin requests even while
+// getToken() is refreshing the browser session. Do not downgrade a signed-in
+// request to demo: the server rejects required-account requests without a
+// valid signed credential. Retry only the read-only bootstrap, never a write.
+async function api(path,body,options={}){
+ const headers={Accept:'application/json'};if(body!==undefined)headers['Content-Type']='application/json';
+ const expectAccount=path!=='/auth/config'&&!!(clerkClient?.user||clerkClient?.session||state.user)&&clerkConfig?.mode==='clerk';
+ if(expectAccount)headers['X-AURA-Account']='required';
+ if(expectAccount&&clerkClient?.session&&!options.cookieFirst){
+  let timer;try{const token=await Promise.race([clerkClient.session.getToken(options.fresh?{skipCache:true}:{}),new Promise(resolve=>{timer=setTimeout(()=>resolve(null),6000)})]);if(token)headers.Authorization='Bearer '+token}catch{}finally{clearTimeout(timer)}
+ }
+ const r=await fetch('/api'+path,{credentials:'same-origin',headers,...(body===undefined?{}:{method:'POST',body:JSON.stringify(body)})});
+ const d=await r.json();if(!r.ok)throw Object.assign(Error(d.error||'Request failed'),{status:r.status});return d;
+}
+async function restoreAccount(){
+ accountBootStage='session';let failure;
+ for(let i=0;i<3;i++){
+  try{
+   const value=await api('/state',undefined,{cookieFirst:i===0,fresh:i>0});
+   if(clerkClient?.user&&!value.user)throw Object.assign(Error('Your account session is still syncing.'),{status:401});
+   state=value;updateNav();return;
+  }catch(err){failure=err;if(clerkConfig?.mode!=='clerk'||![401,503].includes(err.status)&&err.status)throw err;if(i<2)await new Promise(r=>setTimeout(r,350*(i+1)))}
+ }
+ throw failure;
 }
 async function initializeAuth(){
- clerkConfig=await api('/auth/config');if(clerkConfig.mode!=='clerk'||!clerkConfig.ready)return;
+ accountBootStage='config';clerkConfig=await api('/auth/config');if(clerkConfig.mode!=='clerk'||!clerkConfig.ready)return;accountBootStage='sign-in';
  const host=clerkConfig.frontendDomain,key=clerkConfig.publishableKey;
  if(!/^[a-zA-Z0-9.-]+$/.test(host)||!key.startsWith('pk_live_'))throw Error('Invalid authentication configuration.');
  const load=(src,attrs={})=>new Promise((resolve,reject)=>{const script=document.createElement('script');script.crossOrigin='anonymous';script.src=src;for(const [k,v] of Object.entries(attrs))script.setAttribute(k,v);script.onload=resolve;script.onerror=()=>reject(Error('Could not load sign-in. Refresh to try again.'));document.head.appendChild(script)});
@@ -115,13 +136,13 @@ async function initializeAuth(){
 }
 function unmountClerk(){if(clerkMounted){try{clerkClient?.unmountSignIn(clerkMounted)}catch{}clerkMounted=null}}
 function clerkAccountScreen(){
- app.innerHTML='<section class="clerk-onboarding"><div class="clerk-welcome"><div class="clerk-wordmark"><span class="brand-logo">✦</span>AURA</div><h1>Work across your apps.<br>Stay in control.</h1><p>Connect the tools you use and turn a single prompt into a workflow.</p><div id="clerk-sign-in" class="clerk-auth-mount"></div>'+(accountIntent?.name?'<p class="hint">Sign in first to connect '+e(accountIntent.name)+' securely.</p>':'')+(accountError?'<div class="error" role="alert">'+e(accountError)+'</div>':'')+'<button id="explore-demo" class="quiet account-demo">Explore demo without an account</button></div></section>';
+ app.innerHTML='<section class="clerk-onboarding"><div class="clerk-welcome"><div class="clerk-wordmark"><span class="brand-logo">✦</span>AURA</div><h1>Work across your apps.<br>Stay in control.</h1><p>Connect the tools you use and turn a single prompt into a workflow.</p><div id="clerk-sign-in" class="clerk-auth-mount"></div>'+(accountIntent?.name?'<p class="hint">Sign in first to connect '+e(accountIntent.name)+' securely.</p>':'')+(accountError&&!clerkClient?.user&&!clerkClient?.session?'<div class="error" role="alert">'+e(accountError)+'</div>':'')+'<button id="explore-demo" class="quiet account-demo">Explore demo without an account</button></div></section>';
  clerkMounted=$('#clerk-sign-in');if(!clerkClient){clerkMounted.textContent='Sign-in is temporarily unavailable. Please refresh.'}
- else if(clerkClient.user){clerkMounted.innerHTML='<div class="error">Your account session could not be restored. Sign in again.</div><button class="secondary" id="clerk-reset">Sign out</button>';handle('clerk-reset',()=>clerkClient.signOut({redirectUrl:location.origin+'/'}))}
+ else if(clerkClient.user||clerkClient.session){clerkMounted.innerHTML='<div class="clerk-recovery"><div class="error">'+e(accountError||'Your account is signed in, but the workspace is still syncing.')+'</div><div class="recovery-actions"><button class="primary" id="clerk-retry">Retry workspace</button><button class="secondary" id="clerk-reset">Sign out</button></div></div>';handle('clerk-retry',()=>{location.reload()});handle('clerk-reset',()=>clerkClient.signOut({redirectUrl:location.origin+'/'}))}
  else clerkClient.mountSignIn(clerkMounted,{routing:'hash',forceRedirectUrl:location.origin+'/',signUpForceRedirectUrl:location.origin+'/',appearance:{variables:{colorPrimary:'#8b73ee',borderRadius:'0.8rem'},elements:{rootBox:{width:'100%'},cardBox:{width:'100%',boxShadow:'0 18px 60px #05071138'}}}});
  handle('explore-demo',enterDemo);
 }
-function enterDemo(){demoEnabled=true;try{sessionStorage.setItem('auraDemo','1');sessionStorage.removeItem('astraMarketIntent')}catch{}const wasMarket=accountIntent?.view==='market';search=accountIntent?.search||'';accountIntent=null;accountError='';navigate(wasMarket?'market':'home')}
+function enterDemo(){if(clerkConfig?.mode==='clerk'&&(clerkClient?.user||clerkClient?.session)&&!state.user){notify('Sign out of your account before entering the demo.');return}demoEnabled=true;try{sessionStorage.setItem('auraDemo','1');sessionStorage.removeItem('astraMarketIntent')}catch{}const wasMarket=accountIntent?.view==='market';search=accountIntent?.search||'';accountIntent=null;accountError='';navigate(wasMarket?'market':'home')}
 function toolTitle(s){return s==='Astra'?'AURA':String(s||'')}
 function friendlyNotice(s){return String(s||'').replace(/\bAstra\b/g,'AURA').replace(/\b(?:Composio|Nango|Pipedream|OpenAI)\b/gi,'connection service').replace(/\bGPT-[a-z0-9.-]+\b/gi,'AI')}
 function notify(s){const t=$('#toast');t.textContent=friendlyNotice(s);t.classList.remove('hidden');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.add('hidden'),5000)}
@@ -382,7 +403,8 @@ function unlock(){
 }
 function history(){app.innerHTML='<div class="section-title"><div><h2>My workflows</h2><p>Resume, review and monitor the workflows in this workspace.</p></div>'+button('new-workflow','＋ New workflow','primary')+'</div><div class="history-list">'+(state.runs||[]).map(r=>'<button class="history-card" data-run="'+e(r.id)+'"><div><strong>'+e(r.name)+'</strong><div class="subtle">'+new Date(r.updatedAt).toLocaleString()+' · '+(r.live?'Live':'Demo')+'</div></div>'+statusBadge(r.status)+'</button>').join('')+'</div>'+(!(state.runs||[]).length?'<div class="empty">No workflows yet. Build one from a goal.</div>':'');handle('new-workflow',()=>{retainedPrompt='';navigate('home')});document.querySelectorAll('[data-run]').forEach(b=>b.onclick=async()=>{try{run=await api('/runs/'+b.dataset.run);if(run.status==='plan'){draftPlan=run.steps.map(x=>({...x}));navigate('plan')}else{openExecution()}}catch(err){error(err)}})}
 handle('brand',()=>navigate('home'));$('#brand').onkeydown=ev=>{if(ev.key==='Enter')navigate('home')};handle('nav-build',()=>navigate('home'));handle('nav-market',()=>navigate('market'));handle('nav-history',()=>navigate('history'));handle('mode',unlock);
-initializeAuth().then(refreshState).then(async()=>{
+initializeAuth().catch(err=>{if(!clerkClient?.user&&!clerkClient?.session)throw err}).then(restoreAccount).then(async()=>{
+ accountBootStage='workspace';
  const q=new URLSearchParams(location.search);
  if(q.has('auth_error')){accountError=q.get('auth_error');view='account';render();window.history.replaceState(null,'','/');return}
  if(!state.user){view=demoEnabled?'home':'account';render();return}
@@ -395,6 +417,6 @@ initializeAuth().then(refreshState).then(async()=>{
   const slug=q.get('app')||intent?.slug;if(slug){const x=catalog.find(a=>a.slug===slug);if(x)connectDialog(x);else notify('Welcome to AURA. Find your app in the marketplace to connect it.')}
  }else{view='home';render()}
  window.history.replaceState(null,'','/');
-}).catch(err=>{accountError='Could not load your account. Please refresh to try again.';view='account';render()});
+}).catch(err=>{console.warn('AURA account loading failed:',accountBootStage,Number(err?.status)||'client');if(state.user&&accountBootStage==='workspace'){accountError='';view='home';try{render();return}catch{}}accountError=accountBootStage==='session'?'Your account session could not be synced. Retry your workspace without signing in again.':accountBootStage==='workspace'?'Your account is signed in, but the workspace could not be opened. Retry your workspace.':'Could not load account sign-in. Please refresh to try again.';view='account';render()});
 </script>
 </body></html>

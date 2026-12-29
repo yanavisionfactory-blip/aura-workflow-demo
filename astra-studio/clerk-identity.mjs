@@ -27,3 +27,18 @@ export function clerkFrontendDomain(key){
  return host;
  }catch{return null}
 }
+
+// Accept Clerk's documented same-origin session cookie as well as a Bearer
+// token. A malformed explicit credential must never fall back to a cookie.
+export function clerkRequestToken(headers,origin,method){
+ const reject=()=>{throw Object.assign(Error('Your session could not be verified. Please sign in again.'),{status:401})};
+ const bearer=headers.authorization;
+ if(bearer!==undefined){if(typeof bearer!=='string'||!/^Bearer [A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(bearer)||bearer.length>16000)reject();return bearer}
+ const tokens=String(headers.cookie||'').split(';').map(v=>v.trim()).filter(v=>v.startsWith('__session=')).map(v=>v.slice(10));
+ if(!tokens.length)return null;
+ // Only the canonical Studio origin can use the browser cookie. For every
+ // mutation require a same-origin browser Origin header to protect against CSRF.
+ if((headers['x-forwarded-host']||headers.host)!==new URL(origin).host||method!=='GET'&&headers.origin!==origin||headers.origin&&headers.origin!==origin)reject();
+ if(tokens.length!==1||tokens[0].length>15993||! /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(tokens[0]))reject();
+ return 'Bearer '+tokens[0];
+}
