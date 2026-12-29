@@ -39,10 +39,18 @@ export function attachmentGoal(run,step){
  if(/\bpdf\b/i.test(local)&&/\b(?:send|email|attach)\b/i.test(local)&&!/\blink\b/i.test(local))return true;
  return explicit.test(goal);
 }
+export function simpleGmailSend(run,step,a){
+ if(a?.provider!=='composio'||a.slug!=='gmail'||a.key!=='GMAIL_SEND_EMAIL'||!a.write||a.reviewKind||attachmentGoal(run,step))return false;
+ const t=String(run.prompt||'')+' '+String(step.instruction||'')+' '+String(step.title||'');
+ if(/\b(?:cc|bcc|reply[- ]?all|reply to|forward|thread|html|multiple recipients|from address|send as|schedule|mailing list)\b/i.test(t))return false;
+ const emails=[...new Set(t.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi)||[])];
+ const self=/\b(?:send me|email me|to me|to the user|my email|myself|addressed to the user)\b/i.test(t);
+ return self&&emails.length===0||emails.length===1&&!self;
+}
 export function needsDraftRepair(run,step,a){
  if(!run.live||step.status!=='approval'||step.writeIntent?.state==='dispatched'||step.writeIntent?.state==='uncertain')return false;
  if(documentIntent(a,step)&&a?.nativeKind!==documentIntent(a,step)||unsafeReadWrite(a,step,run.prompt)||internalTransport(a,step,run.prompt))return true;
- if(a?.slug==='gmail'&&emailSend(a,step)&&a.reviewKind!=='attached_email'&&(attachmentGoal(run,step)||emailClaims(step.preview)))return true;
+ if(a?.slug==='gmail'&&emailSend(a,step)&&a.reviewKind!=='attached_email'&&(attachmentGoal(run,step)||emailClaims(step.preview)||simpleGmailSend(run,step,a)))return true;
  if(a?.provider==='nango'&&a.slug==='canva'&&a.key==='create-design'&&!a.reviewKind&&/\b(?:presentation|slides?)\b/i.test(run.prompt+' '+step.title))return true;
  return false;
 }

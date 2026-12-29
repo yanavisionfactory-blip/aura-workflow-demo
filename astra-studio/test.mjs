@@ -1046,3 +1046,34 @@ test('Result screen contains only final verified deliverable and clear navigatio
  assert.equal((out.match(/Open Google Doc/g)||[]).length,1);
  assert.doesNotMatch(html.slice(html.indexOf('function approvalPanel('),html.indexOf('let reviewValidationTimer')),/App action:|Prepare verified attachment|Prepare editable preview/);
 });
+
+test('Saved link-only Gmail draft automatically becomes a real three-field email; no file or send before approval',async()=>{
+ const crypto=await import('node:crypto'),data=await mkdtemp(path.join(os.tmpdir(),'aura-plain-mail-')),stub=path.join(data,'mock.mjs'),owner='u-'+'e'.repeat(64),enduser='astra-studio-'+owner,at=new Date().toISOString(),session=crypto.randomUUID();
+ const action={op:'cp:send',key:'GMAIL_SEND_EMAIL',provider:'composio',slug:'gmail',configKey:'gmail',tool:'Gmail',title:'Send email',write:true,type:'dynamic',fields:[],schema:{type:'object',properties:{}}};
+ const run={id:'mail-run',name:'Email link',prompt:'Send me an email with a link to the report',live:true,status:'approval',registry:{[action.op]:action},steps:[{id:'1',op:action.op,title:'Send executive summary email',instruction:'Send me the summary and link',tool:'Gmail',slug:'gmail',provider:'composio',connectionId:'ca_gmail',write:true,type:'dynamic',status:'approval',preview:{to:['me'],subject:'Report',body:'Here is the real report link: https://docs.google.com/document/d/verified_doc_12345/edit',attachment_filename:'attachment.txt',attachments:[]}}],createdAt:at,updatedAt:at,log:[]};
+ await writeFile(path.join(data,owner+'.json'),JSON.stringify({id:owner,live:true,user:{email:'qa@example.test',name:'QA',sub:'qa'},createdAt:at,runs:[run]}));
+ await writeFile(path.join(data,'auth-'+session+'.json'),JSON.stringify({workspaceId:owner,email:'qa@example.test',expiresAt:Date.now()+3600000}));
+ await writeFile(stub,`
+ import fs from 'node:fs';import assert from 'node:assert/strict';
+ const owner=${JSON.stringify(enduser)},dir=process.env.ASTRA_DATA_DIR,reply=x=>new Response(JSON.stringify(x),{headers:{'Content-Type':'application/json'}});
+ globalThis.fetch=async(url,opt={})=>{const u=new URL(String(url)),b=opt.body?JSON.parse(opt.body):{};
+ if(u.hostname==='backend.composio.dev'){
+  if(u.pathname.endsWith('/connected_accounts'))return reply({items:[{user_id:owner,id:'ca_gmail',status:'ACTIVE',toolkit:{slug:'gmail'},auth_config:{id:'ac_gmail'}}]});
+  if(u.pathname.endsWith('/tools/execute/proxy')){assert.equal(b.connected_account_id,'ca_gmail');assert.equal(b.user_id,owner);assert.equal(b.method,'POST');assert.match(b.endpoint,/messages\/send$/);const raw=Buffer.from(b.body.raw,'base64url').toString();assert.match(raw,/To: qa@example.test/);assert.doesNotMatch(raw,/multipart|attachment.txt/);assert.ok(raw.includes(Buffer.from('Edited body').toString('base64')));fs.appendFileSync(dir+'/trace','send');return reply({status:200,data:{id:'message1'}})}
+ }
+ throw Error('Unexpected request '+u.hostname+u.pathname);
+ };
+ `.replace('messages/send$/','messages\\/send$/'));
+ const extra={GOOGLE_CLIENT_ID:'test-id',GOOGLE_CLIENT_SECRET:'test-secret',ASTRA_PUBLIC_ORIGIN:'https://astra.example.com',ASTRA_ALLOW_PUBLIC_SIGNIN:'true',OPENAI_API_KEY:'mock',COMPOSIO_API_KEY:'mock'};
+ const cookie='astra_session='+session+'.'+crypto.createHmac('sha256','test-secret').update(session).digest('base64url');let proc;
+ try{const instance=await start(data,18991,extra,['--import',stub]);proc=instance.proc;const api=async(p,body)=>fetch(instance.base+'/api/runs/'+run.id+p,{headers:{cookie,...(body?{'Content-Type':'application/json'}:{})},...(body?{method:'POST',body:JSON.stringify(body)}:{})}).then(x=>x.json());let r;
+ for(let i=0;i<100;i++){r=await api('');if(r.steps[0].reviewKind==='email_draft'&&r.status==='approval'||r.status==='blocked')break;await wait(100)}
+ assert.equal(r.status,'approval',JSON.stringify(r.steps.map(x=>({status:x.status,error:x.error}))));
+ assert.deepEqual(r.steps[0].preview,{to:'qa@example.test',subject:'Report',body:run.steps[0].preview.body});assert.deepEqual(Object.keys(r.steps[0].review.schema.properties),['to','subject','body']);
+ await assert.rejects(readFile(path.join(data,'trace')));
+ assert.equal((await api('/validate-preview',{stepId:'1',payload:{to:'me',subject:'Report',body:'Edited body'}})).valid,false);
+ await api('/approve',{stepId:'1',payload:{to:'qa@example.test',subject:'Report',body:'Edited body'}});
+ for(let i=0;i<100;i++){r=await api('');if(['completed','blocked'].includes(r.status))break;await wait(100)}
+ assert.equal(r.status,'completed',JSON.stringify(r.steps.map(x=>({status:x.status,error:x.error}))));assert.equal(await readFile(path.join(data,'trace'),'utf8'),'send');
+ }finally{proc?.kill();await wait(100);await rm(data,{recursive:true,force:true})}
+});

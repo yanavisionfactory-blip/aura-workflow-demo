@@ -48,7 +48,7 @@ export function publicRun(run){
  return {...run,...(privacy&&Array.isArray(run.log)?{log:run.log.map(x=>({...x,detail:redact(x.detail,values)}))}:{}),privateSummary:privacy,steps:steps.map(s=>{
   // Never send raw data, receipt IDs, model-added fields or previous action
   // parameters after completion. Keep pending previews editable and exact.
-  const {output,preview,inputDraft,suppliedParameters,readCheckpoint,writeIntent,reviewSource,recoveryState,contractRefreshAttempted,formatRepairAttempted,legacyRecoveryMigrated,fileExportState,attachmentFiles,attachmentRepairRequested,documentSearch,documentOptions,...rest}=s;
+  const {output,preview,inputDraft,suppliedParameters,readCheckpoint,writeIntent,reviewSource,recoveryState,contractRefreshAttempted,formatRepairAttempted,legacyRecoveryMigrated,fileExportState,attachmentFiles,attachmentRepairRequested,documentSearch,documentOptions,previousDraft,...rest}=s;
   const pendingPreview=!run.live||s.status==='approval'||s.status==='executing';
   const spec=run.registry?.[s.op];
   const repair=needsDraftRepair(run,s,spec);
@@ -79,7 +79,7 @@ export function publicRun(run){
    // workflows always use a compact receipt and separate synthesis.
    if(!privacy&&!s.write&&s.status==='completed'&&typeof output.body==='string')displayed.output.body=text(output.body);
    if(!privacy&&s.write&&s.status==='completed'&&output.verified===true&&preview&&writeIntent?.state==='confirmed'&&output.artifact?.kind!=='presentation'){
-    const reviewed=reviewedResult(contract,reviewPreview);if(reviewed)displayed.output.reviewed=reviewed;
+    const reviewed=reviewedResult(contract,reviewPreview);if(reviewed&&!(emailSend(spec||s,s)&&attachmentGoal(run,s)&&!output.attachments?.length))displayed.output.reviewed=reviewed;
    }
    if(!privacy&&s.write&&s.status==='completed'&&output.verified===true&&output.artifact?.kind==='presentation'){
     // Explicit artifact projection only; never expose raw provider responses.

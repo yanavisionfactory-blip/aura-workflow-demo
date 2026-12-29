@@ -1,4 +1,4 @@
-import {readIntent,documentIntent,internalTransport,unsafeReadWrite,matchingRead,needsDraftRepair,attachmentGoal,emailClaims,documentTitleHint,driveQuery} from './workflow-intent.mjs';
+import {simpleGmailSend,readIntent,documentIntent,internalTransport,unsafeReadWrite,matchingRead,needsDraftRepair,attachmentGoal,emailClaims,documentTitleHint,driveQuery} from './workflow-intent.mjs';
 import {attachmentRequested,emailSend,pdfExport,storePdf,loadPdf,exportCanvaPdf,gmailMime,confirmedMessage,verifyGmailFiles} from './file-handoff.mjs';
 import {reviewContract,reviewIssue,reviewMetadataFields,reviewPayload} from './review-contract.mjs';
 import {presentationRequested,requestedSlideCount,presentationAction,validatePresentation,draftFromCompleted,makePresentation,PPTX_MIME,importJob,canvaResult} from './presentation-draft.mjs';
@@ -592,7 +592,7 @@ async function canvaTransport(c){
  return {create,poll};
 }
 async function verifyDynamicContract(a,c){
- if(a.reviewKind==='attached_email')return;
+ if(['attached_email','email_draft'].includes(a.reviewKind))return;
  if(a.reviewKind==='presentation'){await canvaTransport(c);return}
 
  if(a.provider==='composio'){
@@ -759,6 +759,23 @@ function attachmentAction(a,c,step){
  const fields=[{name:'to',label:'To',type:'string',required:true},{name:'subject',label:'Subject',type:'string',required:true},{name:'body',label:'Email body',type:'string',required:true}];
  return {...a,op:'file-email:'+step.id,provider:c.provider,slug:'gmail',configKey:c.configKey,tool:'Gmail',key:'send-verified-attachment',title:'Send email with attachment',write:true,type:'dynamic',reviewKind:'attached_email',fields,schema:{type:'object',properties:{to:{type:'string',title:'To'},subject:{type:'string',title:'Subject'},body:{type:'string',title:'Email body'}},required:['to','subject','body']}};
 }
+async function prepareSimpleEmail(s,r,step,a,c){
+ const adapter={...attachmentAction(a,c,step),op:'plain-email:'+step.id,key:'send-email',title:'Send email',reviewKind:'email_draft'};
+ r.registry[adapter.op]=adapter;Object.assign(step,{op:adapter.op,actionName:adapter.title,reviewKind:adapter.reviewKind,fields:adapter.fields,write:true,type:'dynamic'});
+ const old=step.previousDraft||{},source=r.prompt+' '+step.instruction+' '+step.title;
+ const self=/\b(?:send me|email me|to me|to the user|my email|myself|addressed to the user)\b/i.test(source);
+ const explicit=source.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0];
+ let priorBody=old.body||old.email_body||old.message||old.text,priorSubject=old.subject;
+ let draft=typeof priorBody==='string'&&typeof priorSubject==='string'&&!emailClaims(old)?{to:self?s.user?.email:explicit,subject:priorSubject,body:priorBody}:null;
+ if(!draft){
+  const result=await astra(s,'Prepare the actual plain text email to be reviewed. Return {"parameters":{"to":"email","subject":"subject","body":"complete message"}}. Use only verified context and links, never claim an attachment or invent a link. Nothing has been sent.',{goal:r.prompt,instruction:step.instruction,previous:contextFor(r),recipient:self?s.user?.email:explicit});
+  draft=result.parameters||{};
+ }
+ draft.to=self?s.user?.email||'':explicit||'';
+ const out=draftPayload(adapter,draft);delete step.previousDraft;
+ if(emailClaims(out))throw executionError('invalid_input',{detail:'AURA could not prepare an accurate message without an attachment. No email was sent.'});
+ return out;
+}
 async function prepareAttachedEmail(s,r,step,a,c){
  let refs=step.attachmentFiles?.length?step.attachmentFiles:r.steps.slice(0,r.steps.indexOf(step)).filter(x=>x.status==='completed'&&x.output?.verified&&x.output?.artifact?.kind==='pdf').map(x=>x.output.artifact.file);
  // Repair old runs whose export was marked done without a real file.
@@ -799,7 +816,7 @@ function validateApproval(step,a,p,r){
  if(r.live&&(unsafeReadWrite(a,step,r.prompt)||internalTransport(a,step,r.prompt)))throw Error('AURA must perform this read or preparation automatically. No changes will be made.');
  guardDelivery(r,step,a,p);
  if(r.live&&pdfExport(a,step,r.prompt))throw Error('Resume the PDF export so AURA can download and verify the real file before sending.');
- if(a.reviewKind==='attached_email'){const issue=reviewIssue(reviewContract(a,step),p);if(issue)throw Error(issue);if(!/^[^\s<>@,;]+@[^\s<>@,;]+\.[^\s<>@,;]+$/.test(p.to||'')||!p.subject?.trim()||/[\r\n]/.test(p.subject)||!p.body?.trim())throw Error('Enter one valid recipient, a subject and an email body.');return draftPayload(a,p)}
+ if(['attached_email','email_draft'].includes(a.reviewKind)){const issue=reviewIssue(reviewContract(a,step),p);if(issue)throw Error(issue);if(!/^[^\s<>@,;]+@[^\s<>@,;]+\.[^\s<>@,;]+$/.test(p.to||'')||!p.subject?.trim()||/[\r\n]/.test(p.subject)||!p.body?.trim())throw Error('Enter one valid recipient, a subject and an email body.');return draftPayload(a,p)}
  if(a.provider==='nango'&&a.slug==='canva'&&a.key==='create-design'&&!a.reviewKind&&presentationRequested(r.prompt+' '+step.title))throw Error('Prepare the editable presentation instead. The blank-design action cannot create slide content.');
  if(a.reviewKind==='presentation'){
   const draft=validatePresentation(a,p);
@@ -828,6 +845,10 @@ async function executeWrite(s,step,p,preflightConnection,registry={},files=[]){
  if(!s.live)return {simulated:true,summary:'Demo approval recorded. Nothing was sent or changed.'};
  const a=operation(step.op,registry);if(!a)throw Error('Action is not registered.');
  const c=preflightConnection||await connectionFor(s,a.slug,step.provider,step.connectionId,a.type==='dynamic',a.configKey);
+ if(a.reviewKind==='email_draft'){
+  const raw=gmailMime(p,[]),result=await fileProxy(s,c,'https://gmail.googleapis.com/gmail/v1/users/me/messages/send','POST',{raw});
+  return {summary:'Email sent and confirmed by Gmail.',provider:c.provider,verified:true,receipt:confirmedMessage(result)};
+ }
  if(a.reviewKind==='attached_email'){
   if(!files.length)throw executionError('invalid_input',{detail:'No verified attachment is available.'});
   const raw=gmailMime(p,files);
@@ -898,6 +919,7 @@ async function prepare(s,r,step){
  if(r.live&&c&&action.provider==='nango'&&action.slug==='canva'&&action.key==='create-design'&&!action.reviewKind&&presentationRequested(r.prompt+' '+step.title)){
   await canvaTransport(c);action=presentationAction(c,requestedSlideCount(r.prompt+' '+step.title)||1);r.registry[action.op]=action;Object.assign(step,{op:action.op,actionName:action.title,reviewKind:action.reviewKind,fields:action.fields});event(s,r,'Preparing an editable presentation using the supported import format.','recovery')
  }
+ if(r.live&&c&&(action.reviewKind==='email_draft'||simpleGmailSend(r,step,action)))return prepareSimpleEmail(s,r,step,action,c);
  if(action.type==='dynamic'){if(!r.live||!c)throw Error('Dynamic actions require a live connected account.');const out=await prepareDynamic(s,r,step,action,c);if(action.slug==='gmail'&&emailSend(action,step)&&emailClaims(out)){if(attachmentGoal(r,step))return prepareAttachedEmail(s,r,step,action,c);const fixed=await astra(s,'Rewrite the draft email without any attachment or claim about an attached file. Include only the requested summary and verified links. Return {"parameters":{...}} conforming to the exact field schema. Keep the intended recipient and subject. Never make up links or facts.',{goal:r.prompt,instruction:step.instruction,previous:contextFor(r),draft:out,schema:action.schema});const corrected=draftPayload(action,fixed.parameters);if(emailClaims(corrected))throw executionError('invalid_input',{detail:'AURA could not prepare a truthful email draft without an attachment. Please resume preparation.'});return corrected}return out}
  if(step.write){if(!r.live)return demoPreview(r,step);
   // Generate the exact editable payload, not the external action.
@@ -1355,7 +1377,7 @@ const server=http.createServer(async(req,res)=>{
   if(match){
    const r=runFor(s,match[1]),cmd=match[2];if(r.live&&!s.live)throw Error('Live execution is locked.');if(!cmd&&m==='GET'){
     const stale=r.status==='approval'&&r.steps.find(x=>needsDraftRepair(r,x,operation(x.op,r.registry))&&!x.writeIntent);
-    if(stale&&!busy.has(r.id)){stale.status='pending';r.status='running';delete stale.preview;delete stale.error;delete stale.inputDraft;delete stale.attachmentRepairRequested;event(s,r,'Preparing the correct action automatically. No changes were sent.','recovery');advance(s,r)}
+    if(stale&&!busy.has(r.id)){if(simpleGmailSend(r,stale,operation(stale.op,r.registry)))stale.previousDraft=stale.preview;stale.status='pending';r.status='running';delete stale.preview;delete stale.error;delete stale.inputDraft;delete stale.attachmentRepairRequested;event(s,r,'Preparing the correct action automatically. No changes were sent.','recovery');advance(s,r)}
     const previous=r.status==='blocked'&&r.steps.find(x=>x.status==='blocked'&&x.failureKind==='quota'&&!x.writeIntent&&!x.preview&&!x.recoveryState&&!x.legacyRecoveryMigrated);
     if(previous){previous.legacyRecoveryMigrated=true;resumeCheckpoint(previous.readCheckpoint);previous.status='pending';delete previous.error;delete previous.failureKind;r.status='running';event(s,r,'Recovering the saved workflow with the updated execution engine.','recovery')}
     if(r.live&&creditKind(s)==='founder'&&r.status==='waiting'&&!r.creditPolicyVersion){
