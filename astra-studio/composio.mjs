@@ -385,7 +385,10 @@ export async function readGroundedSpreadsheet({a,account,params,goal,previous=[]
 // no arbitrary endpoint or model/HTTP client can access this adapter.
 export async function fixedDrivePdfSession(cp,user,account){
  if(account?.provider!=='composio'||account.providerSlug!=='googledrive')throw executionError('connection_required');
- const config={...sessionBody(user,'googledrive',account,'GOOGLEDRIVE_CREATE_FILE'),proxy_execute:{enable:true}};
+ // Composio refuses proxy use on a tool-filtered toolkit. This isolated session
+ // is never exposed to the agent; only the fixed functions below can call it.
+ const {tools:unusedToolFilter,...scope}=sessionBody(user,'googledrive',account,'GOOGLEDRIVE_CREATE_FILE');
+ const config={...scope,proxy_execute:{enable:true}};
  const session=await cp('/tool_router/session',{method:'POST',body:JSON.stringify(config)});
  if(!id.test(session.session_id))throw executionError('unconfirmed');
  const route='/tool_router/session/'+session.session_id;

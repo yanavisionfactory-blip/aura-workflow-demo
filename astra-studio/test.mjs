@@ -1392,7 +1392,7 @@ test('Drive session uploads exact multipart PDF bytes to the pinned account with
  const id='reserved_file_12345',bytes=Buffer.from('%PDF-1.7\nTest\n%%EOF');let sent=0;
  const cp=async(route,opt)=>{
   const b=opt.body?JSON.parse(opt.body):null;
-  if(route==='/tool_router/session'){assert.deepEqual(b.connected_accounts,{googledrive:['account_test']});assert.equal(b.proxy_execute.enable,true);assert.equal(b.manage_connections.enable,false);return {session_id:'session_test'}}
+  if(route==='/tool_router/session'){assert.deepEqual(b.connected_accounts,{googledrive:['account_test']});assert.equal(b.proxy_execute.enable,true);assert.equal(b.tools,undefined);assert.equal(b.manage_connections.enable,false);assert.equal(b.workbench.enable,false);return {session_id:'session_test'}}
   if(opt.method==='DELETE')return {};
   assert.equal(route,'/tool_router/session/session_test/proxy_execute');
   assert.equal(b.toolkit_slug,'googledrive');
