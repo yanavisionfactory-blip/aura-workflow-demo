@@ -1,6 +1,6 @@
 import {googleDocId,canvaId,resourceId,readDoc,readCanva,providerCanva,ownedCanvaMatch,canvaOwnedCandidates,completeCanvaListing,canvaLink,docOutput,canvaOutput,validateDocumentDraft,matchesContent,createVerifiedDoc,editVerifiedDoc} from './artifact-verification.mjs';
 import {simpleGmailSend,selfEmailRequested,readIntent,documentIntent,internalTransport,unsafeReadWrite,matchingRead,needsDraftRepair,attachmentGoal,emailClaims,documentTitleHint,driveQuery} from './workflow-intent.mjs';
-import {attachmentRequested,emailSend,pdfExport,storePdf,loadPdf,exportCanvaPdf,gmailMime,confirmedMessage,verifyGmailFiles} from './file-handoff.mjs';
+import {attachmentRequested,emailSend,emailReviewIntent,explicitDraftOnly,pdfExport,storePdf,loadPdf,exportCanvaPdf,gmailMime,confirmedMessage,verifyGmailFiles} from './file-handoff.mjs';
 import {reviewContract,reviewIssue,reviewMetadataFields,reviewPayload} from './review-contract.mjs';
 import {presentationRequested,requestedSlideCount,presentationAction,validatePresentation,draftFromCompleted,makePresentation,PPTX_MIME,importJob,canvaResult} from './presentation-draft.mjs';
 import {ENGINE_VERSION,fingerprint,executionError,classifyFailure,assertConfirmed,failureEnvelope,recoverRead,resourceField,ungroundedFields,lookupCandidates,createExecutionQueue,makeWriteIntent,approvalMatches,restartDecision,recoverySchedule,resumeCheckpoint,groundedHandoff,RECOVERY_VERSION} from './execution-engine.mjs';
@@ -949,7 +949,7 @@ async function prepareAttachedEmail(s,r,step,a,c){
  }
  if(refs.length!==1)throw executionError('grounding_required',{detail:'AURA needs one verified exported PDF before preparing this email. Export the requested file first.'});
  refs.forEach(ref=>loadPdf(DATA,s.id,ref));step.attachmentFiles=refs;
- const adapter=attachmentAction(a,c,step);r.registry[adapter.op]=adapter;Object.assign(step,{op:adapter.op,actionName:adapter.title,reviewKind:adapter.reviewKind,fields:adapter.fields,write:true,type:'dynamic'});
+ const adapter=attachmentAction(a,c,step);if(explicitDraftOnly(r.prompt)){adapter.saveDraftOnly=true;adapter.title='Save email draft with attachment';adapter.key='save-verified-draft';}r.registry[adapter.op]=adapter;Object.assign(step,{op:adapter.op,actionName:adapter.title,reviewKind:adapter.reviewKind,fields:adapter.fields,write:true,type:'dynamic'});
  const draft=await astra(s,'Prepare the exact editable email for human review. Return {"parameters":{"to":"one email address","subject":"subject","body":"email text"}}. A real PDF attachment is available. Use an email address only if explicitly requested or the verified signed-in user is the intended recipient; never invent an address. Never claim an unavailable link, unverified analysis or additional attachments. No email has been sent.',{goal:r.prompt,instruction:step.instruction,previous:contextFor(r),signedInEmail:s.user?.email||'',attachment:refs[0]});
  const result=draftPayload(adapter,draft.parameters);const explicit=(r.prompt+' '+step.instruction).match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0];result.to=selfEmailRequested(r,step)?s.user?.email||'':explicit||'';
  // Let the user edit any missing text before approving. The file is tied to the approval.
@@ -1020,6 +1020,7 @@ async function executeWrite(s,step,p,preflightConnection,registry={},files=[],ch
  if(a.reviewKind==='attached_email'){
   if(!files.length)throw executionError('invalid_input',{detail:'No verified attachment is available.'});
   const raw=gmailMime(p,files);
+  if(a.saveDraftOnly){const saved=await fileProxy(s,c,'https://gmail.googleapis.com/gmail/v1/users/me/drafts','POST',{message:{raw}});const draftId=confirmedMessage(saved);return {summary:'Gmail saved the reviewed email as a draft. Nothing was sent.',provider:c.provider,verified:true,receipt:draftId,attachments:step.attachmentFiles};}
   const result=await fileProxy(s,c,'https://gmail.googleapis.com/gmail/v1/users/me/messages/send','POST',{raw});
   const receipt=confirmedMessage(result);
   // The send has been accepted. Any failed readback must never trigger a resend.
@@ -1128,7 +1129,7 @@ async function prepare(s,r,step){
   const ref=await materializeCanva(s,r,step,c,design);
   return {title:ref.name,body:'Downloaded and verified the PDF.',verified:true,provider:c.provider,artifact:{kind:'pdf',file:ref}};
  }
- if(r.live&&c&&action.slug==='gmail'&&emailSend(action,step,r.prompt)&&(attachmentGoal(r,step)||step.attachmentRepairRequested||action.reviewKind==='attached_email')){
+ if(r.live&&c&&(emailReviewIntent(action,step)||action.slug==='gmail'&&emailSend(action,step,r.prompt))&&(attachmentGoal(r,step)||step.attachmentRepairRequested||action.reviewKind==='attached_email'||/\bpdf\b/i.test(step.title)&&r.steps.some(x=>x.status==='completed'&&x.output?.verified&&x.output?.artifact?.kind==='pdf'))){
   return prepareAttachedEmail(s,r,step,action,c);
  }
  if(r.live&&c&&action.provider==='nango'&&action.slug==='canva'&&action.key==='create-design'&&!action.reviewKind&&presentationRequested(r.prompt+' '+step.title)){

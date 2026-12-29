@@ -1,6 +1,6 @@
 // User-visible intent is not permission to run an unrelated app mutation.
 // Conservative rules; only known read contracts can be substituted.
-import {attachmentRequested,emailSend,pdfExport} from './file-handoff.mjs';
+import {attachmentRequested,emailSend,emailReviewIntent,pdfExport} from './file-handoff.mjs';
 export const normalizeWords=v=>String(v||'').replace(/([a-z])([A-Z])/g,'$1 $2').replace(/[_-]/g,' ').toLowerCase();
 export function readIntent(step={}){
  const title=normalizeWords(step.title).trim();
@@ -59,7 +59,7 @@ export function needsDraftRepair(run,step,a){
  if(!run.live||step.status!=='approval'||step.writeIntent?.state==='dispatched'||step.writeIntent?.state==='uncertain')return false;
  if(documentIntent(a,step)&&a?.nativeKind!==documentIntent(a,step)||unsafeReadWrite(a,step,run.prompt)||internalTransport(a,step,run.prompt))return true;
  if(simpleGmailSend(run,step,a))return true;
- if(a?.slug==='gmail'&&emailSend(a,step,run.prompt)&&a.reviewKind!=='attached_email'&&(attachmentGoal(run,step)||emailClaims(step.preview)))return true;
+ if((emailReviewIntent(a,step)||a?.slug==='gmail'&&emailSend(a,step,run.prompt))&&a.reviewKind!=='attached_email'&&(attachmentGoal(run,step)||emailClaims(step.preview)||/\bpdf\b/i.test(step.title)&&run.steps?.some(x=>x.status==='completed'&&x.output?.verified&&x.output?.artifact?.kind==='pdf')))return true;
  if(a?.provider==='nango'&&a.slug==='canva'&&a.key==='create-design'&&!a.reviewKind&&/\b(?:presentation|slides?)\b/i.test(run.prompt+' '+step.title))return true;
  return false;
 }

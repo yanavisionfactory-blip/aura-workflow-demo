@@ -11,19 +11,26 @@ export function attachmentRequested(v=''){
  const text=String(v).replace(/\b(?:no attachments?|without (?:an? )?attachments?|do not attach|don't attach)\b/gi,'');
  return /\b(?:attach(?:ed|ments?|ing)?|enclos(?:e|ed|ure))\b/i.test(text);
 }
+const gmailSlug=a=>/^(?:gmail|google[-_]mail)$/i.test(a?.slug||'')||/^gmail$/i.test(a?.tool||'');
+export function explicitDraftOnly(goal=''){
+ // "Do not send until I approve" is a request for an approval gate, not
+ // a prohibition on delivery after the user explicitly approves it.
+ const text=String(goal).replace(/\b(?:do not|don't|never)\s+send\b[^.!?\n]{0,130}\b(?:until|unless|without)\b[^.!?\n]{0,80}\b(?:approv\w*|confirm\w*|review|permission)\b/gi,'');
+ return /\b(?:do not send|don't send|never send|draft only|without sending|no email (?:should|will) be sent)\b/i.test(text);
+}
+export function emailReviewIntent(a,step={}){
+ if(!a?.write||!gmailSlug(a))return false;
+ return /^\s*(?:preview|prepare|review|compose|draft)\b[^.!?]{0,100}\b(?:email|message)\b/i.test(step.title||'');
+}
 export function emailSend(a,step={},goal=''){
  if(!a?.write)return false;
  if(a.type==='email')return true;
  if(!/gmail|outlook|email|mailgun|sendgrid/i.test(a.slug||a.tool||''))return false;
  const words=v=>String(v||'').replace(/([a-z])([A-Z])/g,'$1 $2').replace(/[_-]/g,' ');
  if(/\b(?:send|dispatch)\b/i.test(words([a.key,a.title,step.title].join(' '))))return true;
- // Planners sometimes call the final delivery "preview the email" and select
- // create-draft/raw rather than send. Resolve it only when the local step
- // explicitly describes reviewing a delivery and the user's goal asks to send.
- const preview=/^\s*(?:preview|prepare|review|compose|draft)\b[^.!?]{0,100}\b(?:email|message)\b/i.test(step.title||'');
- const explicitlySend=/\b(?:send|email|mail|dispatch|deliver)\b[^.!?\n]{0,180}\b(?:email|message|me|myself|recipient|address|pdf|attachment|to)\b/i.test(goal)||/\b(?:send|dispatch|deliver)\b[^.!?\n]{0,120}\b(?:email|message|pdf|attachment|to)\b/i.test(step.instruction||'');
- const draftOnly=/\b(?:do not send|don't send|never send|draft only|without sending|no email (?:should|will) be sent)\b/i.test(goal);
- return /^(?:gmail|google[-_]mail)$/i.test(a.slug||'')&&preview&&explicitlySend&&!draftOnly;
+ // A review step is still a delivery stage, even if the planner picked a raw
+ // draft operation. It never sends automatically; approval is mandatory.
+ return emailReviewIntent(a,step)&&!explicitDraftOnly(goal);
 }
 export function pdfExport(a,step,prompt){
  return a?.slug==='canva'&&/export/i.test([a.key,a.title,step.title].join(' '))&&/\bpdf\b/i.test([step.title,step.instruction,prompt].join(' '));
