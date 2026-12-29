@@ -1239,3 +1239,40 @@ test('Canva reconciliation collects bounded pages and unwraps catalog design lis
 
 test('Canva checks complete owned titles before any import; only a known exact prior artifact can be reused',async()=>{const {canvaReuseCandidate,exactCanvaCandidates}=await import('./artifact-verification.mjs');const item={id:'DA_existing',title:'Exact presentation',page_count:1};assert.equal(canvaReuseCandidate({items:[]},item.title,[]).kind,'absent');assert.equal(canvaReuseCandidate({items:[item]},item.title,[]).kind,'conflict');assert.equal(canvaReuseCandidate({items:[item]},item.title,['DA_existing']).kind,'verified_prior');assert.equal(canvaReuseCandidate({items:[item,{id:'DA_other',title:item.title}]},item.title,['DA_existing']).kind,'conflict');assert.throws(()=>exactCanvaCandidates({items:[],continuation:'next'},item.title),/incomplete list/);assert.equal(exactCanvaCandidates({items:[{...item,title:'exact presentation'}]},item.title).length,1)});
 test('Preview composition keeps editable email fields and verified file download in the same surface; other app actions use named content surfaces',async()=>{const html=await readFile(new URL('./index.html',import.meta.url),'utf8');assert.match(html,/function emailCompose\(s,draft\)/);assert.match(html,/email-compose-content/);assert.match(html,/fileChips\(s.attachments\)/);assert.match(html,/data-review-path/);assert.match(html,/function actionSurface\(s,draft\)/);assert.match(html,/Create a new key and copy it once/);assert.match(html,/function emailReceipt\(o\)/)});
+
+test('subscription spreadsheet read uses real values and reuses one verified workbook ID, not metadata',async()=>{
+ const {spreadsheetContentIntent,matchingSpreadsheetValueAction,spreadsheetHandoff,spreadsheetBroadRead}=await import('./composio.mjs');
+ const route={provider:'composio',slug:'googlesheets',configKey:'googlesheets',write:false};
+ const meta={...route,key:'GOOGLESHEETS_GET_SPREADSHEET_INFO',op:'meta'};
+ const single={...route,key:'GOOGLESHEETS_VALUES_GET',op:'single',schema:{properties:{spreadsheet_id:{type:'string'},range:{type:'string'}},required:['spreadsheet_id','range']}};
+ const batch={...route,key:'GOOGLESHEETS_GET_BATCH_VALUES',op:'batch',schema:{properties:{spreadsheet_id:{type:'string'},ranges:{type:'array'}},required:['spreadsheet_id','ranges']}};
+ const step={...route,title:'Read the subscription model',instruction:'Read the subscription pricing and financial assumptions',connectionId:'ca_owner'};
+ assert.equal(spreadsheetContentIntent(meta,step),true);
+ assert.equal(matchingSpreadsheetValueAction(meta,step,[{...batch,configKey:'other'},single,batch]),batch);
+ for(const title of ['Identify worksheet names','Read spreadsheet metadata','Read and update the subscription model','Find the subscription model'])assert.equal(spreadsheetContentIntent(meta,{...step,title}),false);
+ assert.equal(matchingSpreadsheetValueAction(meta,step,[{...batch,write:true},{...batch,slug:'googledrive'},{...batch,configKey:'other'}]),null);
+ assert.equal(spreadsheetBroadRead('Read the subscription model'),true);
+ assert.equal(spreadsheetBroadRead('Read cells A1:B4'),false);
+ const book='verified-spreadsheet-id-12345',other='other-spreadsheet-id-98765';
+ const completed={...route,connectionId:'ca_owner',status:'completed',output:{verified:true,data:{files:[{id:book,mimeType:'application/vnd.google-apps.spreadsheet',name:'Subscription model'}]}}};
+ assert.deepEqual(spreadsheetHandoff([completed,step],step),{spreadsheet_id:book});
+ assert.equal(spreadsheetHandoff([{...completed,connectionId:'other-account'},step],step),null);
+ assert.equal(spreadsheetHandoff([{...completed,output:{...completed.output,verified:false}},step],step),null);
+ const folder={slug:'googledrive',status:'completed',output:{verified:true,data:{folderManifest:{complete:true,membershipVerified:true,files:[{id:book,mimeType:'application/vnd.google-apps.spreadsheet',name:'Subscription model'},{id:other,mimeType:'application/vnd.google-apps.spreadsheet',name:'Sales report'}]}}}};
+ assert.deepEqual(spreadsheetHandoff([folder,step],step),{spreadsheet_id:book});
+ const ambiguous={...step,title:'Read workbook',instruction:'Read all data'};assert.equal(spreadsheetHandoff([folder,ambiguous],ambiguous),null);
+ const {recoverySchedule,executionError}=await import('./execution-engine.mjs');
+ assert.match(recoverySchedule(executionError('quota',{scope:'model_billing'})).reason,/billing limit/);
+ const {publicRun}=await import('./workflow-results.mjs');
+ assert.ok(!JSON.stringify(publicRun({live:true,steps:[{status:'waiting',folderReadCheckpoint:{files:{secret:'PRIVATE_CONTENT'}}}]})).includes('PRIVATE_CONTENT'));
+});
+
+
+test('shared model billing guard avoids repeated calls until cooldown, not user quota or normal rate limit',async()=>{
+ const {createModelBillingGuard,executionError}=await import('./execution-engine.mjs');
+ let now=100000;const guard=createModelBillingGuard({clock:()=>now,cooldown:60000});
+ guard.check();guard.failure(executionError('rate_limit',{scope:'model_rate'}));guard.check();
+ guard.failure(executionError('quota',{scope:'user_model'}));guard.check();
+ guard.failure(executionError('quota',{scope:'model_billing'}));assert.throws(()=>guard.check(),e=>e.failureKind==='quota'&&e.scope==='model_billing'&&e.retryAt===160000);
+ now=160000;guard.check();guard.failure(executionError('quota',{scope:'model_billing'}));guard.success();guard.check();
+});

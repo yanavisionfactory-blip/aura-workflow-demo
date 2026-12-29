@@ -238,6 +238,46 @@ export async function fixedDriveFolderList(cp,user,account,folderId,pageToken=nu
 const spreadsheetActions=new Set(['GOOGLEDRIVE_BATCH_GET_SPREADSHEET_VALUES','GOOGLEDRIVE_GET_SPREADSHEET_VALUES','GOOGLEDRIVE_READ_SPREADSHEET_VALUES','GOOGLESHEETS_VALUES_GET','GOOGLESHEETS_GET_BATCH_VALUES']);
 export const isSpreadsheetRead=a=>a?.provider==='composio'&&a.write===false&&spreadsheetActions.has(a.key);
 const safeSpreadsheetId=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{15,150}$/.test(v);
+// Metadata cannot satisfy a cell-content read. Restrict substitutions to
+// registered read-only value operations on the exact original connector.
+export function spreadsheetContentIntent(a,step={}){
+ if(a?.provider!=='composio'||a.write!==false||!['GOOGLESHEETS_GET_SPREADSHEET_INFO','GOOGLEDRIVE_GET_SPREADSHEET'].includes(a.key))return false;
+ const title=String(step.title||''),instruction=String(step.instruction||'');
+ if(!/^(?:read|retrieve|fetch|get|inspect|review|analy[sz]e|summari[sz]e|extract|load|calculate|compare)\b/i.test(title)||/\b(?:and|then|or)\s+(?:write|send|create|update|delete|edit|share|publish|modify|add|remove)\b/i.test(title))return false;
+ if(/\b(?:metadata|properties|dimensions|worksheet names|tab names|sheet names|worksheet structure|list of (?:sheets|tabs))\b/i.test(title))return false;
+ return /\b(?:read|analy[sz]e|summari[sz]e|extract|load|calculate|compare)\b/i.test(title)||/\b(?:values|contents?|data|figures|projections|subscription model|financial model|cells?)\b/i.test(title+' '+instruction);
+}
+export function matchingSpreadsheetValueAction(a,step,registry){
+ if(!spreadsheetContentIntent(a,step))return null;
+ const candidates=Object.values(registry).filter(x=>{
+  const props=x.schema?.properties||{};
+  return isSpreadsheetRead(x)&&x.provider===a.provider&&x.slug===a.slug&&x.configKey===a.configKey&&props.spreadsheet_id?.type==='string'&&(props.range?.type==='string'||props.ranges?.type==='array')&&(x.schema.required||[]).every(k=>['spreadsheet_id','range','ranges'].includes(k));
+ });
+ return candidates.sort((x,y)=>Number(y.schema.properties.ranges?.type==='array')-Number(x.schema.properties.ranges?.type==='array'))[0]||null;
+}
+// Only typed IDs from successful prior results are eligible. A verified
+// folder inventory may be handed to Sheets, which confirms access to that
+// exact workbook using the user's chosen Sheets account.
+export function spreadsheetHandoff(steps,current){
+ const earlier=steps.slice(0,steps.indexOf(current)),ids=new Map();
+ const add=(id,name='')=>{if(safeSpreadsheetId(id))ids.set(id,String(name||ids.get(id)||''))};
+ function walk(v,d=0){if(!v||typeof v!=='object'||d>9)return;
+  const typed=v.mimeType==='application/vnd.google-apps.spreadsheet'||v.mime_type==='application/vnd.google-apps.spreadsheet';
+  add(v.spreadsheetId||v.spreadsheet_id||(typed?(v.id||v.file_id||v.fileId):null),v.name||v.title||v.properties?.title);
+  for(const x of Object.values(v))walk(x,d+1);
+ }
+ for(const s of earlier){
+  if(s.status!=='completed'||s.output?.verified!==true||s.output.verificationLevel==='receipt_only')continue;
+  if(s.slug===current.slug&&s.provider===current.provider&&s.connectionId===current.connectionId&&current.connectionId)walk(s.output.data);
+  const manifest=s.output.data?.folderManifest;
+  if(manifest?.complete===true&&manifest.membershipVerified===true&&Array.isArray(manifest.files))for(const f of manifest.files)if(f.mimeType==='application/vnd.google-apps.spreadsheet')add(f.id,f.name);
+ }
+ if(ids.size===1)return {spreadsheet_id:[...ids.keys()][0]};
+ const text=(current.title+' '+current.instruction).toLowerCase();
+ const named=[...ids].filter(([,name])=>name&&name.length>=4&&text.includes(name.toLowerCase()));
+ return named.length===1?{spreadsheet_id:named[0][0]}:null;
+}
+
 function containsId(value,id,depth=0){
  if(depth>9||value==null)return false;
  if(typeof value==='string')return value===id||value.includes('/spreadsheets/d/'+id+'/')||value.endsWith('/spreadsheets/d/'+id);
@@ -254,6 +294,7 @@ const quoteTab=title=>"'"+title.replace(/'/g,"''")+"'";
 const colName=n=>{let s='';for(;n>0;n=Math.floor((n-1)/26))s=String.fromCharCode(65+(n-1)%26)+s;return s};
 const metadataKey=slug=>slug==='googlesheets'?'GOOGLESHEETS_GET_SPREADSHEET_INFO':'GOOGLEDRIVE_GET_SPREADSHEET';
 const hasExplicitRange=goal=>/\b(?:worksheet|tab|range|cells?|column[s]?|row[s]?)\b|(?<!Google )\bsheet\s+(?:named|called|titled)\b|\b[A-Z]{1,3}\d+:[A-Z]{1,3}\d+\b/i.test(goal);
+export const spreadsheetBroadRead=goal=>!hasExplicitRange(goal)&&/\b(?:analy[sz]\w*|summari[sz]\w*|review|report|read|financial projections|inspect|extract)\b/i.test(goal);
 function boundedCells(raw){
  const rows=[];
  function visit(v,depth=0){
@@ -297,7 +338,7 @@ export async function readGroundedSpreadsheet({a,account,params,goal,previous=[]
  if(!tabs.length)throw Error('The workbook contains no accessible worksheets.');
  const batch=a.fields.some(f=>f.name==='ranges');
  const requested=batch?params.ranges:[params.range].filter(Boolean);
- const broad=!explicitInput&&!hasExplicitRange(goal)&&/\b(?:analy[sz]\w*|summari[sz]\w*|review|report|read|financial projections|inspect|extract)\b/i.test(goal);
+ const broad=!explicitInput&&spreadsheetBroadRead(goal);
  const visible=tabs.filter(x=>!x.hidden);let ranges=[],partial=false;
  if(broad){
   // Scan bounded real tabs, not the model’s speculative range list.

@@ -49,7 +49,7 @@ export function publicRun(run){
  return {...visibleRun,...(privacy&&Array.isArray(run.log)?{log:run.log.map(x=>({...x,detail:redact(x.detail,values)}))}:{}),privateSummary:privacy,steps:steps.map(s=>{
   // Never send raw data, receipt IDs, model-added fields or previous action
   // parameters after completion. Keep pending previews editable and exact.
-  const {output,preview,inputDraft,suppliedParameters,readCheckpoint,adaptiveRead,adaptiveWrite,writeIntent,reviewSource,recoveryState,contractRefreshAttempted,formatRepairAttempted,legacyRecoveryMigrated,fileExportState,attachmentFiles,attachmentRepairRequested,documentSearch,documentOptions,previousDraft,writeResource,artifactVersions,canvaExisting,...rest}=s;
+  const {output,preview,inputDraft,suppliedParameters,readCheckpoint,folderReadCheckpoint,adaptiveRead,adaptiveWrite,writeIntent,reviewSource,recoveryState,contractRefreshAttempted,formatRepairAttempted,legacyRecoveryMigrated,fileExportState,attachmentFiles,attachmentRepairRequested,documentSearch,documentOptions,previousDraft,writeResource,artifactVersions,canvaExisting,...rest}=s;
   const pendingPreview=!run.live||s.status==='approval'||s.status==='executing';
   const spec=run.registry?.[s.op];
   const repair=needsDraftRepair(run,s,spec);

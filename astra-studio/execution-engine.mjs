@@ -171,6 +171,17 @@ export function createExecutionQueue({concurrency=4,onError=()=>{}}={}){
  return {enqueue(id,owner,run){if(known.has(id))return false;known.add(id);pending.push({id,owner,run});drain();return true},has:id=>known.has(id),stats:()=>({active:active.size,pending:pending.length,concurrency})};
 }
 
+// The upstream model account is shared across workspaces. Do not let each
+// request repeat a known billing failure or reserve a user model call while
+// the provider is unable to accept it. Probe again after a short cooldown.
+export function createModelBillingGuard({cooldown=60000,clock=Date.now}={}){
+ let until=0;
+ return {
+  check(){if(clock()<until)throw executionError('quota',{status:429,scope:'model_billing',retryAt:until})},
+  failure(error){const f=classifyFailure(error);if(f.scope==='model_billing')until=Math.max(until,clock()+cooldown)},
+  success(){until=0}
+ };
+}
 // Automatic retries are deliberately finite; no provider calls are replayed
 // if an external mutation might have been sent. Persist this schedule before
 // returning the worker slot, so sleeping jobs never occupy the work queue.
@@ -183,7 +194,7 @@ export function recoverySchedule(error,previous,now=Date.now()){
  if(!delay||now-startedAt>48*3600000)return null;
  const retryAt=Math.max(now+delay,now+1000*(f.retryAfter||0),f.retryAt||0);
  if(retryAt-startedAt>48*3600000)return null;
- return {attempts,startedAt,retryAt,kind:f.failureKind,scope:f.scope||'app',reason:daily?'The daily execution allowance will reset. AURA will resume this step automatically.':f.scope==='model_billing'?'Execution capacity is temporarily unavailable. AURA will check again automatically.':'The app or execution service is temporarily unavailable. AURA will retry automatically.'};
+ return {attempts,startedAt,retryAt,kind:f.failureKind,scope:f.scope||'app',reason:daily?'The daily execution allowance will reset. AURA will resume this step automatically.':f.scope==='model_billing'?'AURA’s AI service has reached its billing limit. This is not a limit on your account. Your work is saved and AURA will check again automatically.':'The app or execution service is temporarily unavailable. AURA will retry automatically.'};
 }
 // Reset the short retry window only, preserving validated payload, resource
 // lookup and confirmed data. Called exclusively for non-dispatched work.
