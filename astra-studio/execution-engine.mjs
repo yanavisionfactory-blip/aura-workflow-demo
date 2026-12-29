@@ -232,10 +232,10 @@ export function groundedHandoff(action,steps,current,instruction){
 }
 
 export function makeWriteIntent({runId,step,action,account,payload,now=Date.now()}){
- return {version:2,runId,stepId:step.id,op:action.op||step.op,account:account?{provider:account.provider,id:account.id,configKey:account.configKey,providerSlug:account.providerSlug}:null,hash:fingerprint(payload),approvedAt:now,state:'queued',id:crypto.randomUUID()};
+ return {version:2,runId,stepId:step.id,op:action.op||step.op,account:account?{provider:account.provider,id:account.id,configKey:account.configKey,providerSlug:account.providerSlug}:null,hash:fingerprint(payload),...(step.attachmentFiles?.length?{fileHash:fingerprint(step.attachmentFiles)}:{}),approvedAt:now,state:'queued',id:crypto.randomUUID()};
 }
 export function approvalMatches(intent,{runId,step,action,account,payload}){
- return intent?.version===2&&intent.runId===runId&&intent.stepId===step.id&&intent.op===(action.op||step.op)&&intent.hash===fingerprint(payload)&&(intent.account?sameAccount(intent.account,account):!account);
+ return intent?.version===2&&intent.runId===runId&&intent.stepId===step.id&&intent.op===(action.op||step.op)&&intent.hash===fingerprint(payload)&&(!step.attachmentFiles?.length&&!intent.fileHash||intent.fileHash===fingerprint(step.attachmentFiles))&&(intent.account?sameAccount(intent.account,account):!account);
 }
 export function restartDecision(step){
  if(step.status==='executing')return step.writeIntent?.state==='queued'?'dispatch':'uncertain';

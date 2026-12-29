@@ -901,3 +901,93 @@ test('Pilot capacity admission under 60 account requests is bounded: no credits 
   assert.equal(JSON.parse(await readFile(file,'utf8')).daily.public,16);
  }finally{await rm(data,{recursive:true,force:true})}
 });
+
+test('verified export hands actual PDF bytes to the reviewed Gmail MIME, not a job ID or URL',async()=>{
+ const {exportCanvaPdf,storePdf,loadPdf,gmailMime,confirmedMessage}=await import('./file-handoff.mjs');
+ const {makeWriteIntent,approvalMatches}=await import('./execution-engine.mjs');
+ const root=await mkdtemp(path.join(os.tmpdir(),'aura-file-test-'));const owner='u-'+'a'.repeat(64);
+ const actual=Buffer.from('%PDF-1.4\nQA fixture\n%%EOF\n'),state={},calls=[];
+ try{
+  const bytes=await exportCanvaPdf({designId:'DA_test',state,wait:async()=>{},call:async(method,url,body)=>{calls.push({method,url,body});return {job:{id:'job_test',status:method==='POST'?'in_progress':'success',...(method==='GET'?{urls:['https://export-download.canva.com/qa.pdf']}:{})}}},download:async(url,opts)=>{assert.equal(url,'https://export-download.canva.com/qa.pdf');assert.equal(opts.redirect,'error');return new Response(actual,{headers:{'Content-Type':'application/pdf'}})}});
+  assert.equal(calls.length,2);assert.equal(calls[0].body.design_id,'DA_test');assert.equal(calls[1].url,'/rest/v1/exports/job_test');assert.deepEqual(bytes,actual);
+  const ref=storePdf(root,owner,bytes,'Financial Summary');const file=loadPdf(root,owner,ref);
+  assert.throws(()=>loadPdf(root,'u-'+'b'.repeat(64),ref),/missing/);
+  assert.throws(()=>loadPdf(root,owner,{...ref,size:99}),/changed/);
+  const p={to:'qa@example.com',subject:'QA',body:'The PDF is attached.'};
+  assert.throws(()=>gmailMime(p,[]),/no verified file/);
+  const raw=Buffer.from(gmailMime(p,[file]),'base64url').toString();
+  assert.match(raw,/multipart\/mixed/);assert.match(raw,/Content-Disposition: attachment; filename="Financial Summary.pdf"/);
+  assert.ok(raw.includes(actual.toString('base64')));
+  const step={id:'step-1',attachmentFiles:[ref]},action={op:'test'},account=null;
+  const intent=makeWriteIntent({runId:'run-1',step,action,account,payload:p});
+  assert.ok(approvalMatches(intent,{runId:'run-1',step,action,account,payload:p}));
+  assert.equal(approvalMatches(intent,{runId:'run-1',step:{...step,attachmentFiles:[{...ref,name:'Changed.pdf'}]},action,account,payload:p}),false);
+  assert.equal(confirmedMessage({data:{id:'message_123'}}),'message_123');assert.throws(()=>confirmedMessage({successful:true}));
+ }finally{await rm(root,{recursive:true,force:true})}
+});
+test('pending exports resume existing job and reject fake or non-Canva file links',async()=>{
+ const {exportCanvaPdf}=await import('./file-handoff.mjs');const actual=Buffer.from('%PDF-1.4\nqa\n%%EOF\n'),state={jobId:'verified_job',designId:'verified_design'};let calls=0;
+ const call=async(method,url)=>{calls++;assert.equal(method,'GET');assert.equal(url,'/rest/v1/exports/verified_job');return {job:{id:'verified_job',status:'success',urls:['https://export-download.canva.com/file.pdf']}}};
+ assert.deepEqual(await exportCanvaPdf({designId:'verified_design',state,call,download:async()=>new Response(actual)}),actual);assert.equal(calls,1);
+ await assert.rejects(exportCanvaPdf({designId:'verified_design',state,call,download:async()=>new Response('not a PDF')}),/not a complete PDF/);
+ await assert.rejects(exportCanvaPdf({designId:'verified_design',state,call:async()=>({job:{id:'verified_job',status:'success',urls:['https://example.com/file.pdf']}}),download:async()=>{assert.fail('untrusted URL fetched')}}),/address could not be verified/);
+});
+test('Gmail attachment readback verifies exact PDF bytes and detects silent stripping',async()=>{
+ const {verifyGmailFiles,storePdf}=await import('./file-handoff.mjs');const root=await mkdtemp(path.join(os.tmpdir(),'aura-email-check-'));
+ try{const bytes=Buffer.from('%PDF-1.4\nattachment check\n%%EOF\n'),f=storePdf(root,'u-'+'a'.repeat(64),bytes,'Demo');
+ const part={filename:f.name,mimeType:'application/pdf',body:{size:f.size,attachmentId:'attachment1'}};
+ let checked=0;const call=async(url)=>{checked++;return url.includes('/attachments/')?{data:bytes.toString('base64url'),size:bytes.length}:{payload:{parts:[part]}}};
+ assert.equal(await verifyGmailFiles({messageId:'m1',files:[f],call}),true);assert.equal(checked,2);
+ assert.equal(await verifyGmailFiles({messageId:'m1',files:[f],call:async()=>({payload:{parts:[]}})}),false);
+ assert.equal(await verifyGmailFiles({messageId:'m1',files:[f],call:async(url)=>url.includes('/attachments/')?{data:'YQ'}:{payload:{parts:[part]}}}),false);
+ }finally{await rm(root,{recursive:true,force:true})}
+});
+
+test('server workflow: export verified PDF, review actual download and edit email, send exactly once with Gmail readback',async()=>{
+ const crypto=await import('node:crypto'),data=await mkdtemp(path.join(os.tmpdir(),'aura-pdf-flow-')),stub=path.join(data,'mock.mjs'),owner='u-'+'c'.repeat(64),enduser='astra-studio-'+owner,at=new Date().toISOString(),session=crypto.randomUUID();
+ const pdf=Buffer.from('%PDF-1.4\nverified test bytes\n%%EOF\n'),file64=pdf.toString('base64url');
+ const exportAction={op:'ng:export',key:'create-design-export-job',provider:'nango',slug:'canva',configKey:'canva',tool:'Canva',title:'Export design',write:false,type:'dynamic',fields:[],schema:{type:'object',properties:{}}};
+ const mailAction={op:'cp:send',key:'GMAIL_SEND_EMAIL',provider:'composio',slug:'gmail',configKey:'gmail',tool:'Gmail',title:'Send email',write:true,type:'dynamic',fields:[],schema:{type:'object',properties:{}}};
+ const run={id:'pdf-run',name:'PDF handoff',prompt:'Export the Canva slide as PDF and send me an email with the PDF attached',live:true,status:'running',registry:{[exportAction.op]:exportAction,[mailAction.op]:mailAction},steps:[{id:'1',op:'ng:import',title:'Create presentation',tool:'Canva',slug:'canva',provider:'nango',connectionId:'ng_canva',status:'completed',write:true,output:{verified:true,data:{design:{id:'DA_verified',title:'Report'}},artifact:{kind:'presentation',draft:{title:'Report',slides:[]}}}},{id:'2',op:exportAction.op,title:'Export Canva PDF',instruction:'Export as PDF',tool:'Canva',slug:'canva',provider:'nango',connectionId:'ng_canva',write:false,type:'dynamic',status:'pending'},{id:'3',op:mailAction.op,title:'Send email with PDF attachment',instruction:'Send to me',tool:'Gmail',slug:'gmail',provider:'composio',connectionId:'ca_gmail',write:true,type:'dynamic',status:'pending'}],createdAt:at,updatedAt:at,log:[]};
+ await writeFile(path.join(data,owner+'.json'),JSON.stringify({id:owner,live:true,user:{email:'qa@example.test',name:'QA',sub:'qa'},createdAt:at,runs:[run]}));
+ await writeFile(path.join(data,'auth-'+session+'.json'),JSON.stringify({workspaceId:owner,email:'qa@example.test',expiresAt:Date.now()+3600000}));
+ await writeFile(stub,`
+ import fs from 'node:fs';import assert from 'node:assert/strict';
+ const owner=${JSON.stringify(enduser)},dir=process.env.ASTRA_DATA_DIR,bytes=Buffer.from(${JSON.stringify(file64)},'base64url'),reply=x=>new Response(JSON.stringify(x),{headers:{'Content-Type':'application/json'}});
+ globalThis.fetch=async(url,opt={})=>{const u=new URL(String(url)),b=opt.body?JSON.parse(opt.body):{};
+ if(u.hostname==='api.nango.dev'){
+ if(u.pathname==='/connections')return reply({connections:[{connection_id:'ng_canva',provider:'canva',provider_config_key:'canva',tags:{end_user_id:owner}}]});
+ if(u.pathname==='/proxy/rest/v1/exports'){assert.equal(b.design_id,'DA_verified');assert.equal(b.format.type,'pdf');fs.appendFileSync(dir+'/trace','export\\n');return reply({job:{id:'job1',status:'success',urls:['https://export-download.canva.com/report.pdf']}})}
+ }
+ if(u.hostname==='export-download.canva.com')return new Response(bytes);
+ if(u.hostname==='api.openai.com')return reply({choices:[{message:{content:JSON.stringify({parameters:{to:'qa@example.test',subject:'Draft',body:'PDF attached.'}})}}]});
+ if(u.hostname==='backend.composio.dev'){
+ if(u.pathname.endsWith('/connected_accounts'))return reply({items:[{user_id:owner,id:'ca_gmail',status:'ACTIVE',toolkit:{slug:'gmail'},auth_config:{id:'ac_gmail'}}]});
+ if(u.pathname.endsWith('/tools/execute/proxy')){
+ assert.equal(b.connected_account_id,'ca_gmail');assert.equal(b.user_id,owner);
+ if(b.endpoint.endsWith('/messages/send')){const raw=Buffer.from(b.body.raw,'base64url').toString();assert.match(raw,/multipart\\/mixed/);assert.ok(raw.includes(bytes.toString('base64')));assert.ok(raw.includes(Buffer.from('Edited subject').toString('base64')));fs.appendFileSync(dir+'/trace','send\\n');return reply({status:200,data:{id:'message1'}})}
+ if(b.endpoint.includes('/attachments/'))return reply({status:200,data:{data:bytes.toString('base64url'),size:bytes.length}});
+ if(b.endpoint.includes('/messages/message1?'))return reply({status:200,data:{payload:{parts:[{filename:'Report.pdf',mimeType:'application/pdf',body:{size:bytes.length,attachmentId:'att1'}}]}}});
+ }}
+ throw Error('Unexpected request '+u.hostname+u.pathname);
+ };
+ `);
+ const extra={GOOGLE_CLIENT_ID:'test-id',GOOGLE_CLIENT_SECRET:'test-secret',ASTRA_PUBLIC_ORIGIN:'https://astra.example.com',ASTRA_ALLOW_PUBLIC_SIGNIN:'true',OPENAI_API_KEY:'mock',NANGO_API_KEY:'mock',COMPOSIO_API_KEY:'mock'};
+ const cookie='astra_session='+session+'.'+crypto.createHmac('sha256','test-secret').update(session).digest('base64url');let proc;
+ try{const instance=await start(data,18989,extra,['--import',stub]);proc=instance.proc;const base=instance.base;
+ const api=async(p,body)=>{const res=await fetch(base+'/api/runs/'+run.id+p,{headers:{cookie,...(body?{'Content-Type':'application/json'}:{})},...(body?{method:'POST',body:JSON.stringify(body)}:{})});return {status:res.status,data:await res.json()}};
+ let r;for(let i=0;i<100;i++){r=(await api('')).data;if(['approval','blocked'].includes(r.status))break;await wait(100)}
+ assert.equal(r.status,'approval',JSON.stringify(r.steps.map(x=>({status:x.status,error:x.error}))));
+ assert.equal(r.steps[1].output.artifact.file.name,'Report.pdf');assert.equal(r.steps[2].attachments[0].name,'Report.pdf');
+ assert.equal((await readFile(path.join(data,'trace'),'utf8')).trim(),'export');
+ const url=r.steps[2].attachments[0].download;assert.equal((await fetch(base+url)).status,401);
+ const download=await fetch(base+url,{headers:{cookie}});assert.equal(download.status,200);assert.deepEqual(Buffer.from(await download.arrayBuffer()),pdf);
+ assert.equal((await api('/approve',{stepId:'3',payload:{to:'bad',subject:'Draft',body:'PDF attached.'}})).status,400);
+ const edited={to:'qa@example.test',subject:'Edited subject',body:'PDF attached.'};
+ assert.equal((await api('/validate-preview',{stepId:'3',payload:edited})).data.valid,true);
+ assert.equal((await api('/approve',{stepId:'3',payload:edited})).status,200);
+ for(let i=0;i<100;i++){r=(await api('')).data;if(['completed','blocked'].includes(r.status))break;await wait(100)}
+ assert.equal(r.status,'completed',JSON.stringify(r.steps.map(x=>({status:x.status,error:x.error}))));
+ assert.match(r.steps[2].output.summary,/exact PDF attachment/);assert.equal((await readFile(path.join(data,'trace'),'utf8')).trim(),'export\nsend');
+ }finally{proc?.kill();await wait(100);await rm(data,{recursive:true,force:true})}
+});
