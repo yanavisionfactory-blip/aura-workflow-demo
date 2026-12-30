@@ -1,0 +1,28 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {reconcileComposio,openComposio,frameConfig,frameRoute} from './composio.mjs';
+import {buildSearchIndex} from './catalog-audit.mjs';
+const slug='frame_io_v4',row={slug,managed:false,name:'Frame.io V4',tools:21};
+const config={toolkit:{slug},id:'ac_frame',name:'AURA Studio - Frame.io V4',auth_scheme:'OAUTH2',is_composio_managed:false,status:'ENABLED'};
+test('Frame.io search and narrow custom allowlist',()=>{
+ const {extras,matched}=reconcileComposio([],{rows:[row,{slug:'other',managed:false}]});
+ assert.equal(extras.length,1);
+ const ix=buildSearchIndex({coverage:{all:{complete:true}},rows:extras});
+ for(const q of ['Frame.io','frameio','Frame','frame_io_v4'])assert.equal(ix.search(q).entries[0].name,row.name);
+ assert.ok(frameRoute(matched.get(extras[0].slug)));
+ assert.equal(reconcileComposio(extras,{rows:[row]}).extras.length,0);
+});
+test('Only the active project-specific OAuth2 config can open a per-user link',async()=>{
+ const route=reconcileComposio([],{rows:[row]}).matched.get('composio_'+slug);
+ for(const items of [[],[config,config],...[{toolkit:{slug:'wrong'}},{name:'other'},{is_disabled:true},{status:'DISABLED'},{auth_scheme:'API_KEY'},{is_composio_managed:true}].map(x=>[{...config,...x}])]){
+  const cp=async path=>{assert.ok(path.startsWith('/auth_configs?'));return {items}};
+  assert.equal(await frameConfig(cp),null);
+  await assert.rejects(openComposio(cp,'owner',route,'return'),/Adobe OAuth/);
+ }
+ const cp=async(path,opt)=>{
+  if(path.startsWith('/auth_configs?'))return {items:[config]};
+  assert.equal(path,'/connected_accounts/link');assert.deepEqual(JSON.parse(opt.body),{auth_config_id:'ac_frame',user_id:'owner',callback_url:'return'});
+  return {redirect_url:'https://connect.composio.dev/link',connected_account_id:'ca_frame'};
+ };
+ assert.equal((await openComposio(cp,'owner',route,'return')).toolkit,slug);
+});

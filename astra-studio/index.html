@@ -788,7 +788,7 @@ function sameTool(c,slug){return !!slug&&[c.slug,c.configKey,c.providerSlug].som
 function appAccount(c,x){if(nativeAI(x))return c.provider==='aura_ai'&&c.aiBilling==='personal'&&sameTool(c,x.slug);if(c.marketplaceSlug&&canon(c.marketplaceSlug)===canon(x.slug))return true;if(c.provider==='composio')return !!x.composioToolkit&&c.providerSlug===x.composioToolkit;return (c.provider==='pipedream'&&x.registry?c.providerSlug===x.slug:sameTool(c,x.slug))||(c.provider==='nango'&&(x.nangoIntegrations||[]).some(a=>a.key===c.configKey))}
 function connectedTo(x){return connected.some(c=>appAccount(c,x))}
 function keylessNango(x){return x?.preferredProvider==='nango'&&!!x.preferredNangoIntegration&&['documented_dcr','managed_oauth'].includes(x.nangoAuthMode)}
-function keylessComposio(x){return x?.preferredProvider==='composio'&&!!x.composioToolkit&&x.composioAuthMode==='managed_oauth'}
+function keylessComposio(x){return x?.preferredProvider==='composio'&&!!x.composioToolkit&&['managed_oauth','studio_oauth'].includes(x.composioAuthMode)}
 const nativeAI=x=>['openai','anthropic'].includes(x?.slug);
 function connectMarketplace(x){
  if(!x||!canConnect(x))return;if(!state.user)return rememberSignIn(x);
@@ -797,6 +797,7 @@ function connectMarketplace(x){
  return startConnection(x);
 }
 function connectButtonLabel(x){
+ if(x.setupPending)return 'Admin setup needed';
  if(!canConnect(x))return x.noAuth?'No connection needed':'Unavailable';
  if(!state.user)return 'Sign in to connect';
  return nativeAI(x)?(connectedTo(x)?'Manage':'Connect'):connectedTo(x)?'Manage':credentialSetup(x)?'Set up':'Connect';
@@ -810,15 +811,15 @@ function appLogo(name,url,small=false){
 }
 function appCard(x){
  const isConnected=connectedTo(x),actions=x.registry||x.preferredProvider||x.hasActions,chosen=pickerOpen&&toolSelected(x);
- const controls=pickerOpen?
+ const controls=x.setupPending&&!isConnected?'<button class="quiet" data-actions="'+e(x.slug)+'">Actions</button><button class="app-connect" data-frame-setup>Setup info</button>':pickerOpen?
   '<button class="picker-add" data-pick-app="'+e(x.slug)+'" aria-label="Add '+e(x.name)+' to workflow" '+(chosen?'disabled':'')+'>'+(chosen?'✓ Added':'+ Add to workflow')+'</button>'+
   (!isConnected&&canConnect(x)?'<button class="app-connect" data-connect="'+e(x.slug)+'" aria-label="Connect and add '+e(x.name)+'">'+(state.user?(nativeAI(x)?'Connect &amp; add':'Connect &amp; add'):'Sign in to connect')+'</button>':''):
   (actions?'<button class="quiet" data-actions="'+e(x.slug)+'">Actions</button>':'')+'<button class="app-connect" data-connect="'+e(x.slug)+'" '+(!canConnect(x)?'disabled':'')+'>'+e(connectButtonLabel(x))+'</button>';
- return '<article class="app-card'+(chosen?' selected-card':'')+'"><div class="app-row">'+appLogo(x.name,x.logo)+'<div class="app-label"><h3>'+e(x.name)+'</h3><div class="app-category">'+e(x.category)+'</div></div></div><p class="app-description">'+e(x.description)+'</p><footer><div class="app-status">'+(isConnected?toolBadges(x):credentialSetup(x)?'<span class="subtle">'+(['openai','anthropic'].includes(x.slug)||/key/i.test(x.authType||'')?'API key required':'Credentials required')+'</span>':pickerOpen?'<span class="subtle">'+(canConnect(x)?'Not connected':'Connection unavailable')+'</span>':'')+'</div><div class="app-actions">'+controls+'</div></footer></article>';
+ return '<article class="app-card'+(chosen?' selected-card':'')+'"><div class="app-row">'+appLogo(x.name,x.logo)+'<div class="app-label"><h3>'+e(x.name)+'</h3><div class="app-category">'+e(x.category)+'</div></div></div><p class="app-description">'+e(x.description)+(x.setupPending?' Adobe sign-in needs admin setup.':'')+'</p><footer><div class="app-status">'+(isConnected?toolBadges(x):credentialSetup(x)?'<span class="subtle">'+(['openai','anthropic'].includes(x.slug)||/key/i.test(x.authType||'')?'API key required':'Credentials required')+'</span>':pickerOpen?'<span class="subtle">'+(canConnect(x)?'Not connected':'Connection unavailable')+'</span>':'')+'</div><div class="app-actions">'+controls+'</div></footer></article>';
 }
 function connectedApps(){return [...new Map(connected.map(c=>[selectionKey(c),compactTool(c)])).values()]}
 function pickerHeader(){return '<section class="picker-bar"><div class="picker-heading"><div><button class="quiet" id="back-builder">← Back to workflow</button><h2>Choose tools for your workflow</h2></div><button class="primary" id="done-tools">Done · '+selectedTools.size+' selected '+icon('check',14)+'</button></div><div class="picker-list">'+([...selectedTools.values()].map(x=>'<span class="picker-chip">'+appLogo(x.name,x.logo,true)+e(x.name)+(connectedTo(x)?'<span class="tool-connection-dot" title="Connected"></span>':'<span class="tool-connection-needed">Not connected</span>')+'<button data-tool-remove="'+e(selectionKey(x))+'" aria-label="Remove '+e(x.name)+' from workflow">×</button></span>').join('')||'<span class="subtle">Add a connected app or search the marketplace.</span>')+'</div></section>'}
-function canConnect(x){return !!(nativeAI(x)||x.composioToolkit||x.pipedream||x.nangoIntegrations?.length)}
+function canConnect(x){return !x.setupPending&&!!(nativeAI(x)||x.composioToolkit||x.pipedream||x.nangoIntegrations?.length)}
 const assistantNames={chatgpt:'ChatGPT',claude:'Claude'};
 function assistantStart(provider,url){
  const name=assistantNames[provider],gpt=provider==='chatgpt';
@@ -895,6 +896,8 @@ async function assistantConsent(request){
   });
  }catch{box.textContent='This request is invalid or expired. Restart the connection in your assistant.'}
 }
+function frameSetup(){modal('Connect Frame.io V4','<p>Studio needs a one-time Adobe OAuth setup. Once enabled, each user signs in with their own Frame.io V4 account.</p><p class="subtle">Studio administrators can register the Adobe web app and save its OAuth credentials in Composio under AURA Studio - Frame.io V4. Refresh the marketplace after setup.</p>');
+}
 function market(){
  const cats=['All tools',...marketCategories].slice(0,20);const list=catalog;
  app.innerHTML=(pickerOpen?pickerHeader():'')+(run?.status==='plan'&&!pickerOpen?'<div class="plan-connection-back"><button class="secondary" id="back-plan-top">← Back to workflow plan</button><span class="subtle">Your plan is saved while you connect apps.</span></div>':'')+'<div class="market-header"><div><h2>Tool marketplace</h2><p class="subtle">'+(pickerOpen?'Search and add apps to your workflow. Connect any app that needs authorization.':'Find and connect the apps you use.')+'</p></div>'+button('refresh-connections','↻ Refresh connections','secondary')+'</div>'+
@@ -917,6 +920,7 @@ function market(){
  document.querySelectorAll('[data-pick-app]').forEach(b=>b.onclick=()=>addWorkflowTool(catalog.find(x=>x.slug===b.dataset.pickApp)));
  document.querySelectorAll('[data-pick-connected]').forEach(b=>b.onclick=()=>addWorkflowTool(connectedApps().find(x=>selectionKey(x)===b.dataset.pickConnected)));
  document.querySelectorAll('[data-connect]').forEach(b=>b.onclick=()=>{const x=catalog.find(x=>x.slug===b.dataset.connect);if(pickerOpen)addWorkflowTool(x);connectMarketplace(x)});
+ document.querySelectorAll('[data-frame-setup]').forEach(b=>b.onclick=frameSetup);
  document.querySelectorAll('[data-actions]').forEach(b=>b.onclick=()=>showActions(catalog.find(x=>x.slug===b.dataset.actions)));
  handle('refresh-connections',()=>loadCatalog(false));handle('market-retry',()=>loadCatalog(false));handle('more-apps',()=>loadCatalog(true));handle('market-signin',()=>rememberSignIn());handle('check-connection',()=>checkConnection(true));handle('retry-connection',()=>{if(pendingConnection)startConnection(pendingConnection.app)});
  const backRun=()=>{if(run.status==='plan'){invalidatePlanCheck();navigate('plan')}else openExecution()};handle('back-run',backRun);handle('back-plan-top',backRun);

@@ -36,6 +36,19 @@ export async function scanComposio(cp){
 }
 // Match only an exact normalized product name or slug; do not silently route
 // similarly named variants to one another. Existing catalog aliases stay explicit.
+// Only this reviewed product is eligible for Studio's custom Adobe OAuth route.
+const frameSlug='frame_io_v4';
+export const frameRoute=t=>t?.slug===frameSlug&&t.studioOAuth===true;
+export const studioRoute=t=>!!t?.managed||frameRoute(t);
+export async function frameConfig(cp){
+ const query=new URLSearchParams({toolkit_slug:frameSlug,show_disabled:'false',limit:'200'});
+ const d=await cp('/auth_configs?'+query);
+ if(!Array.isArray(d.items)||d.next_cursor)return null;
+ const matches=d.items.filter(a=>a?.toolkit?.slug===frameSlug&&a.name==='AURA Studio - Frame.io V4'&&
+  a.is_composio_managed===false&&a.is_disabled!==true&&(!a.status||['ENABLED','ACTIVE'].includes(a.status))&&
+  /^oauth_?2$/i.test(a.auth_scheme)&&id.test(a.id||''));
+ return matches.length===1?matches[0].id:null;
+}
 export function reconcileComposio(baseRows,scan){
  const byKey=new Map(),managed=scan.rows.filter(t=>t.managed),matched=new Map(),represented=new Set();
  for(const t of managed)for(const k of new Set([canon(t.slug),canon(t.name)])){if(!k)continue;const list=byKey.get(k)||[];list.push(t);byKey.set(k,list)}
@@ -50,6 +63,16 @@ export function reconcileComposio(baseRows,scan){
  }
  const extras=managed.filter(t=>!represented.has(t.slug)).map(t=>({slug:'composio_'+t.slug,name:t.name,valid:true,featuredWeight:0,hasActions:t.tools>0,app:{slug:'composio_'+t.slug,name:t.name,icon:t.name.slice(0,2),logo:t.logo,description:t.description||'Connect your account',category:t.category,pipedream:false,registry:false,nangoIntegrations:[],authType:'oauth',authClass:'oauth_client_listed'}}));
  for(const r of extras)matched.set(r.slug,managed.find(t=>'composio_'+t.slug===r.slug));
+ const frame=scan.rows.find(t=>t.slug===frameSlug);
+ if(frame&&!frame.managed){
+  const route={...frame,slug:frameSlug,name:'Frame.io V4',managed:false,studioOAuth:true};
+  const existing=baseRows.find(r=>r.valid&&r.app&&[frameSlug,'composio_'+frameSlug].includes(r.slug));
+  const slug=existing?.slug||'composio_'+frameSlug;
+  if(!existing)extras.push({slug,name:route.name,valid:true,featuredWeight:0,hasActions:true,app:{
+   slug,name:route.name,icon:'Fr',logo:route.logo,description:'Review video projects, browse files and manage timestamped comments with Adobe Frame.io.',
+   category:'Video',pipedream:false,registry:false,nangoIntegrations:[],authType:'oauth',authClass:'oauth_client_listed'}});
+  matched.set(slug,route);
+ }
  return {matched,extras,managedCount:managed.length};
 }
 export async function composioAccounts(cp,user){
@@ -87,6 +110,11 @@ async function managedConfig(cp,slug){
  const a={...d.auth_config,toolkit:d.toolkit};if(!valid(a))throw Error('The app did not confirm a managed OAuth configuration.');return a.id;
 }
 export async function openComposio(cp,user,toolkit,callback){
+ if(frameRoute(toolkit)){
+  const config=await frameConfig(cp);
+  if(!config)throw Error('Frame.io requires Adobe OAuth setup by the Studio administrator.');
+  return openExactComposioLink(cp,user,frameSlug,config,callback);
+ }
  if(!toolkit?.managed)throw Error('This app has no managed OAuth configuration.');
  const slug=toolkit.slug;if(!configFlights.has(slug))configFlights.set(slug,managedConfig(cp,slug).finally(()=>configFlights.delete(slug)));
  const authConfigId=await configFlights.get(slug);

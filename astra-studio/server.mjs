@@ -30,7 +30,7 @@ import {appEntry,normalizeAction,actionPayload,configuredProps,safeResult,safeVa
 import {scanRegistry,buildSearchIndex,verifySearchCoverage,auditCSV} from './catalog-audit.mjs';
 import {discoverNango,executeNango,nangoPayload,getNangoCatalogAction} from './nango-tools.mjs';
 import {scanNango,reconcile} from './nango-audit.mjs';
-import {scanComposio,reconcileComposio,composioAccounts,openComposio,openExactComposioLink,fixedCanvaMcpTool,completeComposio,discoverComposio,executeComposio,composioPayload,providerFailure,isSpreadsheetRead,spreadsheetContentIntent,matchingSpreadsheetValueAction,spreadsheetHandoff,spreadsheetBroadRead,readGroundedSpreadsheet,fixedDocsTool,fixedDriveSearch,fixedDriveFolderList,fixedDrivePdfSession,isWorkbookCreate,workbookReceipt,workbookSpec,confirmWorkbookCreate,workbookMetadataIntent,confirmWorkbookMetadata,isWorkbookValuesWrite,workbookValueSpec,confirmWorkbookValues} from './composio.mjs';
+import {frameRoute,frameConfig,studioRoute,scanComposio,reconcileComposio,composioAccounts,openComposio,openExactComposioLink,fixedCanvaMcpTool,completeComposio,discoverComposio,executeComposio,composioPayload,providerFailure,isSpreadsheetRead,spreadsheetContentIntent,matchingSpreadsheetValueAction,spreadsheetHandoff,spreadsheetBroadRead,readGroundedSpreadsheet,fixedDocsTool,fixedDriveSearch,fixedDriveFolderList,fixedDrivePdfSession,isWorkbookCreate,workbookReceipt,workbookSpec,confirmWorkbookCreate,workbookMetadataIntent,confirmWorkbookMetadata,isWorkbookValuesWrite,workbookValueSpec,confirmWorkbookValues} from './composio.mjs';
 import {randomToken,hashValue,same,authorizationUrl,exchangeGoogleCode} from './auth.mjs';
 const dir=path.dirname(fileURLToPath(import.meta.url));
 const env=process.env;
@@ -322,7 +322,7 @@ function rebuildMarketplaceIndex(){
  if(cpReady&&cpAudit?.complete){const merged=reconcileComposio(rows,cpAudit);cpRoutes=merged.matched;rows=[...rows,...merged.extras]}
  const report=full?catalogAudit:{coverage:{all:{complete:true}}};
  auditIndex=buildSearchIndex({...report,rows});
- const composio=rows.filter(r=>cpReady&&cpAudit?.complete&&cpRoutes.has(r.slug));
+ const composio=rows.filter(r=>cpReady&&cpAudit?.complete&&cpRoutes.get(r.slug)?.managed);
  const nango=rows.filter(r=>nangoReady&&nangoAudit?.complete&&['documented_dcr','managed_oauth'].includes(nangoRows.get(r.slug)?.preferred?.mode)&&!cpRoutes.has(r.slug));
  const subset=rows=>buildSearchIndex({...report,rows});
  oauthIndexes={composio:subset(composio),nango:subset(nango),easy:subset([...composio,...nango])};
@@ -674,7 +674,7 @@ async function discover(s,goal,accounts,preferred=[],inferred=[]){
  const registry={...nativeAI};
  const cpAccounts=[...new Map(accounts.filter(a=>a.provider==='composio').map(a=>[a.providerSlug,a])).values()];
  // Managed app operation schemas are public metadata, even before the user connects.
- for(const x of wanted){const t=cpRoutes.get(x.slug);if(t?.managed&&!cpAccounts.some(a=>a.providerSlug===t.slug))cpAccounts.push({provider:'composio',providerSlug:t.slug,slug:t.slug,name:t.name});}
+ for(const x of wanted){const t=cpRoutes.get(x.slug);if(studioRoute(t)&&!cpAccounts.some(a=>a.providerSlug===t.slug))cpAccounts.push({provider:'composio',providerSlug:t.slug,slug:t.slug,name:t.name});}
  const cpRelevant=cpAccounts.filter(wantedAccount);
  const cpSelected=(requested.length?cpRelevant:cpAccounts).slice(0,12);
  await Promise.all(cpSelected.map(async a=>{try{const list=await discoverComposio(cp,a,keywords||[]);const ranked=rankActions(list,goal,22);if(a.providerSlug==='googlesheets')for(const item of list.filter(x=>['GOOGLESHEETS_GET_SPREADSHEET_INFO','GOOGLESHEETS_GET_SHEET_NAMES','GOOGLESHEETS_VALUES_GET','GOOGLESHEETS_SEARCH_SPREADSHEETS'].includes(x.key)))ranked.push(item);for(const item of ranked)registry[item.op]=item;if(!list.length)warnings.push('Composio has no compatible registered tools for '+a.name+'.')}catch(e){warnings.push('Composio discovery failed for '+a.name+' ('+clean(e.message,130)+').')}}));
@@ -1963,7 +1963,9 @@ const server=http.createServer(async(req,res)=>{
     if(row.preferred){const preferred=configured.find(a=>a.provider===row.preferred.provider)?.key||'auto:'+row.preferred.provider;x.nangoIntegrations.sort((a,b)=>(a.key===preferred?-1:b.key===preferred?1:0));x.preferredProvider='nango';x.nangoAuthMode=row.preferred.mode;x.preferredNangoIntegration=preferred;}
     else if(x.authClass==='credentials_required'&&options.some(a=>a.mode==='user_credentials')){x.preferredProvider='nango';x.nangoAuthMode='user_credentials';}
    }}
-   if(cpReady&&cpAudit?.complete){for(const x of entries){const t=cpRoutes.get(x.slug);if(t){x.composioToolkit=t.slug;x.composioAuthMode='managed_oauth';x.preferredProvider='composio';x.hasActions=t.tools>0||x.hasActions;}}}
+   if(cpReady&&cpAudit?.complete){for(const x of entries){const t=cpRoutes.get(x.slug);if(t){x.composioToolkit=t.slug;x.composioAuthMode=frameRoute(t)?'studio_oauth':'managed_oauth';
+    if(frameRoute(t))x.setupPending=!await cached('frame-oauth-ready',async()=>!!(await frameConfig(cp)),30000).catch(()=>false);
+    x.preferredProvider='composio';x.hasActions=t.tools>0||x.hasActions;}}}
    for(const x of entries)if(!x.composioToolkit&&x.pipedream&&(x.authClass==='credentials_required'||credentialAuth(x.authType))&&(!['documented_dcr','managed_oauth'].includes(x.nangoAuthMode)||aiCredentialSlugs.has(x.slug))){x.preferredProvider='pipedream';x.connectionMode='api_credentials';if(aiCredentialSlugs.has(x.slug))x.name=toolNames[x.slug];}
 
    if(!auth&&!after&&!category&&q){const term=q.toLowerCase().replace(/[^a-z0-9]/g,'');for(const slug of Object.keys(AI_TOOLS))if([slug,AI_TOOLS[slug].name.toLowerCase()].includes(term)&&!entries.some(x=>x.slug===slug))entries.unshift({slug,name:AI_TOOLS[slug].name,description:'Generate text and analyze information in workflows.',category:'Artificial Intelligence (AI)',execution:true,registry:false});}
@@ -1973,7 +1975,7 @@ const server=http.createServer(async(req,res)=>{
   if(p==='/api/composio-tools'&&m==='GET'){
    if(!session.authenticated)throw Error('Sign in to AURA first.');
    const slug=clean(u.searchParams.get('slug'),160),t=cpRoutes.get(slug);
-   if(!cpReady||!t?.managed)throw Error('No verified managed Composio toolkit for this listing.');
+   if(!cpReady||!studioRoute(t))throw Error('No verified Composio toolkit for this listing.');
    const {list}=await connections(s),account=list.find(c=>c.provider==='composio'&&c.providerSlug===t.slug)||{provider:'composio',providerSlug:t.slug,slug:t.slug,name:t.name};
    const actions=await discoverComposio(cp,account,[clean(u.searchParams.get('q'),100)].filter(Boolean));return json(res,200,{actions:actions.map(({op,title,description,write,fields})=>({op,title,description,write,fields}))});
   }
@@ -2042,7 +2044,7 @@ const server=http.createServer(async(req,res)=>{
    // audited fallback, then the exact hosted registry app. No client override.
    if(cpReady&&!cpAudit?.complete&&!aiCredentialSlugs.has(slug))throw Object.assign(Error('Connections are loading. Please try again shortly.'),{status:503});
    const toolkit=cpReady&&cpAudit?.complete?cpRoutes.get(slug):null;
-   if(toolkit?.managed){
+   if(studioRoute(toolkit)){
     const attempt=uuid(),callback=origin+'/?connect_return=success&connect_attempt='+attempt;
     const result=await openComposio(cp,enduser(s),toolkit,callback);
     s.connectionAttempts=Object.fromEntries(Object.entries(s.connectionAttempts||{}).filter(([,a])=>a.created>Date.now()-900000));
