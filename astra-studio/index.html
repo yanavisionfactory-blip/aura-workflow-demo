@@ -212,6 +212,12 @@ button{font-weight:500;border-radius:8px;border-color:#ffffff14;background:var(-
 .assistant-card .subtle{margin-top:5px;font-size:12px}.assistant-line{margin:8px 0}.assistant-line input{flex:1;min-width:155px}
 .assistant-guide{padding-left:20px;line-height:1.55}.assistant-guide li{margin-bottom:9px}
 .assistant-consent{max-width:540px;margin:8vh auto;line-height:1.6;overflow-wrap:anywhere}
+.kpi-review{max-width:1100px;margin:4vh auto;line-height:1.55;overflow-wrap:anywhere}
+.kpi-scroll{overflow:auto;border:1px solid var(--line);border-radius:14px}
+.kpi-scroll table{width:100%;border-collapse:collapse;font-size:13px;text-align:left}
+.kpi-scroll th,.kpi-scroll td{white-space:nowrap;padding:11px;border-bottom:1px solid var(--line)}
+.kpi-scroll th{background:#163f43;color:#aff3df}.kpi-scroll tr:nth-child(even){background:var(--panel2)}
+.kpi-scroll td:nth-child(6){color:var(--green)}
 </style>
 </head>
 <body>
@@ -411,7 +417,7 @@ async function connectPlanApp(i){
 function plan(){
  if(!run)return navigate('home');
  const unused=unusedSelectedTools(),missing=missingPlanSteps();
- app.innerHTML='<div class="plan"><div class="aura-title"><span class="title-box">'+icon('brain',16)+'</span><h2>Here’s how Aura plans to complete your task</h2></div><p class="aura-caption">Review the steps and change anything that doesn’t look right.<br><span style="font-size:11px;opacity:.65">Tools used: '+e([...new Set(draftPlan.map(s=>operationOptions()[s.op]?.[0]||toolTitle(toolTitle(s.tool))))].join(' · '))+'</span></p>'+planConnections()+(unused.length?'<div class="callout">Selected but not used in this plan: '+e(unused.map(x=>x.name).join(', '))+'. Review the steps or change your goal to include these apps. <button id="review-tools" class="quiet">Review tools</button></div>':'')+(run.discoveryWarnings?.length?'<div class="callout">'+e(friendlyNotice(run.discoveryWarnings.join(' ')))+'</div>':'')+'<div class="steps">'+draftPlan.map((s,i)=>'<div class="plan-step '+(!['none','ready'].includes(planStatus(s,i))?'needs-connection':'')+'" data-step="'+i+'"><div class="num" draggable="'+(!run.qa)+'" data-drag="'+i+'" title="Drag to reorder">'+icon('grip',16)+'<b>'+(i+1)+'</b></div><div class="main"><div class="step-title-row"><div class="step-title">'+e(s.title)+'</div><div class="step-edit"><button class="quiet" data-edit="'+i+'" '+(run.qa?'disabled':'')+'>'+icon('edit',12)+' Change</button><button class="quiet" aria-label="Remove step" data-remove="'+i+'" '+(draftPlan.length===1||run.qa?'disabled':'')+'>×</button></div></div><p class="step-instruction">'+e(s.instruction)+'</p><div class="tool-line"><span class="tool-chip"><span>Uses:</span> '+e(operationOptions()[s.op]?.[0]||toolTitle(toolTitle(s.tool)))+'</span>'+(planStatus(s,i)==='ready'?'<span class="connection-ready">'+icon('check',13)+' Connected</span>'+planAction(s,i,'Change account'):planStatus(s,i)==='none'?'':planAction(s,i,planActionLabel(planStatus(s,i))))+'</div>'+(isWrite(s.op)?'<div class="approval-note">'+icon('shield',14)+' You’ll review this before it happens.</div>':'')+'</div></div>').join('')+'</div><button id="add-step" class="add-step" '+(run.qa?'disabled':'')+'>'+icon('plus',14)+' Add a step</button><div class="ready-panel"><h3>Ready to start?</h3><p>Aura will follow this plan and ask for your approval before sending or changing anything important.</p>'+planCreditInfo()+'<input id="workflow-name" value="'+e(run.name)+'" maxlength="100" placeholder="Name this workflow (optional) — e.g. Weekly prospecting" '+(run.qa?'readonly':'')+'><div class="action-row">'+button('back','← Change goal','quiet')+(missing.length?'<button id="resolve-plan" class="primary">'+(missing.some(x=>x.status==='checking')?'Checking connections…':'Resolve required apps')+'</button>':button('approve-plan','Start '+icon('arrow',16),'primary'))+'</div>'+(missing.length?'<p class="plan-start-note" role="status">Connect or choose an account for the highlighted steps to start.</p>':'')+'</div></div>';
+ app.innerHTML='<div class="plan"><div class="aura-title"><span class="title-box">'+icon('brain',16)+'</span><h2>Here’s how Aura plans to complete your task</h2></div><p class="aura-caption">Review the steps before approving. Live plans may use Studio credits and connected AI billing.<br><span style="font-size:11px;opacity:.65">Tools used: '+e([...new Set(draftPlan.map(s=>operationOptions()[s.op]?.[0]||toolTitle(toolTitle(s.tool))))].join(' · '))+'</span></p>'+planConnections()+(unused.length?'<div class="callout">Selected but not used in this plan: '+e(unused.map(x=>x.name).join(', '))+'. Review the steps or change your goal to include these apps. <button id="review-tools" class="quiet">Review tools</button></div>':'')+(run.discoveryWarnings?.length?'<div class="callout">'+e(friendlyNotice(run.discoveryWarnings.join(' ')))+'</div>':'')+'<div class="steps">'+draftPlan.map((s,i)=>'<div class="plan-step '+(!['none','ready'].includes(planStatus(s,i))?'needs-connection':'')+'" data-step="'+i+'"><div class="num" draggable="'+(!run.qa)+'" data-drag="'+i+'" title="Drag to reorder">'+icon('grip',16)+'<b>'+(i+1)+'</b></div><div class="main"><div class="step-title-row"><div class="step-title">'+e(s.title)+'</div><div class="step-edit"><button class="quiet" data-edit="'+i+'" '+(run.qa?'disabled':'')+'>'+icon('edit',12)+' Change</button><button class="quiet" aria-label="Remove step" data-remove="'+i+'" '+(draftPlan.length===1||run.qa?'disabled':'')+'>×</button></div></div><p class="step-instruction">'+e(s.instruction)+'</p><div class="tool-line"><span class="tool-chip"><span>Uses:</span> '+e(operationOptions()[s.op]?.[0]||toolTitle(toolTitle(s.tool)))+'</span>'+(planStatus(s,i)==='ready'?'<span class="connection-ready">'+icon('check',13)+' Connected</span>'+planAction(s,i,'Change account'):planStatus(s,i)==='none'?'':planAction(s,i,planActionLabel(planStatus(s,i))))+'</div>'+(isWrite(s.op)?'<div class="approval-note">'+icon('shield',14)+' You’ll review this before it happens.</div>':'')+'</div></div>').join('')+'</div><button id="add-step" class="add-step" '+(run.qa?'disabled':'')+'>'+icon('plus',14)+' Add a step</button><div class="ready-panel"><h3>Ready to start?</h3><p>Aura will follow this plan and ask for your approval before sending or changing anything important.</p>'+planCreditInfo()+'<input id="workflow-name" value="'+e(run.name)+'" maxlength="100" placeholder="Name this workflow (optional) — e.g. Weekly prospecting" '+(run.qa?'readonly':'')+'><div class="action-row">'+button('back','← Change goal','quiet')+(missing.length?'<button id="resolve-plan" class="primary">'+(missing.some(x=>x.status==='checking')?'Checking connections…':'Resolve required apps')+'</button>':button('approve-plan','Start '+icon('arrow',16),'primary'))+'</div>'+(missing.length?'<p class="plan-start-note" role="status">Connect or choose an account for the highlighted steps to start.</p>':'')+'</div></div>';
  document.querySelectorAll('[data-drag]').forEach(el=>{el.ondragstart=ev=>{ev.dataTransfer.setData('text/plain',el.dataset.drag);ev.dataTransfer.effectAllowed='move'}});document.querySelectorAll('[data-step]').forEach(el=>{el.ondragover=ev=>ev.preventDefault();el.ondrop=ev=>{ev.preventDefault();if(run.qa)return;let a=Number(ev.dataTransfer.getData('text/plain')),b=Number(el.dataset.step);if(Number.isInteger(a)&&a>=0&&a<draftPlan.length&&a!==b){draftPlan.splice(b,0,draftPlan.splice(a,1)[0]);redrawPlan()}}});
 
  document.querySelectorAll('[data-plan-account]').forEach(b=>b.onclick=()=>choosePlanAccount(+b.dataset.planAccount));
@@ -841,6 +847,31 @@ async function refreshAssistants(){
  }catch{panel.innerHTML='<span role="alert">Connection status unavailable.</span><button id="retry-assistants" class="quiet">Retry</button>';handle('retry-assistants',refreshAssistants)}
 }
 window.addEventListener?.('focus',()=>{if(!overlay.firstChild)refreshAssistants()});
+async function reviewKpi(id,action='review',fields={}){
+ app.innerHTML='<section class="panel kpi-review"><p class="subtle">GOOGLE SHEETS &nbsp; / &nbsp; KPI COMPARISON</p><div id="kpi-review" aria-live="polite">'+(action==='approve'?'Creating and verifying your spreadsheet…':'Checking request…')+'</div></section>';
+ const box=$('#kpi-review');
+ try{
+  const d=await api('/assistants',{action:'kpi',decision:{id,action,...fields}});
+  if(!box.isConnected)return;
+  if(d.status==='choose'){
+   box.innerHTML='<h2>Choose your Google Sheets connection</h2><div class="action-row">'+d.accounts.map((x,i)=>'<button class="secondary" id="sheets-'+i+'">Connection · '+e(x.suffix)+'</button>').join('')+'</div>';
+   d.accounts.forEach((x,i)=>handle('sheets-'+i,()=>reviewKpi(id,'review',{selection:x.key})));return;
+  }
+  if(d.status!=='review'){
+   box.innerHTML='<h2>'+e(d.status==='Verified'?'Spreadsheet created and verified':d.status)+'</h2><p>'+e(d.title||'')+'</p><div class="action-row">'+(d.link?'<a class="primary" href="'+e(d.link)+'" target="_blank" rel="noopener noreferrer">Open Google Sheets ↗</a>':'')+'<a class="secondary" href="/?view=market">Connections</a></div>';return;
+  }
+  box.innerHTML='<h2>Review one new spreadsheet</h2><p>'+e(d.title)+'</p><p class="subtle">Requested through '+e(assistantNames[d.provider])+' · Studio account '+e(state.user.email)+' · Sheets connection ending '+e(d.account)+'</p>'+
+   '<div class="kpi-scroll"><table><thead><tr>'+['Category','Metric','Unit','Target','Actual','vs. target',...d.competitors].map(x=>'<th>'+e(x)+'</th>').join('')+'</tr></thead><tbody>'+
+   d.metrics.map(row=>'<tr>'+row.map(x=>'<td>'+e(x)+'</td>').join('')+'<td>—</td><td>—</td><td>Auto</td><td>—</td><td>—</td></tr>').join('')+
+   '</tbody></table></div><p>Targets and actuals start blank. The status shows Met or Below when both values are entered.</p>'+
+   '<p class="subtle">This creates and checks one new file. No existing files change. No sharing, paid model calls or Studio AI credits. Provider usage limits apply.</p>'+
+   '<div class="action-row"><button class="secondary" id="kpi-cancel">Cancel</button><button class="primary" id="kpi-approve">Approve &amp; create spreadsheet</button></div>';
+  handle('kpi-cancel',()=>reviewKpi(id,'cancel'));
+  handle('kpi-approve',()=>reviewKpi(id,'approve',{nonce:d.nonce}));
+ }catch(err){
+  box.textContent=action==='approve'?'The result is not confirmed. Refresh this page to check the receipt before retrying.':err.message;
+ }
+}
 async function assistantConsent(request){
  app.innerHTML='<section class="panel assistant-consent"><h2>Review Studio access</h2><div id="approval-panel" aria-live="polite">Checking request…</div></section>';
  const box=$('#approval-panel');
@@ -848,7 +879,7 @@ async function assistantConsent(request){
   const {provider,nonce}=await api('/assistants',{action:'review',request});
   if(!box.isConnected)return;
   const name=assistantNames[provider];
-  box.innerHTML='<p>Allow <strong>'+name+'</strong> to read Studio data for <strong>'+e(state.user.email)+'</strong>?</p><ul class="assistant-guide"><li>Workflow count and the names, status and update times of up to 20 workflows</li><li>Names of your connected Composio apps</li></ul><p class="subtle">No file contents, credentials, workflow execution or external changes. Access lasts up to 30 days. Revoke it anytime in Connections.</p><div class="action-row"><button class="secondary" id="deny">Cancel</button><button class="primary" id="allow">Allow '+name+'</button></div>';
+  box.innerHTML='<p>Allow <strong>'+name+'</strong> to read Studio data for <strong>'+e(state.user.email)+'</strong>?</p><ul class="assistant-guide"><li>Workflow count and the names, status and update times of up to 20 workflows</li><li>Names of your connected Composio apps</li></ul><p class="subtle">Your assistant can prepare review links. It cannot access file contents or credentials, execute workflows or make external changes. Only you can approve execution in Studio. Access lasts up to 30 days. Revoke it anytime in Connections.</p><div class="action-row"><button class="secondary" id="deny">Cancel</button><button class="primary" id="allow">Allow '+name+'</button></div>';
   for(const action of ['allow','deny'])handle(action,async()=>{
    box.querySelectorAll('button').forEach(b=>b.disabled=true);
    try{const {redirect}=await api('/assistants',{action,nonce,request});location.replace(redirect)}catch{box.textContent='Unable to finish. Restart the connection in your assistant.'}
@@ -859,7 +890,7 @@ function market(){
  const cats=['All tools',...marketCategories].slice(0,20);const list=catalog;
  app.innerHTML=(pickerOpen?pickerHeader():'')+(run?.status==='plan'&&!pickerOpen?'<div class="plan-connection-back"><button class="secondary" id="back-plan-top">← Back to workflow plan</button><span class="subtle">Your plan is saved while you connect apps.</span></div>':'')+'<div class="market-header"><div><h2>Tool marketplace</h2><p class="subtle">'+(pickerOpen?'Search and add apps to your workflow. Connect any app that needs authorization.':'Find and connect the apps you use.')+'</p></div>'+button('refresh-connections','↻ Refresh connections','secondary')+'</div>'+
  (state.user?'':'<div class="callout">You’re exploring the marketplace in demo mode. Create your account to connect apps and save your work. <button class="quiet" id="market-signin">Create account</button></div>')+
- (state.user&&!pickerOpen?'<section class="panel assistant-box"><h3>AI Assistants</h3><p class="subtle">Check workflow status and linked apps from your own chats. Read-only access. Studio workflow billing stays separate.</p><div id="assistant-list" aria-live="polite">Checking connections…</div></section>':'')+
+ (state.user&&!pickerOpen?'<section class="panel assistant-box"><h3>AI Assistants</h3><p class="subtle">Check status or request a KPI dashboard from your chat. Only you can approve execution here. Standard workflow billing stays separate.</p><div id="assistant-list" aria-live="polite">Checking connections…</div></section>':'')+
  (marketError?'<div class="callout">Could not load the full live catalog. Please try again. '+button('market-retry','Retry','quiet')+'</div>':'')+
  (connectionMessage?'<div class="callout" role="status">'+e(connectionMessage)+(pendingConnection?' '+button('check-connection','Check connection','quiet')+' '+button('retry-connection','Retry connection','quiet'):'')+'</div>':'')+
  (connected.length?'<div class="panel connected-panel"><h3>Your connected apps</h3><div class="connected-apps">'+connectedApps().map(c=>pickerOpen?'<button class="connected-app" data-pick-connected="'+e(selectionKey(c))+'" aria-label="Add '+e(c.name)+' to workflow" aria-pressed="'+toolSelected(c)+'" '+(toolSelected(c)?'disabled':'')+'>'+appLogo(c.name,c.logo,true)+'<span>'+e(c.name)+'</span><span class="dot live" title="Connected"></span>'+icon(toolSelected(c)?'check':'plus',14)+'</button>':'<div class="connected-app">'+appLogo(c.name,c.logo,true)+'<span>'+e(c.name)+'</span><span class="dot live" title="Connected"></span></div>').join('')+'</div></div>':'')+
@@ -995,6 +1026,22 @@ handle('brand',()=>navigate('home'));$('#brand').onkeydown=ev=>{if(ev.key==='Ent
 initializeAuth().catch(err=>{if(!clerkClient?.user&&!clerkClient?.session)throw err}).then(restoreAccount).then(async()=>{
  accountBootStage='workspace';
  const q=new URLSearchParams(location.search);
+ const kpi=q.get('kpi'),planId=q.get('review_plan');
+ if(kpi&&/^[-\w]{32}$/.test(kpi)||planId&&/^[-\w]{1,100}$/.test(planId)){
+  if(!state.user){sessionStorage.setItem('studioReview',location.search);demoEnabled=false;view='account';render();return}
+  sessionStorage.removeItem('studioReview');
+  if(kpi)return reviewKpi(kpi);
+  const saved=state.runs.find(r=>r.id===planId&&r.status==='plan');
+  if(!saved){navigate('history');notify('This plan is no longer awaiting approval.');return}
+  run=await api('/runs/'+saved.id);
+  if(run.status!=='plan'){navigate('history');return}
+  retainedPrompt=run.prompt;selectedTools=new Map((run.requestedTools||[]).map(x=>[selectionKey(x),compactTool(x)]));
+  draftPlan=run.steps.map(x=>({...x}));navigate('plan');return;
+ }
+ const resume=sessionStorage.getItem('studioReview');
+ if(state.user&&resume&&!location.search&&/^\?(?:kpi|review_plan)=[-\w]{1,100}$/.test(resume)){
+  sessionStorage.removeItem('studioReview');location.replace('/'+resume);return
+ }
  const ticket=q.get('assistant_request');
  if(ticket&&/^[a-zA-Z0-9_-]{43}$/.test(ticket))sessionStorage.setItem('studioAssistantRequest',ticket);
  const request=sessionStorage.getItem('studioAssistantRequest');

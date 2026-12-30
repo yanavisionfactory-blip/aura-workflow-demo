@@ -1,3 +1,4 @@
+import {kpiWorkflow} from './kpi.mjs';
 import {assistants} from './assistants.mjs';
 import {DRIVE_MIME,folderIntent,folderHint,driveFolderQuery,drivePage,driveItem,listDriveComplete,exactFolder,priorFolders,priorManifest,manifestTargets,readSourceCollection} from './drive-discovery.mjs';
 import {ADAPTIVE_VERSION,captureEvidence,inspectRead,evidencePaths,verdictSchema,acceptVerdict,safeRead,sameRoute,alternatives,receiptIdentity,verificationParams,checkWriteEvidence,recoveryEligible,approvedFingerprint,continuationParams,approvalMarker,readHandoffProof} from './adaptive-execution.mjs';
@@ -1832,6 +1833,7 @@ function json(res,status,data){res.writeHead(status,{'Content-Type':'application
 const frontend=fs.readFileSync(path.join(dir,'index.html'),'utf8');
 const auditFrontend=fs.readFileSync(path.join(dir,'catalog-audit.html'),'utf8');
 const assistantBridge=assistants({
+ kpi:cpReady&&env.ASTRA_DISABLE_KPI!=='true'?kpiWorkflow({data:DATA,origin,cp,user:enduser}):null,
  origin,data:DATA,ready:authReady&&env.ASTRA_ASSISTANTS_DISABLED!=='true',workspace:getWorkspace,json,
  eligible:async user=>{
   if(!clerkMode)return !user.clerkId&&eligible(user.email);

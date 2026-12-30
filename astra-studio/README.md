@@ -129,3 +129,20 @@ Composio toolkit names filtered by the server-derived Studio workspace.
 No workflow execution, provider credentials, model calls, proxy or write
 tools are exposed. This does not transfer subscription usage into the
 workflow engine. Test with two distinct Studio accounts before wider rollout.
+
+### Approval-based workflows
+
+Refresh the AURA Studio tools in the assistant after updating the server.
+studio_workflows returns a Studio review link for saved plans. Opening a link
+never starts a run. The existing plan screen, credit reservation, and individual
+action approvals still apply.
+
+studio_prepare_kpi accepts business, product, period (YYYY-MM) and two distinct
+competitor domains. It returns a 30-minute review URL. No model or spreadsheet
+API is called by the preparation tool. Sign in to the same Studio workspace,
+check the proposed fields and connected Sheets account, and approve in Studio.
+This fixed template bypasses model planning and Studio AI credits. Only one
+new file is created. The server rechecks each entered value against Sheets
+and stores the receipt separately. Revisit the same link after a lost response.
+Never retry an uncertain creation without checking Sheets first. Pending links
+expire on process restart. ASTRA_DISABLE_KPI=true disables new KPI reviews.

@@ -574,3 +574,40 @@ export async function confirmWorkbookValues({action,account,payload,discover,exe
  }
  return {...metadata,spreadsheetResults:verified};
 }
+
+// A fixed create and exact readback. Neither the browser nor MCP supplies URLs,
+// methods, formulas, account credentials or a resource to overwrite.
+export async function fixedSheetCreate(cp,user,account,payload,authorized,receipt){
+ if(account.provider!=='composio'||account.providerSlug!=='googlesheets')throw Error('preflight');
+ const {tools:omit,...binding}=sessionBody(user,'googlesheets',account,'GOOGLESHEETS_CREATE_GOOGLE_SHEET1');
+ let session;
+ try{
+  session=await cp('/tool_router/session',{method:'POST',body:JSON.stringify({...binding,proxy_execute:{enable:true}})});
+  if(!session?.session_id||!id.test(session.session_id))throw Error();
+ }catch{throw Error('preflight')}
+ const route='/tool_router/session/'+session.session_id;
+ const api='https://sheets.googleapis.com/v4/spreadsheets';
+ async function request(method,endpoint,body){
+  const r=await cp(route+'/proxy_execute',{method:'POST',timeout:60000,body:JSON.stringify({toolkit_slug:'googlesheets',method,endpoint,body})});
+  assertConfirmed(r);
+  if(Number(r.status??r.status_code??r.data?.status_code)>=400)throw Error('provider');
+  return r.data?.data??r.data??r;
+ }
+ try{
+  if(!authorized())throw Error('preflight');
+  const created=await request('POST',api,payload);
+  const sid=created?.spreadsheetId;
+  if(typeof sid!=='string'||!/^[-\w]{10,160}$/.test(sid))throw Error('receipt');
+  receipt(sid);
+  const actual=await request('GET',api+'/'+sid+'?includeGridData=true&ranges=Dashboard%21A1%3AH13');
+  const grid=actual?.sheets?.[0]?.data?.[0]?.rowData;
+  if(actual?.spreadsheetId!==sid||actual.properties?.title!==payload.properties.title||actual.sheets[0].properties.title!=='Dashboard'||!grid)throw Error('verification');
+  for(const [i,row] of payload.sheets[0].data[0].rowData.entries()){
+   for(const [j,cell] of row.values.entries()){
+    const read=grid[i]?.values?.[j];
+    if(JSON.stringify(read?.userEnteredValue)!==JSON.stringify(cell.userEnteredValue)||read?.effectiveValue?.errorValue)throw Error('verification');
+   }
+  }
+  return sid;
+ }finally{try{await cp(route,{method:'DELETE'})}catch{}}
+}
