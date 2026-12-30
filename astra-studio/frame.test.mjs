@@ -26,3 +26,23 @@ test('Only the active project-specific OAuth2 config can open a per-user link',a
  };
  assert.equal((await openComposio(cp,'owner',route,'return')).toolkit,slug);
 });
+import {testFrameConnection} from './composio.mjs';
+test('Private connection test reads only the signed-in owner’s first account and projects',async()=>{
+ const calls=[];
+ const cp=async(path,opt)=>{
+  if(path.startsWith('/connected_accounts?'))return {items:['owner','other'].map(user_id=>({user_id,status:'ACTIVE',toolkit:{slug},id:'ca_'+user_id,auth_config:config}))};
+  if(path.startsWith('/auth_configs?'))return {items:[config]};
+  if(opt.method==='DELETE'){calls.push('closed');return {}}
+  const b=JSON.parse(opt.body);
+  if(path==='/tool_router/session'){
+   assert.deepEqual(b.connected_accounts,{frame_io_v4:['ca_owner']});assert.equal(b.user_id,'owner');assert.equal(b.instant,false);
+   return {session_id:'session_test'};
+  }
+  assert.equal(b.account,'ca_owner');calls.push(b.tool_slug);
+  if(calls.length===2)assert.equal(b.arguments.account_id,'acc123');
+  return {result_type:'completed',data:{data:{items:[calls.length===1?{id:'acc123',display_name:'Team'}:{id:'proj',name:'Review'}],total_count:1}}};
+ };
+ await assert.rejects(testFrameConnection(cp,'owner','ca_other'));
+ assert.deepEqual(await testFrameConnection(cp,'owner','ca_owner'),{account:'Team',projects:['Review'],total:1});
+ assert.deepEqual(calls,['FRAME_IO_V4_LIST_ACCOUNTS','FRAME_IO_V4_LIST_PROJECTS','closed']);
+});

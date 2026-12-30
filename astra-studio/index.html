@@ -939,9 +939,17 @@ function connectDialog(x){
  if(nativeAI(x))return aiAccountDialog(x,current);
  modal(current.length?x.name+' accounts':'Connect '+x.name,
  '<p class="subtle">'+(current.length?'Your connected accounts are ready to use in workflows.':credentialSetup(x)?'This app requires credentials rather than account sign-in. Enter them only in the secure authorization window.':'Sign in to your app and authorize access.')+'</p>'+
- (current.length?'<div class="field">'+current.map((c,i)=>'<div class="result-item"><strong>'+e(x.name+(current.length>1?' · Account '+(i+1):''))+'</strong> '+badge('Connected','green')+'</div>').join('')+'</div>':'')+
+ (current.length?'<div class="field">'+current.map((c,i)=>'<div class="result-item"><strong>'+e(x.name+(current.length>1?' · Account '+(i+1):''))+'</strong> '+badge('Connected','green')+(c.provider==='composio'&&c.providerSlug==='frame_io_v4'?'<p><button class="secondary" id="frame-test-'+i+'">Test connection</button></p><p class="subtle" role="status" id="frame-result-'+i+'">Read up to five project names from the first Frame.io account.</p>':'')+'</div>').join('')+'</div>':'')+
  (credentialSetup(x)&&['openai','anthropic'].includes(x.slug)?'<div class="callout"><strong>API key required</strong><p class="subtle">Your regular chat subscription does not automatically supply API access. Create or use your own API key, and check that API usage is enabled for your account. AURA never uses your key for its own model.</p><a href="'+(x.slug==='openai'?'https://platform.openai.com/api-keys':'https://console.anthropic.com/settings/keys')+'" target="_blank" rel="noopener noreferrer">Open API key settings ↗</a></div>':'')+
  (canConnect(x)?button('connect-auto',current.length?'Connect another account':'Connect '+e(x.name)+' ↗','primary'):'<p class="subtle">Account authorization is not available for this app right now.</p>'));
+ current.forEach((c,i)=>handle('frame-test-'+i,async()=>{
+  const btn=$('#frame-test-'+i),out=$('#frame-result-'+i);
+  btn.disabled=true;out.textContent='Checking Frame.io project access…';
+  try{
+   const r=await api('/connect/frame-test',{connection:c.id});
+   out.textContent=r.accounts===0?'Signed in, but no Frame.io accounts are accessible.':'Project access verified for '+r.account+' · '+(r.total??r.projects.length)+' projects'+(r.projects.length?' · '+r.projects.join(' · '):'');
+  }catch(err){out.textContent=err.message}finally{btn.disabled=false}
+ }));
  handle('connect-auto',()=>startConnection(x));
 }
 function mergeAIAccounts(accounts){connected=[...connected.filter(c=>c.provider!=='aura_ai'&&!['openai','anthropic'].includes(canon(c.marketplaceSlug||c.slug))),...(accounts||[])]}

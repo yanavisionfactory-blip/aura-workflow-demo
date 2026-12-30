@@ -724,3 +724,34 @@ export async function writeScenario(cp,user,account,sid,expected,authorized){
   if(!(await scenarioState(cp,user,account,sid)).result.verified)throw Error('verification');
  }finally{try{await cp(route,{method:'DELETE'})}catch{}}
 }
+
+// The test accepts a Studio connection ID only. Never accept a project, Adobe
+// account, tool name or provider arguments from the browser.
+export async function testFrameConnection(cp,user,connection){
+ const account=(await composioAccounts(cp,user)).find(a=>a.id===connection&&a.providerSlug===frameSlug);
+ if(!account?.authConfigId||account.authConfigId!==await frameConfig(cp))throw Error('connection');
+ const keys=['FRAME_IO_V4_LIST_ACCOUNTS','FRAME_IO_V4_LIST_PROJECTS'];
+ const binding=sessionBody(user,frameSlug,account,keys[0]);
+ binding.tools[frameSlug].enable=keys;
+ const s=await cp('/tool_router/session',{method:'POST',body:JSON.stringify(binding)});
+ if(!s?.session_id||!id.test(s.session_id))throw Error('session');
+ const route='/tool_router/session/'+s.session_id;
+ async function list(tool_slug,args){
+  const r=await cp(route+'/execute',{method:'POST',body:JSON.stringify({tool_slug,account:account.id,arguments:{page_size:5,include_total_count:true,...args}})});
+  assertConfirmed(r);
+  if(r.result_type!=='completed')throw Error('incomplete');
+  const page=locate(assertConfirmed(r.data),o=>Array.isArray(o.items)||o.total_count===0);
+  if(!page)throw Error('response');
+  return page;
+ }
+ try{
+  const accounts=await list(keys[0],{});
+  const first=accounts.items?.[0];
+  if(!first&&accounts.total_count===0)return {accounts:0};
+  if(!first||!id.test(first.id||''))throw Error('account');
+  const projects=await list(keys[1],{account_id:first.id});
+  const items=projects.items||[];
+  if(items.some(p=>typeof p?.name!=='string'||!p.id))throw Error('projects');
+  return {account:String(first.display_name||'Frame.io').slice(0,100),projects:items.slice(0,5).map(p=>p.name.slice(0,120)),total:Number.isSafeInteger(projects.total_count)?projects.total_count:null};
+ }finally{try{await cp(route,{method:'DELETE'})}catch{}}
+}

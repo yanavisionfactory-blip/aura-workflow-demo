@@ -30,7 +30,7 @@ import {appEntry,normalizeAction,actionPayload,configuredProps,safeResult,safeVa
 import {scanRegistry,buildSearchIndex,verifySearchCoverage,auditCSV} from './catalog-audit.mjs';
 import {discoverNango,executeNango,nangoPayload,getNangoCatalogAction} from './nango-tools.mjs';
 import {scanNango,reconcile} from './nango-audit.mjs';
-import {frameRoute,frameConfig,studioRoute,scanComposio,reconcileComposio,composioAccounts,openComposio,openExactComposioLink,fixedCanvaMcpTool,completeComposio,discoverComposio,executeComposio,composioPayload,providerFailure,isSpreadsheetRead,spreadsheetContentIntent,matchingSpreadsheetValueAction,spreadsheetHandoff,spreadsheetBroadRead,readGroundedSpreadsheet,fixedDocsTool,fixedDriveSearch,fixedDriveFolderList,fixedDrivePdfSession,isWorkbookCreate,workbookReceipt,workbookSpec,confirmWorkbookCreate,workbookMetadataIntent,confirmWorkbookMetadata,isWorkbookValuesWrite,workbookValueSpec,confirmWorkbookValues} from './composio.mjs';
+import {testFrameConnection,frameRoute,frameConfig,studioRoute,scanComposio,reconcileComposio,composioAccounts,openComposio,openExactComposioLink,fixedCanvaMcpTool,completeComposio,discoverComposio,executeComposio,composioPayload,providerFailure,isSpreadsheetRead,spreadsheetContentIntent,matchingSpreadsheetValueAction,spreadsheetHandoff,spreadsheetBroadRead,readGroundedSpreadsheet,fixedDocsTool,fixedDriveSearch,fixedDriveFolderList,fixedDrivePdfSession,isWorkbookCreate,workbookReceipt,workbookSpec,confirmWorkbookCreate,workbookMetadataIntent,confirmWorkbookMetadata,isWorkbookValuesWrite,workbookValueSpec,confirmWorkbookValues} from './composio.mjs';
 import {randomToken,hashValue,same,authorizationUrl,exchangeGoogleCode} from './auth.mjs';
 const dir=path.dirname(fileURLToPath(import.meta.url));
 const env=process.env;
@@ -2011,6 +2011,14 @@ const server=http.createServer(async(req,res)=>{
    if(b.action==='disconnect'){ai.disconnect(s.id,slug);return json(res,200,{accounts:ai.accounts(s.id),disconnected:true})}
    if(b.action!=='connect')throw Error('Choose a valid AI account action.');reserveConnect(enduser(s));
    const checked=await ai.connect(s.id,slug,b.apiKey);return json(res,200,{...checked,accounts:ai.accounts(s.id)});
+  }
+  if(p==='/api/connect/frame-test'&&m==='POST'){
+   if(!session.authenticated||!cpReady||req.headers.origin!==origin)return json(res,403,{error:'Sign in to Studio first.'});
+   const b=await reqBody(req);
+   if(!validSlug(b.connection))return json(res,400,{error:'Select a connected Frame.io account.'});
+   reserveConnect(enduser(s));
+   try{return json(res,200,await testFrameConnection(cp,enduser(s),b.connection))}
+   catch(err){return json(res,422,{error:'Frame.io could not confirm project access. '+(Number(err.providerStatus)||'')+' Check the Adobe account and Frame.io V4 permissions.'})}
   }
   if(p==='/api/connect/complete'&&m==='POST'){
    if(!session.authenticated)return json(res,401,{error:'Sign in to the same AURA account to finish the connection.'});
