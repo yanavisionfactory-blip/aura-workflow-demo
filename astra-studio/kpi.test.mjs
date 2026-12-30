@@ -54,3 +54,16 @@ test('One approved private Sheets create, correct account and independent readba
  id=prepare();review=await act('review');clock+=1800001;await assert.rejects(approve());assert.equal(writes,1);
  id=prepare();review=await act('review');broken=true;assert.match((await approve()).status,/manually/);await approve();assert.equal(writes,2);
 });
+test('Review links survive Clerk sign-in without forwarding tracking arguments',async()=>{
+ const vm=await import('node:vm');
+ const html=fs.readFileSync(new URL('index.html',import.meta.url),'utf8');
+ const src=html.slice(html.indexOf(' const kpi=q.get('),html.indexOf(' const ticket=q.get('));
+ const pending=new Map(),key='a'.repeat(32);
+ const ctx={URLSearchParams,location:{search:'?kpi='+key+'&utm_source=chatgpt.com'},state:{user:null},render(){},sessionStorage:{
+  getItem:k=>pending.get(k),setItem:(k,v)=>pending.set(k,v),removeItem:k=>pending.delete(k)
+ }};
+ const run=()=>vm.runInNewContext('(async()=>{const q=new URLSearchParams(location.search);'+src+'})()',ctx);
+ await run();assert.equal(pending.get('studioReview'),'?kpi='+key);
+ ctx.state.user={};ctx.location.search='';let next;ctx.location.replace=x=>next=x;
+ await run();assert.equal(next,'/?kpi='+key);assert.equal(pending.size,0);
+});

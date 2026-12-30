@@ -1028,7 +1028,7 @@ initializeAuth().catch(err=>{if(!clerkClient?.user&&!clerkClient?.session)throw 
  const q=new URLSearchParams(location.search);
  const kpi=q.get('kpi'),planId=q.get('review_plan');
  if(kpi&&/^[-\w]{32}$/.test(kpi)||planId&&/^[-\w]{1,100}$/.test(planId)){
-  if(!state.user){sessionStorage.setItem('studioReview',location.search);demoEnabled=false;view='account';render();return}
+  if(!state.user){sessionStorage.setItem('studioReview','?'+new URLSearchParams(kpi?{kpi}:{review_plan:planId}));demoEnabled=false;view='account';render();return}
   sessionStorage.removeItem('studioReview');
   if(kpi)return reviewKpi(kpi);
   const saved=state.runs.find(r=>r.id===planId&&r.status==='plan');
