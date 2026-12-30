@@ -848,7 +848,7 @@ async function refreshAssistants(){
 }
 window.addEventListener?.('focus',()=>{if(!overlay.firstChild)refreshAssistants()});
 async function reviewKpi(id,action='review',fields={}){
- app.innerHTML='<section class="panel kpi-review"><p class="subtle">GOOGLE SHEETS &nbsp; / &nbsp; KPI COMPARISON</p><div id="kpi-review" aria-live="polite">'+(action==='approve'?'Creating and verifying your spreadsheet…':'Checking request…')+'</div></section>';
+ app.innerHTML='<section class="panel kpi-review"><p class="subtle">GOOGLE SHEETS &nbsp; / &nbsp; KPI COMPARISON</p><div id="kpi-review" aria-live="polite">'+(action==='approve'?'Checking and applying your approved changes…':'Checking request…')+'</div></section>';
  const box=$('#kpi-review');
  try{
   const d=await api('/assistants',{action:'kpi',decision:{id,action,...fields}});
@@ -856,6 +856,15 @@ async function reviewKpi(id,action='review',fields={}){
   if(d.status==='choose'){
    box.innerHTML='<h2>Choose your Google Sheets connection</h2><div class="action-row">'+d.accounts.map((x,i)=>'<button class="secondary" id="sheets-'+i+'">Connection · '+e(x.suffix)+'</button>').join('')+'</div>';
    d.accounts.forEach((x,i)=>handle('sheets-'+i,()=>reviewKpi(id,'review',{selection:x.key})));return;
+  }
+  if(d.status==='estimate'){
+   const [a,b,c,rate,target,count]=d.inputs;
+   box.innerHTML='<h2>Review estimates for the existing dashboard</h2><p><a href="'+e(d.link)+'" target="_blank" rel="noopener noreferrer">'+e(d.title)+'</a></p>'+
+    '<p>'+e(d.labels.map((label,i)=>label+' $'+[a,b,c][i]).join(' · '))+'</p><p>'+e(count)+' sessions per brand, one unit per order, '+(rate*100).toFixed(2)+'% conversion and '+(target*100).toFixed(2)+'% proposed target. See sources in rows 25–29.</p>'+
+    '<p>Fill only the blank Dashboard!A15:H19 with scenario formulas. Actuals stay unchanged. No new file or AI charges.</p><div class="action-row"><button id="kpi-cancel">Cancel</button><button class="primary" id="kpi-update">Approve estimates</button></div>';
+   handle('kpi-cancel',()=>reviewKpi(id,'cancel'));
+   handle('kpi-update',()=>reviewKpi(id,'approve',{nonce:d.nonce}));
+   return;
   }
   if(d.status!=='review'){
    box.innerHTML='<h2>'+e(d.status==='Verified'?'Spreadsheet created and verified':d.status)+'</h2><p>'+e(d.title||'')+'</p><div class="action-row">'+(d.link?'<a class="primary" href="'+e(d.link)+'" target="_blank" rel="noopener noreferrer">Open Google Sheets ↗</a>':'')+'<a class="secondary" href="/?view=market">Connections</a></div>';return;

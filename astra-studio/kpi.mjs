@@ -1,11 +1,11 @@
 import {randomBytes,createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import {composioAccounts,fixedSheetCreate,findDashboard,kpiKey,sheetIssue} from './composio.mjs';
+import {composioAccounts,fixedSheetCreate,findDashboard,writeScenario,kpiKey,sheetIssue} from './composio.mjs';
 
 export const definition={
  name:'studio_prepare_kpi',
- description:'Prepare a Google Sheets KPI comparison workflow. Return reviewUrl to the user for approval in Studio. No file is created until they approve. Use a YYYY-MM period and two competitor domains. Do not invent actuals.',
+ description:'Prepare a Google Sheets KPI comparison. On existing AURA dashboards use the user-authorized Sheets connector for verified actuals and cited research in A25:D29 (name, numeric value, basis, source URL: three prices in brand order, conversion and target rates as fractions), B30 sessions. Never overwrite user entries. Studio can populate an empty A15:H19 scenario after review. Return reviewUrl to the user for approval in Studio. No file is created until they approve. Use a YYYY-MM period and two competitor domains. Do not invent actuals.',
  inputSchema:{type:'object',additionalProperties:false,required:['business','product','period','competitors'],properties:{
   business:{type:'string',maxLength:55},product:{type:'string',maxLength:70},period:{type:'string',pattern:'^[0-9]{4}-[0-9]{2}$'},
   competitors:{type:'array',minItems:2,maxItems:2,items:{type:'string',maxLength:70}}
@@ -97,7 +97,26 @@ export function kpiWorkflow({data,origin,cp,user,now=Date.now}){
    return {status:e.message==='mismatch'?'Similar spreadsheet found. Creation blocked because its contents differ.':'Could not verify existing spreadsheets ('+sheetIssue(e)+'). Creation blocked.'};
   }
   if(!valid()||(!review&&!approved()))throw Error();
-  if(existing){pending.delete(id);record(file,existing);return existing}
+  if(existing?.plan){
+   const {plan,...summary}=existing;
+   const binding=hash([account,t.payload,plan]);
+   if(review){
+    t.account=account.id;t.nonce=random();t.binding=hash([account,t.payload]);t.update=binding;
+    return {...summary,status:'estimate',labels:plan.labels,inputs:plan.inputs,nonce:t.nonce};
+   }
+   if(t.update!==binding)throw Error();
+   pending.delete(id);
+   const result={...summary,status:'Update pending. Check this sheet before retrying.'};
+   fs.writeFileSync(file,JSON.stringify(result),{mode:0o600,flag:'wx'});
+   try{
+    await writeScenario(cp,user(s),account,plan.sid,plan.rows,()=>authorized(t)&&now()<t.until);
+    result.status='Scenario formulas and estimates verified. Actuals unchanged. No new file created.';
+   }catch(e){result.status='Could not confirm scenario ('+sheetIssue(e)+'). Check the existing sheet.'}
+   record(file,result);return result;
+  }
+  if(existing){delete existing.plan;pending.delete(id);record(file,existing);return existing}
+  if(!review&&t.update)throw Error();
+  delete t.update;
   if(fs.existsSync(lock))return {status:'Already requested. Another creation is blocked. Check Google Sheets.'};
   if(review){
    t.account=account.id;t.nonce=random();t.binding=hash([account,t.payload]);
@@ -112,7 +131,7 @@ export function kpiWorkflow({data,origin,cp,user,now=Date.now}){
    const sheetId=await fixedSheetCreate(cp,user(s),account,t.payload,()=>authorized(t)&&now()<t.until,sheetId=>{
     result.link='https://docs.google.com/spreadsheets/d/'+sheetId+'/edit';result.status='Created. Verification pending.';record(file,result);
    });
-   result.status='Verified';result.link='https://docs.google.com/spreadsheets/d/'+sheetId+'/edit';
+   result.status='Template verified. No measured KPIs yet.';result.link='https://docs.google.com/spreadsheets/d/'+sheetId+'/edit';
   }catch(err){
    if(err.message==='preflight'){
     fs.unlinkSync(lock);
@@ -123,7 +142,7 @@ export function kpiWorkflow({data,origin,cp,user,now=Date.now}){
     result.status='Missing Sheets receipt ('+sheetIssue(err)+'). Repeat creation blocked.';
     try{
      const found=await findDashboard(cp,user(s),account,t.info);
-     if(found&&authorized(t))Object.assign(result,found,{status:'Dashboard found and verified after a missing receipt. No retry sent.'});
+     if(found&&authorized(t))Object.assign(result,{title:found.title,link:found.link},{status:'Dashboard found and verified after a missing receipt. No retry sent.'});
     }catch{}
    }
   }

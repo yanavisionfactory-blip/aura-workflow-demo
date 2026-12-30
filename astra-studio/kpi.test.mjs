@@ -57,8 +57,8 @@ test('One approved private Sheets create, correct account and independent readba
  assert.equal(writes,0);review=await act('review');
  const approve=()=>act('approve',review.nonce);
  const results=await Promise.allSettled([approve(),approve()]);
- assert.equal(results.filter(x=>x.value?.status==='Verified').length,1);
- assert.equal((await approve()).status,'Verified');assert.equal(writes,1);assert.equal(reads,1);
+ assert.equal(results.filter(x=>x.value?.status==='Template verified. No measured KPIs yet.').length,1);
+ assert.equal((await approve()).status,'Template verified. No measured KPIs yet.');assert.equal(writes,1);assert.equal(reads,1);
  id=prepare();assert.match((await act('review')).status,/blocked/);account='ca_new';review=await act('review');await act('cancel');await assert.rejects(approve());
  id=prepare();review=await act('review');clock+=1800001;await assert.rejects(approve());assert.equal(writes,1);
  id=prepare();review=await act('review');broken=true;assert.match((await approve()).status,/manually/);await approve();assert.equal(writes,2);
@@ -109,4 +109,50 @@ test('Fresh ChatGPT reviews reuse a verified dashboard, including after a lost r
  fail=false;visible=true;
  for(let i=0;i<2;i++)assert.ok((await fresh()()).link.includes(sid));
  assert.equal(writes,1);
+});
+import {inspect,scenario,marker} from './scenario.mjs';
+test('Model only an empty block with sourced assumptions and independently verify calculations',()=>{
+ const rows=Array.from({length:30},()=>[]);
+ rows[23]=[marker];
+ [70,69,41.99,.023,.026,1000].forEach((n,i)=>rows[24+i]=['label',n,'source','https://example.org']);
+ assert.ok(inspect(rows).ready);
+ rows[14]=['manual value'];assert.ok(!inspect(rows).ready);
+ rows.splice(14,5,...scenario());
+ assert.equal(inspect(rows).verified,false);
+ const values=structuredClone(rows);
+ [1610,1587,965.77,1820].forEach((n,i)=>values[15+i]=['',0,0,0,i===3?26:23,i===3?26:23,n]);
+ assert.ok(inspect(rows,values).verified);
+ values[16][6]=0;assert.ok(!inspect(rows,values).verified);
+});
+test('Scenario approval pins the exact file, inputs and empty range, then verifies once',async t=>{
+ const data=fs.mkdtempSync(path.join(os.tmpdir(),'studio-kpi-'));t.after(()=>fs.rmSync(data,{recursive:true,force:true}));
+ const u={id:'u',user:{sub:'u'}},g={owner:'u',subject:'u',provider:'chatgpt'};
+ const rows=Array.from({length:30},()=>[]),sid='sheet_123456789';
+ rows[0]=['Plantea Skin Nourishing Serum September 2026'];
+ rows[3]=['Category','KPI','Unit','Target','Actual','','Dermalogica','BskincareTX'];rows[4]=['Sales','Revenue'];
+ rows[23]=[marker];
+ [70,69,41.99,.023,.026,1000].forEach((n,i)=>rows[24+i]=['label',n,'source','https://example.org']);
+ let count=0;
+ const cp=async(route,o)=>{
+  if(route.startsWith('/connected_accounts?'))return {items:[{id:'ca_a',toolkit:{slug:'googlesheets'},status:'ACTIVE',user_id:'u'}]};
+  if(o.method==='DELETE')return {};
+  if(route==='/tool_router/session')return {session_id:'s_abc'};
+  const {tool_slug,arguments:a}=JSON.parse(o.body);
+  const ok=data=>({result_type:'completed',data});
+  if(tool_slug==='GOOGLESHEETS_SEARCH_SPREADSHEETS')return ok({total_found:1,spreadsheets:[{id:sid,name:build(input).info.title}]});
+  assert.equal(a.spreadsheet_id,sid);
+  if(tool_slug==='GOOGLESHEETS_VALUES_GET'){
+   const values=structuredClone(rows);
+   if(a.value_render_option==='UNFORMATTED_VALUE')[1610,1587,965.77,1820].forEach((n,i)=>values[15+i]=['',0,0,0,i===3?26:23,i===3?26:23,n]);
+   return ok({values});
+  }
+  assert.equal(tool_slug,'GOOGLESHEETS_VALUES_UPDATE');assert.equal(a.range,'Dashboard!A15:H19');
+  count++;rows.splice(14,5,...a.values);return ok({success:true});
+ };
+ const flow=kpiWorkflow({data,origin:'https://example.org',cp,user:s=>s.id});
+ const id=new URL(flow.prepare(u,g,input).reviewUrl).searchParams.get('kpi');
+ const act=nonce=>flow.decide(u,{id,action:nonce?'approve':'review',nonce},()=>true);
+ const r=await act();assert.equal(r.status,'estimate');
+ rows[24][1]=71;await assert.rejects(act(r.nonce));assert.equal(count,0);rows[24][1]=70;
+ assert.match((await act(r.nonce)).status,/estimates verified/);await act(r.nonce);assert.equal(count,1);
 });

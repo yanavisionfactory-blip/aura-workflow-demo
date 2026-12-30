@@ -610,7 +610,9 @@ export async function fixedSheetCreate(cp,user,account,payload,authorized,receip
   const properties={sheetId,title:'Dashboard',gridProperties:{frozenRowCount:4,hideGridlines:true}};
   await run('UPDATE_SHEET_PROPERTIES',{spreadsheetId:sid,updateSheetProperties:{properties,fields:'title,gridProperties.frozenRowCount,gridProperties.hideGridlines'}});
   const values=tab.data[0].rowData.map(r=>r.values.map(c=>c.userEnteredValue?.stringValue??c.userEnteredValue?.formulaValue??''));
-  const target={spreadsheet_id:sid,range:'Dashboard!A1:H13'};
+  while(values.length<23)values.push(['']);
+  values.push(...inputs);
+  const target={spreadsheet_id:sid,range:'Dashboard!A1:H30'};
   await run('VALUES_UPDATE',{...target,values,value_input_option:'USER_ENTERED'});
   const read=await run('VALUES_GET',{...target,value_render_option:'FORMULA'});
   const actual=locate(read,o=>Array.isArray(o.values))?.values;
@@ -655,12 +657,42 @@ export async function findDashboard(cp,user,account,info){
  if(!matches.length)return null;
  matches.sort((a,b)=>Number(b.name===info.title)-Number(a.name===info.title)||String(b.createdTime).localeCompare(String(a.createdTime)));
  const f=matches[0];
- const values=await sheetRead(cp,user,account,'GOOGLESHEETS_VALUES_GET',{spreadsheet_id:f.id,range:'Dashboard!A1:H5'});
- const rows=locate(values,o=>Array.isArray(o.values))?.values;
+ const {rows,result}=await scenarioState(cp,user,account,f.id);
  const top=kpiKey(rows?.slice(0,3).flat().join(' ')||'');
  const header=(rows?.[3]||[]).map(v=>kpiKey(String(v)));
  if(![info.business,info.product,...info.month.split(' ')].every(x=>top.includes(kpiKey(x)))||
  !header[3]?.includes('target')||!header[4]?.includes('actual')||!rows?.[4]?.[1]||
  !info.competitors.every(d=>header.slice(6,8).some(v=>v.includes(kpiKey(d.replace(/^www\./i,'').split('.')[0])))))throw Error('mismatch');
- return {title:f.name,link:'https://docs.google.com/spreadsheets/d/'+f.id+'/edit',status:'Existing dashboard verified. No new file created.'};
+ const status=result.verified?'Scenario verified.':result.verified===false?'Scenario needs review.':'Existing template found.';
+ return {title:f.name,link:'https://docs.google.com/spreadsheets/d/'+f.id+'/edit',status:status+' '+result.actuals+' measured business KPIs. No new file created.',plan:result.ready?{sid:f.id,rows,inputs:result.inputs,labels:result.labels}:null};
+}
+
+import {inspect,scenario,inputs} from './scenario.mjs';
+async function scenarioState(cp,user,account,sid){
+ const get=async value_render_option=>{
+  const raw=await sheetRead(cp,user,account,'GOOGLESHEETS_VALUES_GET',{spreadsheet_id:sid,range:'Dashboard!A1:H30',value_render_option});
+  const rows=locate(raw,o=>Array.isArray(o.values))?.values;
+  if(!rows?.length)throw Error('read');
+  return rows;
+ };
+ const rows=await get('FORMULA');
+ let result=inspect(rows);
+ if(result.verified===false)result=inspect(rows,await get('UNFORMATTED_VALUE'));
+ return {rows,result};
+}
+export async function writeScenario(cp,user,account,sid,expected,authorized){
+ if(!safeSpreadsheetId(sid)||account.providerSlug!=='googlesheets'||account.provider!=='composio')throw Error('account');
+ const key='GOOGLESHEETS_VALUES_UPDATE';
+ const session=await cp('/tool_router/session',{method:'POST',body:JSON.stringify(sessionBody(user,'googlesheets',account,key))});
+ if(!session?.session_id||!id.test(session.session_id))throw Error('session');
+ const route='/tool_router/session/'+session.session_id;
+ try{
+  const check=await scenarioState(cp,user,account,sid);
+  if(!check.result.ready||JSON.stringify(check.rows)!==JSON.stringify(expected)||!authorized())throw Error('changed');
+  const args={spreadsheet_id:sid,range:'Dashboard!A15:H19',value_input_option:'USER_ENTERED',values:scenario()};
+  const r=await cp(route+'/execute',{method:'POST',body:JSON.stringify({tool_slug:key,arguments:args,account:account.id})});
+  assertConfirmed(r);
+  if(r.result_type!=='completed')throw Error('receipt');
+  if(!(await scenarioState(cp,user,account,sid)).result.verified)throw Error('verification');
+ }finally{try{await cp(route,{method:'DELETE'})}catch{}}
 }
