@@ -26,16 +26,24 @@ test('One approved private Sheets create, correct account and independent readba
   if(route==='/tool_router/session'){
    assert.equal(b.user_id,'u');assert.equal(b.instant,false);assert.deepEqual(b.connected_accounts,{googlesheets:[account]});return {session_id:'s_abc'};
   }
-  if(route.endsWith('/execute'))return {result_type:'completed',data:{spreadsheets:[],total_found:0}};
-  assert.equal(route,'/tool_router/session/s_abc/proxy_execute');
-  assert.equal(b.toolkit_slug,'googlesheets');
-  if(b.method==='POST'){
-   assert.equal(b.endpoint,'https://sheets.googleapis.com/v4/spreadsheets');writes++;
-   assert.deepEqual(b.body,build(input).payload);
-   return {data:{spreadsheetId:sid}};
+  assert.equal(route,'/tool_router/session/s_abc/execute');
+  assert.equal(b.account,account);
+  const ok=data=>({result_type:'completed',data});
+  const args=b.arguments,doc=build(input).payload;
+  if(b.tool_slug==='GOOGLESHEETS_SEARCH_SPREADSHEETS')return ok({spreadsheets:[],total_found:0});
+  if(b.tool_slug==='GOOGLESHEETS_CREATE_GOOGLE_SHEET1'){
+   writes++;assert.deepEqual(args,{title:doc.properties.title});
+   return ok({data:{spreadsheetId:sid,properties:doc.properties,sheets:[{properties:{sheetId:0}}]}});
   }
-  reads++;assert.equal(b.method,'GET');assert.ok(b.endpoint.includes(sid));
-  return {data:{spreadsheetId:sid,...(broken?{}:build(input).payload)}};
+  assert.equal(args.spreadsheet_id??args.spreadsheetId,sid);
+  if(b.tool_slug==='GOOGLESHEETS_VALUES_UPDATE'){
+   assert.match(args.values[4][5],/^=IF/);cp.grid=args.values;
+  }
+  if(b.tool_slug==='GOOGLESHEETS_VALUES_GET'){
+   reads++;assert.equal(args.value_render_option,'FORMULA');
+   return ok({values:broken?[]:cp.grid});
+  }
+  return ok({success:true});
  };
  const flow=kpiWorkflow({data,origin:'https://example.org',cp,user:s=>s.id,now:()=>clock});
  const prepare=()=>new URL(flow.prepare(user,grant,input).reviewUrl).searchParams.get('kpi');
@@ -78,14 +86,15 @@ test('Fresh ChatGPT reviews reuse a verified dashboard, including after a lost r
   if(o.method==='DELETE')return {};
   if(route==='/tool_router/session')return {session_id:'s_abc'};
   const b=JSON.parse(o.body);
-  if(route.endsWith('/execute')){
+  if(b.tool_slug==='GOOGLESHEETS_SEARCH_SPREADSHEETS'){
    if(fail)throw Error();
    return {result_type:'completed',data:{total_found:+visible,spreadsheets:visible?[{name:'Plantea Skin Nourishing Serum KPI Dashboard September 2026',id:sid}]:[]}};
   }
-  if(b.endpoint.endsWith(':getByDataFilter')){
+  if(b.tool_slug==='GOOGLESHEETS_VALUES_GET'){
    const values=[['Plantea Skin Nourishing Serum'],['September 1–30, 2026'],[],['Category','KPI','Unit','Target','Actual','','Dermalogica','BskincareTX'],['Sales','Revenue']];
-   return {data:JSON.stringify({spreadsheetId:sid,sheets:[{data:[{rowData:values.map(r=>({values:r.map(formattedValue=>({formattedValue}))}))}]}]})};
+   return {result_type:'completed',data:{values}};
   }
+  assert.equal(b.tool_slug,'GOOGLESHEETS_CREATE_GOOGLE_SHEET1');
   writes++;throw Error('timeout');
  };
  const fresh=()=>{

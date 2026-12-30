@@ -579,33 +579,49 @@ export async function confirmWorkbookValues({action,account,payload,discover,exe
 // methods, formulas, account credentials or a resource to overwrite.
 export async function fixedSheetCreate(cp,user,account,payload,authorized,receipt){
  if(account.provider!=='composio'||account.providerSlug!=='googlesheets')throw Error('preflight');
- const {tools:omit,...binding}=sessionBody(user,'googlesheets',account,'GOOGLESHEETS_CREATE_GOOGLE_SHEET1');
+ const scope=sessionBody(user,'googlesheets',account,'GOOGLESHEETS_CREATE_GOOGLE_SHEET1');
+ const allowed=scope.tools.googlesheets.enable;
+ allowed.push('GOOGLESHEETS_UPDATE_SHEET_PROPERTIES','GOOGLESHEETS_VALUES_UPDATE','GOOGLESHEETS_VALUES_GET','GOOGLESHEETS_FORMAT_CELL','GOOGLESHEETS_UPDATE_DIMENSION_PROPERTIES');
  let session;
  try{
-  session=await cp('/tool_router/session',{method:'POST',body:JSON.stringify({...binding,proxy_execute:{enable:true}})});
-  if(!session?.session_id||!id.test(session.session_id))throw Error();
+  session=await cp('/tool_router/session',{method:'POST',body:JSON.stringify(scope)});
+  if(!session?.session_id||!id.test(session.session_id)||!authorized())throw Error();
  }catch{throw Error('preflight')}
  const route='/tool_router/session/'+session.session_id;
- const api='https://sheets.googleapis.com/v4/spreadsheets';
- async function request(method,endpoint,body){
-  const r=await cp(route+'/proxy_execute',{method:'POST',timeout:60000,body:JSON.stringify({toolkit_slug:'googlesheets',method,endpoint,body})});
-  return proxyResult(r);
+ async function run(key,args){
+  const tool_slug='GOOGLESHEETS_'+key;
+  if(!allowed.includes(tool_slug)||!authorized())throw Error('authorization');
+  const r=await cp(route+'/execute',{method:'POST',timeout:60000,body:JSON.stringify({tool_slug,arguments:args,account:account.id})});
+  assertConfirmed(r);
+  if(r.result_type!=='completed')throw Error('receipt');
+  return assertConfirmed(r.data);
  }
  try{
-  if(!authorized())throw Error('preflight');
-  const created=await request('POST',api,payload);
-  const sid=workbookReceipt(created);
-  if(typeof sid!=='string'||!/^[-\w]{10,160}$/.test(sid))throw Error('receipt');
+  const title=payload.properties.title;
+  const raw=await run('CREATE_GOOGLE_SHEET1',{title});
+  const sid=workbookReceipt(raw);
+  if(!sid)throw Error('receipt');
   receipt(sid);
-  const actual=await request('GET',api+'/'+sid+'?includeGridData=true&ranges=Dashboard%21A1%3AH13');
-  const grid=actual?.sheets?.[0]?.data?.[0]?.rowData;
-  if(actual?.spreadsheetId!==sid||actual.properties?.title!==payload.properties.title||actual.sheets[0].properties.title!=='Dashboard'||!grid)throw Error('verification');
-  for(const [i,row] of payload.sheets[0].data[0].rowData.entries()){
-   for(const [j,cell] of row.values.entries()){
-    const read=grid[i]?.values?.[j];
-    if(JSON.stringify(read?.userEnteredValue)!==JSON.stringify(cell.userEnteredValue)||read?.effectiveValue?.errorValue)throw Error('verification');
-   }
-  }
+  // Never populate a search hit. Require the exact fresh, single-tab create response.
+  const created=locate(raw,o=>o.spreadsheetId===sid&&o.properties?.title===title&&o.sheets?.length===1);
+  const sheetId=created?.sheets[0]?.properties?.sheetId;
+  if(!Number.isSafeInteger(sheetId)||sheetId<0)throw Error('receipt');
+  const tab=payload.sheets[0];
+  const properties={sheetId,title:'Dashboard',gridProperties:{frozenRowCount:4,hideGridlines:true}};
+  await run('UPDATE_SHEET_PROPERTIES',{spreadsheetId:sid,updateSheetProperties:{properties,fields:'title,gridProperties.frozenRowCount,gridProperties.hideGridlines'}});
+  const values=tab.data[0].rowData.map(r=>r.values.map(c=>c.userEnteredValue?.stringValue??c.userEnteredValue?.formulaValue??''));
+  const target={spreadsheet_id:sid,range:'Dashboard!A1:H13'};
+  await run('VALUES_UPDATE',{...target,values,value_input_option:'USER_ENTERED'});
+  const read=await run('VALUES_GET',{...target,value_render_option:'FORMULA'});
+  const actual=locate(read,o=>Array.isArray(o.values))?.values;
+  if(!actual||values.some((row,i)=>row.some((v,j)=>(actual[i]?.[j]??'')!==v)))throw Error('verification');
+  const format=(range,background_color,text_color,bold=false)=>run('FORMAT_CELL',{spreadsheet_id:sid,sheet_name:'Dashboard',range,background_color,text_color,bold});
+  try{
+   await run('UPDATE_DIMENSION_PROPERTIES',{spreadsheet_id:sid,sheet_id:sheetId,dimension:'COLUMNS',start_index:0,end_index:8,pixel_size:200});
+   await format('A1:H4','#195653','#FFFFFF',true);
+   await format('D5:E11','#E7F4FC','#145B89');
+   await format('G5:H11','#E7F4FC','#145B89');
+  }catch{throw Error('formatting')}
   return sid;
  }finally{try{await cp(route,{method:'DELETE'})}catch{}}
 }
@@ -627,32 +643,6 @@ export function sheetIssue(e){
  const code=String(e.providerCode||'');
  return [Number(e.providerStatus)||'',/^[A-Z0-9_]{3,65}$/.test(code)?code:'',/^[a-z_]{3,30}$/.test(e.failureKind||'')?e.failureKind:''].filter(Boolean).join(' ')||'unexpected response';
 }
-function proxyResult(r){
- const status=Number(r.status_code??r.data?.status_code??r.status??r.data?.status);
- if(status>=400)throw classifyFailure({providerStatus:status,error:r.data});
- assertConfirmed(r);
- let v=r;
- for(let i=0;i<5;i++){
-  if(typeof v==='string'){v=JSON.parse(v);continue}
-  if(!v||v.spreadsheetId||v.spreadsheet_id||v.spreadsheetUrl)break;
-  if(!v.data&&!v.body)break;
-  v=v.data??v.body;
- }
- return assertConfirmed(v);
-}
-async function readDashboard(cp,user,account,sid){
- const {tools:unused,...binding}=sessionBody(user,'googlesheets',account,'GOOGLESHEETS_VALUES_GET');
- const s=await cp('/tool_router/session',{method:'POST',body:JSON.stringify({...binding,proxy_execute:{enable:true}})});
- if(!s?.session_id||!id.test(s.session_id))throw Error('session');
- const route='/tool_router/session/'+s.session_id;
- try{
-  const endpoint='https://sheets.googleapis.com/v4/spreadsheets/'+sid+':getByDataFilter';
-  const body={dataFilters:[{a1Range:'Dashboard!A1:H5'}],includeGridData:true};
-  const doc=proxyResult(await cp(route+'/proxy_execute',{method:'POST',body:JSON.stringify({toolkit_slug:'googlesheets',method:'POST',endpoint,body})}));
-  if(doc.spreadsheetId!==sid)throw Error('read');
-  return doc.sheets[0].data[0].rowData.map(row=>(row.values||[]).map(c=>c.formattedValue||''));
- }finally{try{await cp(route,{method:'DELETE'})}catch{}}
-}
 export async function findDashboard(cp,user,account,info){
  const raw=await sheetRead(cp,user,account,'GOOGLESHEETS_SEARCH_SPREADSHEETS',{query:info.business.trim().split(/\s+/)[0],search_type:'name',max_results:100,include_trashed:false,include_shared_drives:false,order_by:'createdTime desc'});
  const list=locate(raw,o=>Array.isArray(o.spreadsheets));
@@ -665,17 +655,12 @@ export async function findDashboard(cp,user,account,info){
  if(!matches.length)return null;
  matches.sort((a,b)=>Number(b.name===info.title)-Number(a.name===info.title)||String(b.createdTime).localeCompare(String(a.createdTime)));
  const f=matches[0];
- let rows,note='';
- try{rows=await readDashboard(cp,user,account,f.id)}
- catch(e){
-  note=' Sheets proxy check failed ('+sheetIssue(e)+'). Verified via the Sheets connector.';
-  const values=await sheetRead(cp,user,account,'GOOGLESHEETS_VALUES_GET',{spreadsheet_id:f.id,range:'Dashboard!A1:H5'});
-  rows=locate(values,o=>Array.isArray(o.values))?.values;
- }
+ const values=await sheetRead(cp,user,account,'GOOGLESHEETS_VALUES_GET',{spreadsheet_id:f.id,range:'Dashboard!A1:H5'});
+ const rows=locate(values,o=>Array.isArray(o.values))?.values;
  const top=kpiKey(rows?.slice(0,3).flat().join(' ')||'');
  const header=(rows?.[3]||[]).map(v=>kpiKey(String(v)));
  if(![info.business,info.product,...info.month.split(' ')].every(x=>top.includes(kpiKey(x)))||
  !header[3]?.includes('target')||!header[4]?.includes('actual')||!rows?.[4]?.[1]||
  !info.competitors.every(d=>header.slice(6,8).some(v=>v.includes(kpiKey(d.replace(/^www\./i,'').split('.')[0])))))throw Error('mismatch');
- return {title:f.name,link:'https://docs.google.com/spreadsheets/d/'+f.id+'/edit',status:'Existing dashboard verified. No new file created.'+note};
+ return {title:f.name,link:'https://docs.google.com/spreadsheets/d/'+f.id+'/edit',status:'Existing dashboard verified. No new file created.'};
 }

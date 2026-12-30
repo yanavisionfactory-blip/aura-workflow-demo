@@ -117,7 +117,8 @@ export function kpiWorkflow({data,origin,cp,user,now=Date.now}){
    if(err.message==='preflight'){
     fs.unlinkSync(lock);
     result.status='No file created. Check the Google Sheets connection and prepare a new comparison.';
-   }else if(result.link)result.status='Created. Check the sheet manually because verification did not finish.';
+   }else if(err.message==='formatting')result.status='Dashboard values and formulas verified. Some formatting could not be applied.';
+   else if(result.link)result.status='Spreadsheet created. Setup incomplete ('+sheetIssue(err)+'). Check the file manually.';
    else {
     result.status='Missing Sheets receipt ('+sheetIssue(err)+'). Repeat creation blocked.';
     try{
