@@ -1,7 +1,7 @@
 import {randomBytes,createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import {composioAccounts,fixedSheetCreate} from './composio.mjs';
+import {composioAccounts,fixedSheetCreate,findDashboard,kpiKey,sheetIssue} from './composio.mjs';
 
 export const definition={
  name:'studio_prepare_kpi',
@@ -85,17 +85,28 @@ export function kpiWorkflow({data,origin,cp,user,now=Date.now}){
   const accounts=(await composioAccounts(cp,user(s))).filter(a=>a.providerSlug==='googlesheets');
   if(!valid())throw Error();
   if(!accounts.length)return {status:'Connect Google Sheets in Connections, then reopen this review link.'};
-  const account=accounts.find(a=>a.id===t.account);
-  if(action==='review'){
-   const chosen=accounts.length===1?accounts[0]:accounts.find(a=>hash(a.id)===b.selection);
-   if(!chosen)return {status:'choose',accounts:accounts.map(a=>({key:hash(a.id),suffix:a.id.slice(-6)}))};
-   t.account=chosen.id;t.nonce=random();t.binding=hash([chosen,t.payload]);
-   return {status:'review',...t.info,metrics,provider:t.provider,account:chosen.id.slice(-6),nonce:t.nonce};
+  const review=action==='review';
+  const account=review?(accounts.length===1?accounts[0]:accounts.find(a=>hash(a.id)===b.selection)):accounts.find(a=>a.id===t.account);
+  if(review&&!account)return {status:'choose',accounts:accounts.map(a=>({key:hash(a.id),suffix:a.id.slice(-6)}))};
+  const approved=()=>action==='approve'&&account&&t.nonce&&b.nonce===t.nonce&&hash([account,t.payload])===t.binding;
+  if(!review&&!approved())throw Error();
+  const lock=path.join(data,'kpi-intent-'+hash([s.id,account.id,kpiKey(t.info.title)])+'.json');
+  let existing;
+  try{existing=await findDashboard(cp,user(s),account,t.info)}
+  catch(e){
+   return {status:e.message==='mismatch'?'Similar spreadsheet found. Creation blocked because its contents differ.':'Could not verify existing spreadsheets ('+sheetIssue(e)+'). Creation blocked.'};
   }
-  if(action!=='approve'||!account||!t.nonce||b.nonce!==t.nonce||hash([account,t.payload])!==t.binding)throw Error();
-  // No await between consumption and durable dispatch marker. Never replay an ambiguous create.
+  if(!valid()||(!review&&!approved()))throw Error();
+  if(existing){pending.delete(id);record(file,existing);return existing}
+  if(fs.existsSync(lock))return {status:'Already requested. Another creation is blocked. Check Google Sheets.'};
+  if(review){
+   t.account=account.id;t.nonce=random();t.binding=hash([account,t.payload]);
+   return {status:'review',...t.info,metrics,provider:t.provider,account:account.id.slice(-6),nonce:t.nonce};
+  }
+  // Reserve the same dashboard across links, concurrent requests and restarts.
   pending.delete(id);
   const result={title:t.info.title,status:'Creation requested. Check Google Sheets before trying again.'};
+  fs.writeFileSync(lock,JSON.stringify({id:hash(id)}),{mode:0o600,flag:'wx'});
   fs.writeFileSync(file,JSON.stringify(result),{mode:0o600,flag:'wx'});
   try{
    const sheetId=await fixedSheetCreate(cp,user(s),account,t.payload,()=>authorized(t)&&now()<t.until,sheetId=>{
@@ -104,9 +115,16 @@ export function kpiWorkflow({data,origin,cp,user,now=Date.now}){
    result.status='Verified';result.link='https://docs.google.com/spreadsheets/d/'+sheetId+'/edit';
   }catch(err){
    if(err.message==='preflight'){
+    fs.unlinkSync(lock);
     result.status='No file created. Check the Google Sheets connection and prepare a new comparison.';
    }else if(result.link)result.status='Created. Check the sheet manually because verification did not finish.';
-   else result.status='Creation unconfirmed. Check Google Sheets before retrying.';
+   else {
+    result.status='Missing Sheets receipt ('+sheetIssue(err)+'). Repeat creation blocked.';
+    try{
+     const found=await findDashboard(cp,user(s),account,t.info);
+     if(found&&authorized(t))Object.assign(result,found,{status:'Dashboard found and verified after a missing receipt. No retry sent.'});
+    }catch{}
+   }
   }
   record(file,result);return result;
  }

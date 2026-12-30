@@ -26,6 +26,7 @@ test('One approved private Sheets create, correct account and independent readba
   if(route==='/tool_router/session'){
    assert.equal(b.user_id,'u');assert.equal(b.instant,false);assert.deepEqual(b.connected_accounts,{googlesheets:[account]});return {session_id:'s_abc'};
   }
+  if(route.endsWith('/execute'))return {result_type:'completed',data:{spreadsheets:[],total_found:0}};
   assert.equal(route,'/tool_router/session/s_abc/proxy_execute');
   assert.equal(b.toolkit_slug,'googlesheets');
   if(b.method==='POST'){
@@ -50,7 +51,7 @@ test('One approved private Sheets create, correct account and independent readba
  const results=await Promise.allSettled([approve(),approve()]);
  assert.equal(results.filter(x=>x.value?.status==='Verified').length,1);
  assert.equal((await approve()).status,'Verified');assert.equal(writes,1);assert.equal(reads,1);
- id=prepare();review=await act('review');await act('cancel');await assert.rejects(approve());
+ id=prepare();assert.match((await act('review')).status,/blocked/);account='ca_new';review=await act('review');await act('cancel');await assert.rejects(approve());
  id=prepare();review=await act('review');clock+=1800001;await assert.rejects(approve());assert.equal(writes,1);
  id=prepare();review=await act('review');broken=true;assert.match((await approve()).status,/manually/);await approve();assert.equal(writes,2);
 });
@@ -66,4 +67,37 @@ test('Review links survive Clerk sign-in without forwarding tracking arguments',
  await run();assert.equal(pending.get('studioReview'),'?kpi='+key);
  ctx.state.user={};ctx.location.search='';let next;ctx.location.replace=x=>next=x;
  await run();assert.equal(next,'/?kpi='+key);assert.equal(pending.size,0);
+});
+test('Fresh ChatGPT reviews reuse a verified dashboard, including after a lost receipt',async t=>{
+ const data=fs.mkdtempSync(path.join(os.tmpdir(),'studio-kpi-'));t.after(()=>fs.rmSync(data,{recursive:true,force:true}));
+ const u={id:'u',user:{sub:'u'}},g={owner:'u',subject:'u',provider:'chatgpt'};
+ let visible=false,writes=0,fail=false;
+ const sid='sheet_123456789';
+ const cp=async(route,o)=>{
+  if(route.startsWith('/connected_accounts?'))return {items:[{id:'ca_a',toolkit:{slug:'googlesheets'},status:'ACTIVE',user_id:'u'}]};
+  if(o.method==='DELETE')return {};
+  if(route==='/tool_router/session')return {session_id:'s_abc'};
+  const b=JSON.parse(o.body);
+  if(route.endsWith('/execute')){
+   if(fail)throw Error();
+   return {result_type:'completed',data:{total_found:+visible,spreadsheets:visible?[{name:'Plantea Skin Nourishing Serum KPI Dashboard September 2026',id:sid}]:[]}};
+  }
+  if(b.endpoint.endsWith(':getByDataFilter')){
+   const values=[['Plantea Skin Nourishing Serum'],['September 1–30, 2026'],[],['Category','KPI','Unit','Target','Actual','','Dermalogica','BskincareTX'],['Sales','Revenue']];
+   return {data:JSON.stringify({spreadsheetId:sid,sheets:[{data:[{rowData:values.map(r=>({values:r.map(formattedValue=>({formattedValue}))}))}]}]})};
+  }
+  writes++;throw Error('timeout');
+ };
+ const fresh=()=>{
+  const f=kpiWorkflow({data,origin:'https://example.org',cp,user:s=>s.id});
+  const id=new URL(f.prepare(u,g,input).reviewUrl).searchParams.get('kpi');
+  return (nonce)=>f.decide(u,{id,action:nonce?'approve':'review',nonce},()=>true);
+ };
+ const a=fresh(),b=fresh(),x=await a(),y=await b();
+ await Promise.all([a(x.nonce),b(y.nonce)]);
+ assert.equal(writes,1);assert.match((await fresh()()).status,/blocked/);
+ fail=true;assert.match((await fresh()()).status,/blocked/);
+ fail=false;visible=true;
+ for(let i=0;i<2;i++)assert.ok((await fresh()()).link.includes(sid));
+ assert.equal(writes,1);
 });

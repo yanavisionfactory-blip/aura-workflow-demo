@@ -589,14 +589,12 @@ export async function fixedSheetCreate(cp,user,account,payload,authorized,receip
  const api='https://sheets.googleapis.com/v4/spreadsheets';
  async function request(method,endpoint,body){
   const r=await cp(route+'/proxy_execute',{method:'POST',timeout:60000,body:JSON.stringify({toolkit_slug:'googlesheets',method,endpoint,body})});
-  assertConfirmed(r);
-  if(Number(r.status??r.status_code??r.data?.status_code)>=400)throw Error('provider');
-  return r.data?.data??r.data??r;
+  return proxyResult(r);
  }
  try{
   if(!authorized())throw Error('preflight');
   const created=await request('POST',api,payload);
-  const sid=created?.spreadsheetId;
+  const sid=workbookReceipt(created);
   if(typeof sid!=='string'||!/^[-\w]{10,160}$/.test(sid))throw Error('receipt');
   receipt(sid);
   const actual=await request('GET',api+'/'+sid+'?includeGridData=true&ranges=Dashboard%21A1%3AH13');
@@ -610,4 +608,74 @@ export async function fixedSheetCreate(cp,user,account,payload,authorized,receip
   }
   return sid;
  }finally{try{await cp(route,{method:'DELETE'})}catch{}}
+}
+
+async function sheetRead(cp,user,account,key,args){
+ if(account.provider!=='composio'||account.providerSlug!=='googlesheets'||!['GOOGLESHEETS_SEARCH_SPREADSHEETS','GOOGLESHEETS_VALUES_GET'].includes(key))throw Error('account');
+ const session=await cp('/tool_router/session',{method:'POST',body:JSON.stringify(sessionBody(user,'googlesheets',account,key))});
+ if(!session?.session_id||!id.test(session.session_id))throw Error('session');
+ const route='/tool_router/session/'+session.session_id;
+ try{
+  const r=await cp(route+'/execute',{method:'POST',body:JSON.stringify({tool_slug:key,arguments:args,account:account.id})});
+  assertConfirmed(r);
+  if(r.result_type!=='completed')throw Error('search');
+  return assertConfirmed(r.data);
+ }finally{try{await cp(route,{method:'DELETE'})}catch{}}
+}
+export const kpiKey=s=>s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
+export function sheetIssue(e){
+ const code=String(e.providerCode||'');
+ return [Number(e.providerStatus)||'',/^[A-Z0-9_]{3,65}$/.test(code)?code:'',/^[a-z_]{3,30}$/.test(e.failureKind||'')?e.failureKind:''].filter(Boolean).join(' ')||'unexpected response';
+}
+function proxyResult(r){
+ const status=Number(r.status_code??r.data?.status_code??r.status??r.data?.status);
+ if(status>=400)throw classifyFailure({providerStatus:status,error:r.data});
+ assertConfirmed(r);
+ let v=r;
+ for(let i=0;i<5;i++){
+  if(typeof v==='string'){v=JSON.parse(v);continue}
+  if(!v||v.spreadsheetId||v.spreadsheet_id||v.spreadsheetUrl)break;
+  if(!v.data&&!v.body)break;
+  v=v.data??v.body;
+ }
+ return assertConfirmed(v);
+}
+async function readDashboard(cp,user,account,sid){
+ const {tools:unused,...binding}=sessionBody(user,'googlesheets',account,'GOOGLESHEETS_VALUES_GET');
+ const s=await cp('/tool_router/session',{method:'POST',body:JSON.stringify({...binding,proxy_execute:{enable:true}})});
+ if(!s?.session_id||!id.test(s.session_id))throw Error('session');
+ const route='/tool_router/session/'+s.session_id;
+ try{
+  const endpoint='https://sheets.googleapis.com/v4/spreadsheets/'+sid+':getByDataFilter';
+  const body={dataFilters:[{a1Range:'Dashboard!A1:H5'}],includeGridData:true};
+  const doc=proxyResult(await cp(route+'/proxy_execute',{method:'POST',body:JSON.stringify({toolkit_slug:'googlesheets',method:'POST',endpoint,body})}));
+  if(doc.spreadsheetId!==sid)throw Error('read');
+  return doc.sheets[0].data[0].rowData.map(row=>(row.values||[]).map(c=>c.formattedValue||''));
+ }finally{try{await cp(route,{method:'DELETE'})}catch{}}
+}
+export async function findDashboard(cp,user,account,info){
+ const raw=await sheetRead(cp,user,account,'GOOGLESHEETS_SEARCH_SPREADSHEETS',{query:info.business.trim().split(/\s+/)[0],search_type:'name',max_results:100,include_trashed:false,include_shared_drives:false,order_by:'createdTime desc'});
+ const list=locate(raw,o=>Array.isArray(o.spreadsheets));
+ if(!list||list.next_page_token||list.total_found!==list.spreadsheets.length||list.spreadsheets.length>=100)throw Error('incomplete');
+ const matches=list.spreadsheets.filter(f=>{
+  if(!safeSpreadsheetId(f.id)||typeof f.name!=='string')throw Error('metadata');
+  const name=kpiKey(f.name);
+  return !f.trashed&&[info.business,info.product,'KPI',...info.month.split(' ')].every(x=>name.includes(kpiKey(x)));
+ });
+ if(!matches.length)return null;
+ matches.sort((a,b)=>Number(b.name===info.title)-Number(a.name===info.title)||String(b.createdTime).localeCompare(String(a.createdTime)));
+ const f=matches[0];
+ let rows,note='';
+ try{rows=await readDashboard(cp,user,account,f.id)}
+ catch(e){
+  note=' Sheets proxy check failed ('+sheetIssue(e)+'). Verified via the Sheets connector.';
+  const values=await sheetRead(cp,user,account,'GOOGLESHEETS_VALUES_GET',{spreadsheet_id:f.id,range:'Dashboard!A1:H5'});
+  rows=locate(values,o=>Array.isArray(o.values))?.values;
+ }
+ const top=kpiKey(rows?.slice(0,3).flat().join(' ')||'');
+ const header=(rows?.[3]||[]).map(v=>kpiKey(String(v)));
+ if(![info.business,info.product,...info.month.split(' ')].every(x=>top.includes(kpiKey(x)))||
+ !header[3]?.includes('target')||!header[4]?.includes('actual')||!rows?.[4]?.[1]||
+ !info.competitors.every(d=>header.slice(6,8).some(v=>v.includes(kpiKey(d.replace(/^www\./i,'').split('.')[0])))))throw Error('mismatch');
+ return {title:f.name,link:'https://docs.google.com/spreadsheets/d/'+f.id+'/edit',status:'Existing dashboard verified. No new file created.'+note};
 }
