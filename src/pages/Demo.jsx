@@ -1935,6 +1935,11 @@ Generate a results summary in plain, human-friendly language (not technical).
                 ) : (
                   <>
                     <CommandInput initialValue={inputPrompt} onSubmit={handleSubmit} examples={WORKFLOW_EXAMPLES} onPickExample={handlePickExample} />
+                    {window.location.origin === "https://yanavisionfactory-blip.github.io" && (
+                      <a href={import.meta.env.BASE_URL + "chatgpt-demo.html"} className="mx-auto mt-4 block w-fit rounded-full border border-violet-400/30 bg-violet-500/10 px-4 py-2 text-center text-sm font-medium text-violet-200 hover:bg-violet-500/20">
+                        Test ChatGPT · Sandbox →
+                      </a>
+                    )}
                   </>
                 )}
               </motion.div>
