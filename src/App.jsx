@@ -73,6 +73,11 @@ function AuthLanding() {
           <p className="text-xs uppercase tracking-[0.35em] text-violet-300">AURA</p>
           <h1 className="mt-3 text-3xl font-semibold">Automate work across every tool</h1>
           <p className="mt-2 text-sm text-slate-400">Sign in to your secure workspace.</p>
+          {window.location.origin === "https://yanavisionfactory-blip.github.io" && (
+            <a href={import.meta.env.BASE_URL + "chatgpt-demo.html"} className="mx-auto mt-4 block w-fit rounded-full border border-violet-400/30 bg-violet-500/10 px-4 py-2 text-center text-sm font-medium text-violet-200 hover:bg-violet-500/20">
+              Test ChatGPT · Sandbox →
+            </a>
+          )}
         </div>
         <div className="mb-4 flex justify-center gap-2">
           <button type="button" onClick={() => setMode("sign-in")} className="rounded-lg bg-white/10 px-3 py-2 text-sm">Sign in</button>
