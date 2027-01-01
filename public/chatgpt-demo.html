@@ -1,38 +1,43 @@
 <!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AURA · ChatGPT workflow</title>
+<meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src https://events-probe-sandbox.up.railway.app; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><title>AURA · ChatGPT workflow</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at top,#151933,#090d16 65%);min-height:100vh;color:#f4f6ff;font:15px/1.55 system-ui}main{margin:auto;max-width:790px;padding:38px 20px}header,section,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}header{letter-spacing:.16em;font-weight:800}small,span,p{color:#9eafca}h1{font-size:clamp(26px,5vw,36px);letter-spacing:-.04em;margin:38px 0 0}p{margin:6px 0 20px}article{background:#0e1523;border:1px solid #293347;border-radius:17px;padding:22px;margin:16px 0}h2{font-size:17px;margin:0}table{width:100%;border-collapse:collapse;margin-top:12px}td,th{text-align:right;padding:11px 0;border-top:1px solid #243044}th{text-transform:uppercase;font-size:11px;letter-spacing:.1em;color:#9eafca}td:first-child,th:first-child{text-align:left}button{cursor:pointer;background:#7161ec;border:0;padding:12px 18px;border-radius:10px;color:white;font:bold 14px system-ui}button:disabled{opacity:.5;cursor:default}button:hover:enabled{background:#8575ff}b{color:#51e1b9}summary,a{color:#c2b8ff;cursor:pointer}textarea{background:#080e19;border:1px solid #33415b;border-radius:8px;color:#dce6ff;width:100%;padding:12px;height:110px;margin:8px 0}footer{font-size:13px}.row{margin-top:12px}#answer{font-size:20px;color:#66efcf}#error{color:#ffaf97}
 </style>
-<main><header>AURA <small>WORKFLOW DEMO / SANDBOX</small></header>
+<main><header><a href="./" style="text-decoration:none">← AURA</a> <small>CHATGPT / SANDBOX</small></header>
 <h1>Compare campaigns with ChatGPT</h1><p>Send two fictional campaigns to your personal ChatGPT and see which earned more per dollar spent.</p>
 <article><section><h2>Campaign data</h2><small>USD · Sample data</small></section>
 <table><tr><th>Campaign</th><th>Ad spend</th><th>Revenue</th></tr><tr><td>Campaign A</td><td>$500</td><td>$2,000</td></tr><tr><td>Campaign B</td><td>$800</td><td>$1,200</td></tr></table></article>
 <article><section><h2>01 &nbsp; Connect ChatGPT</h2><b id="state">Checking…</b></section>
-<div id="setup" hidden><p>Pair once for a 24-hour test. Use the AURA Events Lab plugin in ChatGPT.</p><button id="start">Start pairing</button></div>
-<div id="pair" hidden><p>Send this instruction in ChatGPT with AURA Events Lab enabled. Keep the pairing code private.</p><textarea aria-label="Pairing instruction" id="instruction" readonly></textarea><section><button id="copy">Copy instruction</button><a href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">Open ChatGPT ↗</a></section></div></article>
+<div id="setup" hidden><p>Pair once for a 24-hour test. Connect <a href="https://events-probe-sandbox.up.railway.app/" target="_blank" rel="noopener noreferrer">AURA Events Lab</a> in ChatGPT first. Keep this tab open.</p><button id="start">Start pairing</button></div>
+<div id="pair" hidden><p>Send this instruction once in ChatGPT Work mode with AURA Events Lab enabled. Keep the pairing code private.</p><textarea aria-label="Pairing instruction" id="instruction" readonly></textarea><section><button id="copy">Copy instruction</button><a href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">Open ChatGPT ↗</a></section></div></article>
 <article><section><h2>02 &nbsp; Run analysis</h2><button id="send" disabled>Analyze with ChatGPT</button></section>
 <div class="row"><span>Event delivery</span><strong id="delivery">Pending</strong></div>
-<div class="row"><span>Return on ad spend</span><strong id="answer">—</strong></div><div id="summary"></div></article>
+<div class="row"><span>Return on ad spend</span><strong id="answer">—</strong></div><div role="status" id="summary"></div></article>
 <div id="error" role="alert"></div><footer><span id="expiry">Isolated test · No live ad accounts</span><a href="https://events-probe-sandbox.up.railway.app/">Plugin setup ↗</a></footer></main>
 <script>
 const $=id=>document.getElementById(id);
 let busy=false,active=false;
 async function sync(action){
  if(busy)return;
- if(location.origin!=='https://events-probe-sandbox.up.railway.app'){
- $('error').innerHTML='<a href="https://events-probe-sandbox.up.railway.app/demo/">Open the isolated Railway demo ↗</a>';return}
+ if(location.origin!=='https://yanavisionfactory-blip.github.io'){
+   $('error').textContent='Open this test on AURA GitHub Pages.';return;
+ }
  busy=true;
  if(action==='send')$('send').disabled=true;
  try{
- const res=await fetch('/demo/'+action,{method:'POST',headers:{'X-Lab':'1'}});
+ const res=await fetch('https://events-probe-sandbox.up.railway.app/pages/'+action,{
+   method:'POST',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',
+   headers:{'X-Lab':'1','X-Test-Session':sessionStorage.getItem('aura.test.v1')||''}
+ });
  if(!res.ok)throw Error();
- const r=await res.json();active=r.ready&&!r.result;
+ const r=await res.json();if(r.session)sessionStorage.setItem('aura.test.v1',r.session);active=r.ready&&!r.result;
  $('error').textContent='';
  $('setup').hidden=r.ready;$('pair').hidden=!r.ready||r.connected||!!r.delivery;
  $('state').textContent=r.status||'Ready to pair';
  if(r.ready)$('instruction').value='Subscribe to AURA Events Lab analysis.requested with lab_code '+r.code+'. When triggered, read the test campaigns using the event request_id, calculate each ROAS as revenue divided by spend, save both scores and the winning letter with save_test_result for the same request_id, and report the outcome in ChatGPT. Use only the lab.';
  $('send').disabled=!r.connected||!!r.accepted||!!r.result||r.tries>=3||Date.now()<r.retryAfter;
+ $('send').textContent=r.result?'Analysis complete':r.accepted?'Sent to ChatGPT':r.tries?'Retry delivery':'Analyze with ChatGPT';
  $('delivery').textContent=r.delivery||'Not sent';
  $('expiry').textContent=r.ready?'Test expires '+new Date(r.until).toLocaleString():'Isolated test · No live ad accounts';
  const v=r.result;
